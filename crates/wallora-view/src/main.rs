@@ -116,12 +116,24 @@ impl App {
         if self.gnome_ext {
             // Sized to the screen; the extension places them, keeps them minimized and shows
             // their content as the background.
+            // The size comes from GNOME itself (winit's monitor sizes are wrong under GNOME): a
+            // window created too small and enlarged later, while minimized, kept its old size in
+            // the extension's copy, which then showed the wallpaper zoomed in.
+            let gnome_screens = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default();
             return el
                 .available_monitors()
                 .filter_map(|m| {
                     let name = m.name()?;
-                    let size = m.size().to_logical::<f64>(m.scale_factor());
-                    Some(base.clone().with_title(format!("@wallora@{name}")).with_decorations(false).with_inner_size(size))
+                    let size = gnome_screens
+                        .iter()
+                        .find(|s| s.connector == name)
+                        .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
+                        .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
+                    // Full screen on its monitor: GNOME gives it the monitor's exact size (a normal
+                    // window is kept under the top bar). It stays minimized and out of every window
+                    // list, so GNOME does not treat the screen as taken by a full-screen window.
+                    let full = winit::window::Fullscreen::Borderless(Some(m.clone()));
+                    Some(base.clone().with_title(format!("@wallora@{name}")).with_decorations(false).with_inner_size(size).with_fullscreen(Some(full)))
                 })
                 .collect();
         }
@@ -292,7 +304,7 @@ impl App {
             if !warming_up && !w.stale && l.playback.as_ref().is_some_and(|p| p.paused(i)) {
                 continue;
             }
-            w.stale = false;
+            let was_stale = std::mem::replace(&mut w.stale, false);
             if let Some(b) = &spectrum {
                 w.renderer.set_audio(b.uniforms());
             }
@@ -306,6 +318,17 @@ impl App {
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let t0 = begin.elapsed();
             w.renderer.render(&layers, tw, th, time);
+            // Diagnosis: WALLORA_DUMP=DIR saves what is drawn for each screen (first frames and
+            // after each resize), with the sizes involved in its name.
+            if let Some(dir) = std::env::var_os("WALLORA_DUMP")
+                && (l.drawn < 2 || was_stale || l.drawn == 600)
+                && let Some((px, pw, ph)) = w.renderer.snapshot()
+            {
+                let name = format!("screen{}-frame{}-window{}x{}-render{}x{}.png", i + 1, l.drawn, w.config.width, w.config.height, pw, ph);
+                if let Some(img) = image::RgbaImage::from_raw(pw, ph, px) {
+                    let _ = img.save(std::path::Path::new(&dir).join(name));
+                }
+            }
             if l.drawn == 0 {
                 println!("  first frame, screen {}: scripts {:.2} s, layers (textures) {:.2} s, render (shaders) {:.2} s", i + 1, t_script.as_secs_f32(), (t_layers - t_script).as_secs_f32(), (begin.elapsed() - t0).as_secs_f32());
             }
