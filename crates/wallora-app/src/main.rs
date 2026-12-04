@@ -1,7 +1,10 @@
 //! Wallora — the application: the wallpaper library, a wallpaper's details, applying it.
 //!
 //! Step 1 (2026-12-04): library grid with previews and search, details panel, apply / stop.
+//! Step 2: the wallpaper's own settings, applied live (see `props`).
 //! Applying goes through the `wallora-gnome` launcher for now (GNOME extension or X11 fallback).
+
+mod props;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -82,6 +85,7 @@ struct Inspector {
     folder: gtk::Label,
     apply: gtk::Button,
     note: gtk::Label,
+    props: gtk::Box,
 }
 
 #[derive(Clone)]
@@ -421,6 +425,7 @@ fn inspector() -> Inspector {
             .build(),
         apply: gtk::Button::builder().label("Appliquer").css_classes(["suggested-action", "pill"]).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
+        props: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build(),
     }
 }
 
@@ -439,6 +444,7 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
     b.append(&i.tags);
     b.append(&i.apply);
     b.append(&i.note);
+    b.append(&i.props);
     b.append(&i.folder);
     b
 }
@@ -458,4 +464,5 @@ fn show(i: &Inspector, w: &Wallpaper) {
     i.apply.set_sensitive(ok);
     i.note.set_label(if ok { "" } else { "Ce type de fond n'est pas encore pris en charge par Wallora." });
     i.note.set_visible(!ok);
+    props::fill(&i.props, w);
 }

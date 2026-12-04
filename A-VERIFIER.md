@@ -6,6 +6,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 ## Bureaux et serveurs d'affichage
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|
+| 🔴 | GNOME | Capture d'écran (outil de GNOME) : le fond Wallora n'apparaît pas, comme s'il n'existait pas (signalé 2026-12-04). Piste : les clones de fenêtres minimisées ne sont pas peints dans la capture de la scène. | Voir comment Hanabi le gère ; sinon peindre une image fixe du fond dans le fond GNOME pendant la capture. |
 | 🟢 | GNOME | Pas de layer-shell → extension GNOME Wallora (fenêtres Wayland clonées dans les fonds, comme Hanabi). Validé 2026-12-04 sur GNOME 51 : fond natif, vue d'ensemble, fenêtres Wayland vues pour la pause, curseur normal. Secours X11 si l'extension est absente. | Reste : souris/parallaxe (fenêtres minimisées → pas d'événements souris, à fournir par l'extension) ; winit annonce des tailles d'écran fausses (1600×900, 2400×1350) avant le recalage par l'extension. |
 | 🟢 | GNOME | Échelle fractionnaire : Xwayland voit les écrans ×2 (Samsung 2560×1440 à 125 % → 4096×2304). Rendu 2,6× trop gros. | Réglé : vraie taille lue via mutter (`GetCurrentState`), rendu à cette taille puis étiré. GPU 19 → 15 % à 30 i/s. |
 | 🟡 | GNOME | La fenêtre Xwayland reste à 4096×2304 : mutter la recompose quand même à chaque image (coût restant). | Piste : moins d'images quand rien ne bouge ; ou fenêtre plus petite étirée par mutter (à tester). |

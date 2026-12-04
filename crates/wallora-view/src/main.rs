@@ -33,6 +33,13 @@ struct Wallpaper {
     assets: &'static Assets,
     base: Scene,
     user: UserValues,
+    /// The properties' default values; `user` = these + the user's saved values.
+    defaults: UserValues,
+    /// Wallpaper id (folder name): where the user's values are saved.
+    id: String,
+    /// When the saved values were last read (their file's modification time).
+    values_seen: Option<std::time::SystemTime>,
+    values_checked: Instant,
     /// Scene size in pixels.
     size: (u32, u32),
 }
@@ -217,6 +224,7 @@ impl App {
     }
 
     fn draw(&mut self) {
+        self.reload_values();
         let wp = &self.wp;
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
@@ -456,6 +464,50 @@ impl ApplicationHandler for App {
     }
 }
 
+/// The defaults with the user's saved values on top (only for properties the wallpaper has).
+fn with_saved_values(defaults: &UserValues, id: &str) -> UserValues {
+    let mut user = defaults.clone();
+    for (k, v) in wallora_library::load_user_values(id) {
+        if user.contains_key(&k) {
+            user.insert(k, v);
+        }
+    }
+    user
+}
+
+fn values_mtime(id: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(wallora_library::user_values_path(id)).and_then(|m| m.modified()).ok()
+}
+
+impl App {
+    /// Rereads the user's values when the app changed them (checked twice a second). Scripts are
+    /// started again so that values they read at start-up follow too.
+    fn reload_values(&mut self) {
+        let wp = &mut self.wp;
+        if wp.values_checked.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        wp.values_checked = Instant::now();
+        let seen = values_mtime(&wp.id);
+        if seen == wp.values_seen {
+            return;
+        }
+        wp.values_seen = seen;
+        let user = with_saved_values(&wp.defaults, &wp.id);
+        if user == wp.user {
+            return;
+        }
+        wp.user = user;
+        println!("properties changed");
+        if let Some(l) = self.live.as_mut()
+            && l.host.is_some()
+        {
+            let opts = wallora_script::Options { width: wp.size.0, height: wp.size.1, ..Default::default() };
+            l.host = wallora_script::Host::new(&wp.base, &wp.user, &opts).unwrap_or(None);
+        }
+    }
+}
+
 fn main() {
     // For launchers: exit status 0 when the Wallora GNOME extension answers.
     if std::env::args().any(|a| a == "--has-gnome-extension") {
@@ -476,10 +528,13 @@ fn main() {
     let assets: &'static Assets = Box::leak(Box::new(Assets::open(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
     let base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
-    let user = project.default_values();
+    let defaults = project.default_values();
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let user = with_saved_values(&defaults, &id);
     let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
     let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let wp = Wallpaper { title: project.title.clone(), assets, base, user, size: (dim("width").max(1), dim("height").max(1)) };
+    let values_seen = values_mtime(&id);
+    let wp = Wallpaper { title: project.title.clone(), assets, base, user, defaults, id, values_seen, values_checked: Instant::now(), size: (dim("width").max(1), dim("height").max(1)) };
     let gnome_ext = args.iter().any(|a| a == "--gnome");
     let desktop = gnome_ext || args.iter().any(|a| a == "--desktop");
     let settings = wallora_desktop::Settings::load();

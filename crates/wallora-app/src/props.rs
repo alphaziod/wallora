@@ -1,0 +1,270 @@
+//! The panel of a wallpaper's own settings (`project.json` → `general.properties`).
+//!
+//! Each change is saved (only the values that differ from the wallpaper's defaults) to
+//! `~/.config/wallora/proprietes/<id>.json`; the engine rereads that file while it plays, so the
+//! change shows on the desktop within half a second.
+
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use serde_json::{Map, Value as Json};
+use std::cell::RefCell;
+use std::rc::Rc;
+use wallora_library::Wallpaper;
+use wallora_scene::{Project, Property};
+
+struct State {
+    id: String,
+    defaults: Map<String, Json>,
+    values: Map<String, Json>,
+    /// (condition, row) for showing/hiding rows as values change.
+    conditional: Vec<(String, gtk::Widget)>,
+    save: Option<glib::SourceId>,
+}
+
+/// Fills `container` with the settings of `w` (anything already there is removed).
+pub fn fill(container: &gtk::Box, w: &Wallpaper) {
+    while let Some(c) = container.first_child() {
+        container.remove(&c);
+    }
+    let project: Option<Project> = std::fs::read(w.dir.join("project.json")).ok().and_then(|b| wallora_scene::from_slice(&b).ok());
+    let Some(project) = project else { return };
+    let ordered = project.ordered_properties();
+    let editable = ordered.iter().filter(|(_, p)| !matches!(p.kind.as_str(), "group" | "text")).count();
+    if editable == 0 {
+        container.append(&gtk::Label::builder().label("Ce fond n'a pas de réglages.").xalign(0.0).css_classes(["dim-label", "caption"]).build());
+        return;
+    }
+
+    let defaults: Map<String, Json> = project.default_values().into_iter().collect();
+    let mut values = defaults.clone();
+    for (k, v) in wallora_library::load_user_values(&w.id) {
+        if values.contains_key(&k) {
+            values.insert(k, v);
+        }
+    }
+    let state = Rc::new(RefCell::new(State { id: w.id.clone(), defaults, values, conditional: Vec::new(), save: None }));
+
+    // Header: title + reset.
+    let head = gtk::Box::builder().spacing(8).margin_top(8).build();
+    head.append(&gtk::Label::builder().label("Réglages du fond").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+    let reset = gtk::Button::builder().label("Réinitialiser").css_classes(["flat"]).tooltip_text("Remettre les valeurs du fond").build();
+    head.append(&reset);
+    container.append(&head);
+    {
+        let container = container.clone();
+        let w = w.clone();
+        let state = state.clone();
+        reset.connect_clicked(move |_| {
+            if let Some(s) = state.borrow_mut().save.take() {
+                s.remove();
+            }
+            let _ = wallora_library::save_user_values(&w.id, &Map::new());
+            fill(&container, &w);
+        });
+    }
+
+    let mut group = adw::PreferencesGroup::new();
+    container.append(&group);
+    for (key, p) in ordered {
+        if p.kind == "group" {
+            group = adw::PreferencesGroup::builder().title(glib::markup_escape_text(&clean_text(&p.text))).build();
+            container.append(&group);
+            continue;
+        }
+        let Some(row) = row(key, p, &state) else { continue };
+        group.add(&row);
+        if p.condition.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            state.borrow_mut().conditional.push((p.condition.clone().unwrap_or_default(), row.clone()));
+        }
+    }
+    update_visibility(&state.borrow());
+}
+
+fn update_visibility(s: &State) {
+    for (cond, row) in &s.conditional {
+        row.set_visible(wallora_library::condition_shows(cond, &s.values));
+    }
+}
+
+/// Records a new value: shows/hides dependent rows, and saves shortly after (several quick
+/// changes, e.g. a slider being dragged, make one write).
+fn set(state: &Rc<RefCell<State>>, key: &str, value: Json) {
+    let mut s = state.borrow_mut();
+    s.values.insert(key.to_owned(), value);
+    update_visibility(&s);
+    if let Some(old) = s.save.take() {
+        old.remove();
+    }
+    let st = state.clone();
+    s.save = Some(glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+        let mut s = st.borrow_mut();
+        s.save = None;
+        let changed: Map<String, Json> = s.values.iter().filter(|(k, v)| s.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if let Err(e) = wallora_library::save_user_values(&s.id, &changed) {
+            eprintln!("settings of {} not saved: {e}", s.id);
+        }
+    }));
+}
+
+/// One row for one property; `None` for what is not shown (empty text).
+fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widget> {
+    let title = clean_text(&p.text);
+    let title_or_key = if title.is_empty() { key.to_owned() } else { title.clone() };
+    let current = state.borrow().values.get(key).cloned().unwrap_or(Json::Null);
+    let key = key.to_owned();
+    let st = state.clone();
+    let widget: gtk::Widget = match p.kind.as_str() {
+        "bool" => {
+            let r = adw::SwitchRow::builder().title(glib::markup_escape_text(&title_or_key)).active(truthy(&current)).build();
+            r.connect_active_notify(move |r| set(&st, &key, Json::Bool(r.is_active())));
+            r.upcast()
+        }
+        "slider" => {
+            let (min, max) = (p.min.unwrap_or(0.0), p.max.unwrap_or(1.0));
+            let step = p.step.filter(|s| *s > 0.0).unwrap_or(if max - min > 10.0 { 1.0 } else { 0.01 });
+            let integer = step.fract() == 0.0 && min.fract() == 0.0;
+            let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
+            scale.set_value(as_f64(&current).unwrap_or(min));
+            scale.set_digits(if integer { 0 } else { 2 });
+            scale.set_draw_value(true);
+            scale.set_value_pos(gtk::PositionType::Left);
+            scale.set_width_request(150);
+            scale.set_valign(gtk::Align::Center);
+            scale.connect_value_changed(move |s| {
+                let v = s.value();
+                set(&st, &key, if integer { Json::from(v.round() as i64) } else { Json::from((v * 1000.0).round() / 1000.0) });
+            });
+            let r = adw::ActionRow::builder().title(glib::markup_escape_text(&title_or_key)).build();
+            r.add_suffix(&scale);
+            r.upcast()
+        }
+        "color" => {
+            let dialog = gtk::ColorDialog::builder().with_alpha(false).build();
+            let button = gtk::ColorDialogButton::new(Some(dialog));
+            button.set_rgba(&parse_color(&current));
+            button.set_valign(gtk::Align::Center);
+            button.connect_rgba_notify(move |b| {
+                let c = b.rgba();
+                set(&st, &key, Json::String(format!("{:.5} {:.5} {:.5}", c.red(), c.green(), c.blue())));
+            });
+            let r = adw::ActionRow::builder().title(glib::markup_escape_text(&title_or_key)).build();
+            r.add_suffix(&button);
+            r.set_activatable_widget(Some(&button));
+            r.upcast()
+        }
+        "combo" => {
+            let labels: Vec<String> = p.options.iter().map(|o| clean_text(&o.label)).collect();
+            let model = gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+            let r = adw::ComboRow::builder().title(glib::markup_escape_text(&title_or_key)).model(&model).build();
+            if let Some(i) = p.options.iter().position(|o| same(&o.value, &current)) {
+                r.set_selected(i as u32);
+            }
+            let options: Vec<Json> = p.options.iter().map(|o| o.value.clone()).collect();
+            r.connect_selected_notify(move |r| {
+                if let Some(v) = options.get(r.selected() as usize) {
+                    set(&st, &key, v.clone());
+                }
+            });
+            r.upcast()
+        }
+        "textinput" => {
+            let r = adw::EntryRow::builder().title(glib::markup_escape_text(&title_or_key)).text(current.as_str().unwrap_or_default()).build();
+            r.connect_changed(move |e| set(&st, &key, Json::String(e.text().to_string())));
+            r.upcast()
+        }
+        "text" => {
+            if title.is_empty() {
+                return None;
+            }
+            let l = gtk::Label::builder().label(&title).xalign(0.0).wrap(true).margin_top(6).margin_bottom(6).margin_start(12).margin_end(12).css_classes(["caption"]).build();
+            l.upcast()
+        }
+        _ => return None,
+    };
+    Some(widget)
+}
+
+fn truthy(v: &Json) -> bool {
+    match v {
+        Json::Bool(b) => *b,
+        Json::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Json::String(s) => s == "true" || s == "1",
+        _ => false,
+    }
+}
+
+fn as_f64(v: &Json) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn same(a: &Json, b: &Json) -> bool {
+    a == b || as_f64(a).zip(as_f64(b)).is_some_and(|(x, y)| (x - y).abs() < 1e-9) || a.as_str().is_some_and(|s| Some(s) == b.as_str())
+}
+
+/// Wallpaper Engine colors: "r g b" with values from 0 to 1 (0 to 255 in some old wallpapers).
+fn parse_color(v: &Json) -> gdk::RGBA {
+    let n: Vec<f32> = v.as_str().unwrap_or("1 1 1").split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let k = if n.iter().any(|x| *x > 1.0) { 255.0 } else { 1.0 };
+    let c = |i: usize| n.get(i).copied().unwrap_or(1.0) / k;
+    gdk::RGBA::new(c(0), c(1), c(2), 1.0)
+}
+
+/// A property's label as plain text: Wallpaper Engine's own keys translated, HTML removed.
+fn clean_text(t: &str) -> String {
+    let known = match t {
+        "ui_browse_properties_scheme_color" => Some("Couleur du thème"),
+        "ui_browse_properties_alignment" => Some("Alignement"),
+        "ui_browse_properties_volume" => Some("Volume"),
+        "ui_browse_properties_playback_rate" => Some("Vitesse de lecture"),
+        _ => None,
+    };
+    if let Some(k) = known {
+        return k.to_owned();
+    }
+    if let Some(rest) = t.strip_prefix("ui_browse_properties_") {
+        return rest.replace('_', " ");
+    }
+    let mut out = String::new();
+    let mut tag = String::new();
+    let mut in_tag = false;
+    for ch in t.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                tag.clear();
+            }
+            '>' if in_tag => {
+                in_tag = false;
+                let name = tag.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                if matches!(name.as_str(), "br" | "br/" | "p" | "div" | "h1" | "h2" | "h3" | "h4" | "li") {
+                    out.push('\n');
+                }
+            }
+            _ if in_tag => tag.push(ch),
+            _ => out.push(ch),
+        }
+    }
+    let out = out.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"");
+    out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts() {
+        assert_eq!(clean_text("ui_browse_properties_scheme_color"), "Couleur du thème");
+        assert_eq!(clean_text("条纹颜色 A<br>Bar color A<br><br>"), "条纹颜色 A\nBar color A");
+        assert_eq!(clean_text("<img src='x'>"), "");
+        assert_eq!(clean_text("<br><h4>&nbsp;&nbsp;Hello</h4>"), "Hello");
+    }
+
+    #[test]
+    fn colors() {
+        let c = parse_color(&Json::String("1 0.5 0".into()));
+        assert_eq!((c.red(), c.green(), c.blue()), (1.0, 0.5, 0.0));
+        let c = parse_color(&Json::String("255 0 0".into()));
+        assert_eq!(c.red(), 1.0);
+    }
+}

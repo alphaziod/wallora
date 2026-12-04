@@ -2648,7 +2648,9 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "libadwaita",
+ "serde_json",
  "wallora-library",
+ "wallora-scene",
 ]
 
 [[package]]
@@ -2743,6 +2745,7 @@ dependencies = [
  "serde_json",
  "wallora-audio",
  "wallora-desktop",
+ "wallora-library",
  "wallora-render",
  "wallora-scene",
  "wallora-script",

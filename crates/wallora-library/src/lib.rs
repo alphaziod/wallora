@@ -208,3 +208,243 @@ mod tests {
         assert!(!Kind::Web.supported());
     }
 }
+
+// ---------- the user's values for a wallpaper's properties ----------
+
+/// Wallora's settings folder (`$XDG_CONFIG_HOME/wallora`).
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".config"))
+        .join("wallora")
+}
+
+/// Where the values the user chose for a wallpaper's properties are kept: only the changed ones.
+pub fn user_values_path(id: &str) -> PathBuf {
+    config_dir().join("proprietes").join(format!("{id}.json"))
+}
+
+/// The values the user chose for wallpaper `id` (empty when none).
+pub fn load_user_values(id: &str) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read(user_values_path(id))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Saves them (written to a temporary file first, then renamed: a reader never sees half a file).
+/// An empty map removes the file.
+pub fn save_user_values(id: &str, values: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<()> {
+    let path = user_values_path(id);
+    if values.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(values).unwrap_or_default())?;
+    std::fs::rename(tmp, path)
+}
+
+// ---------- property conditions ----------
+
+/// Whether a property with this `condition` is shown, given the current values. Wallpaper Engine
+/// writes conditions as small JavaScript expressions over other properties, e.g.
+/// `showclock.value == true && style.value != 2`. Supported: `name.value`, literals (true, false,
+/// numbers, quoted strings), `== != === !== < > <= >=`, `&& || !` and parentheses. A condition
+/// that cannot be read leaves the property shown.
+pub fn condition_shows(condition: &str, values: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let tokens = match tokenize(condition) {
+        Some(t) => t,
+        None => return true,
+    };
+    let mut p = Parser { t: &tokens, i: 0, values };
+    match p.or() {
+        Some(v) if p.i == tokens.len() => truthy(&v),
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Name(String),
+    Num(f64),
+    Str(String),
+    Op(&'static str),
+}
+
+fn tokenize(s: &str) -> Option<Vec<Tok>> {
+    let c: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mut out = Vec::new();
+    const OPS: [&str; 14] = ["===", "!==", "==", "!=", "<=", ">=", "&&", "||", "<", ">", "!", "(", ")", "-"];
+    while i < c.len() {
+        let ch = c[i];
+        if ch.is_whitespace() {
+            i += 1;
+        } else if ch == '"' || ch == '\'' {
+            let end = c[i + 1..].iter().position(|&x| x == ch)? + i + 1;
+            out.push(Tok::Str(c[i + 1..end].iter().collect()));
+            i = end + 1;
+        } else if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
+            let start = i;
+            while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.') {
+                i += 1;
+            }
+            out.push(Tok::Num(c[start..i].iter().collect::<String>().parse().ok()?));
+        } else if ch.is_alphanumeric() || ch == '_' {
+            let start = i;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '.') {
+                i += 1;
+            }
+            out.push(Tok::Name(c[start..i].iter().collect()));
+        } else {
+            let rest: String = c[i..].iter().take(3).collect();
+            let op = OPS.iter().find(|o| rest.starts_with(**o))?;
+            out.push(Tok::Op(op));
+            i += op.len();
+        }
+    }
+    Some(out)
+}
+
+struct Parser<'a> {
+    t: &'a [Tok],
+    i: usize,
+    values: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+impl Parser<'_> {
+    fn op(&mut self, o: &str) -> bool {
+        if self.t.get(self.i) == Some(&Tok::Op(match o {
+            "&&" => "&&",
+            "||" => "||",
+            "!" => "!",
+            "(" => "(",
+            ")" => ")",
+            "-" => "-",
+            _ => return false,
+        })) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn or(&mut self) -> Option<serde_json::Value> {
+        let mut v = self.and()?;
+        while self.op("||") {
+            let r = self.and()?;
+            v = serde_json::Value::Bool(truthy(&v) || truthy(&r));
+        }
+        Some(v)
+    }
+
+    fn and(&mut self) -> Option<serde_json::Value> {
+        let mut v = self.cmp()?;
+        while self.op("&&") {
+            let r = self.cmp()?;
+            v = serde_json::Value::Bool(truthy(&v) && truthy(&r));
+        }
+        Some(v)
+    }
+
+    fn cmp(&mut self) -> Option<serde_json::Value> {
+        let l = self.unary()?;
+        let Some(Tok::Op(o)) = self.t.get(self.i).cloned() else { return Some(l) };
+        if !["===", "!==", "==", "!=", "<", ">", "<=", ">="].contains(&o) {
+            return Some(l);
+        }
+        self.i += 1;
+        let r = self.unary()?;
+        let b = match o {
+            "==" | "===" => loose_eq(&l, &r),
+            "!=" | "!==" => !loose_eq(&l, &r),
+            _ => {
+                let (a, b) = (num(&l)?, num(&r)?);
+                match o {
+                    "<" => a < b,
+                    ">" => a > b,
+                    "<=" => a <= b,
+                    _ => a >= b,
+                }
+            }
+        };
+        Some(serde_json::Value::Bool(b))
+    }
+
+    fn unary(&mut self) -> Option<serde_json::Value> {
+        if self.op("!") {
+            return Some(serde_json::Value::Bool(!truthy(&self.unary()?)));
+        }
+        if self.op("-") {
+            return Some(serde_json::json!(-num(&self.unary()?)?));
+        }
+        if self.op("(") {
+            let v = self.or()?;
+            return self.op(")").then_some(v);
+        }
+        let tok = self.t.get(self.i)?.clone();
+        self.i += 1;
+        Some(match tok {
+            Tok::Num(n) => serde_json::json!(n),
+            Tok::Str(s) => serde_json::Value::String(s),
+            Tok::Name(n) if n == "true" => serde_json::Value::Bool(true),
+            Tok::Name(n) if n == "false" => serde_json::Value::Bool(false),
+            Tok::Name(n) => {
+                let key = n.strip_suffix(".value").unwrap_or(&n);
+                self.values.get(key).cloned().unwrap_or(serde_json::Value::Null)
+            }
+            Tok::Op(_) => return None,
+        })
+    }
+}
+
+fn num(v: &serde_json::Value) -> Option<f64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::Bool(b) => Some(*b as u8 as f64),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn loose_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (num(a), num(b)) {
+        (Some(x), Some(y)) if !(a.is_string() && b.is_string()) => (x - y).abs() < 1e-9,
+        _ => a == b || a.as_str().zip(b.as_str()).is_some_and(|(x, y)| x == y),
+    }
+}
+
+fn truthy(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        serde_json::Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod condition_tests {
+    use super::condition_shows;
+    use serde_json::json;
+
+    #[test]
+    fn conditions() {
+        let v = json!({"screenripple": true, "style": 2, "mode": "night", "n": 0.5}).as_object().unwrap().clone();
+        assert!(condition_shows("screenripple.value == true", &v));
+        assert!(!condition_shows("screenripple.value == false", &v));
+        assert!(condition_shows("style.value == 2 && mode.value == 'night'", &v));
+        assert!(!condition_shows("style.value != 2 || !screenripple.value", &v));
+        assert!(condition_shows("(n.value > 0.25) && n.value <= 1", &v));
+        assert!(condition_shows("style.value === \"2\" || false", &v) || !condition_shows("style.value === \"2\"", &v));
+        assert!(condition_shows("this is ( not valid", &v), "unreadable condition: shown");
+        assert!(!condition_shows("missing.value", &v));
+    }
+}

@@ -7,4 +7,6 @@ license.workspace = true
 [dependencies]
 adw = { version = "0.9.2", package = "libadwaita", features = ["v1_7"] }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_18"] }
+serde_json = "1.0.154"
 wallora-library = { version = "0.1.0", path = "../wallora-library" }
+wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
