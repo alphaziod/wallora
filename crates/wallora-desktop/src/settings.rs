@@ -65,8 +65,8 @@ pub struct Settings {
     pub preset: String,
     /// Frames per second; never above the fastest screen's refresh rate.
     pub fps: f32,
-    /// Wallora's own: the scene is drawn at this many times the screen's size, then scaled
-    /// down to it (1, 1.5 or 2; sharper edges for more GPU work). Key `renderscale`.
+    /// Wallora's own: the scene is drawn at this fraction of the screen's own resolution
+    /// (0.5 to 1; key `renderscale`). Never above it: the screen could not show more pixels.
     pub render_scale: f32,
     /// MSAA samples: 1, 2, 4 or 8.
     pub msaa: u32,
@@ -151,7 +151,7 @@ impl Settings {
             s.fps = (f as f32).clamp(1.0, 240.0);
         }
         if let Some(r) = v["renderscale"].as_f64() {
-            s.render_scale = (r as f32).clamp(0.5, 2.0);
+            s.render_scale = (r as f32).clamp(0.5, 1.0);
         }
         if let Some(m) = v["msaa"].as_str() {
             s.msaa = match m {
@@ -217,7 +217,7 @@ mod tests {
         let s = Settings::from_json(&v);
         assert_eq!((s.fps, s.msaa, s.maximized, s.postprocessing), (60.0, 4, Action::Run, PostProcessing::Enabled));
         let x = Settings::from_json(&serde_json::from_str(r#"{"preset":"max","renderscale":3}"#).unwrap());
-        assert_eq!((x.preset.as_str(), x.fps, x.render_scale), ("max", 240.0, 2.0));
+        assert_eq!((x.preset.as_str(), x.fps, x.render_scale), ("max", 240.0, 1.0));
         let g: Value = serde_json::from_str(r#"{"gamescreen":2}"#).unwrap();
         assert_eq!(Settings::from_json(&g).game_screen, Some(1));
         let a: Value = serde_json::from_str(r#"{"apprules":[{"executable":"osu!","condition":"running","action":"pause"},{"executable":"x","condition":"bad","action":"pause"}]}"#).unwrap();

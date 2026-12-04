@@ -17,9 +17,6 @@ const PRESETS: [(&str, &str, u32); 5] = [
     ("max", "MAX — jusqu'à 240 i/s (Hz de l'écran)", 240),
 ];
 
-/// Sharpness: the scene drawn at this many times the screen's size, then scaled down.
-const SCALES: [(f64, &str); 3] = [(1.0, "Normale (×1)"), (1.5, "Fine (×1,5)"), (2.0, "Très fine (×2)")];
-
 /// Playback actions for "another window is maximized / fullscreen / focused".
 const ACTIONS: [(&str, &str); 3] = [("run", "Continuer"), ("pause", "Pause sur cet écran"), ("pauseall", "Pause sur tous les écrans")];
 
@@ -61,24 +58,20 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) {
     // --- quality ---
     let quality = adw::PreferencesGroup::builder()
         .title("Qualité")
-        .description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX suit la fréquence de l'écran le plus rapide (240 Hz au plus) : très fluide, mais la carte graphique travaille beaucoup plus.")
+.description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX suit la fréquence de l'écran le plus rapide (240 Hz au plus). Le fond est toujours dessiné à la résolution de chaque écran, jamais au-dessus.")
         .build();
     let c = cfg.borrow();
     let preset_now = c.get("preset").and_then(Value::as_str).unwrap_or("medium");
     let preset_i = PRESETS.iter().position(|p| p.0 == preset_now).unwrap_or(1);
     let fps_now = c.get("fps").and_then(Value::as_f64).unwrap_or(PRESETS[preset_i].2 as f64);
-    let scale_now = c.get("renderscale").and_then(Value::as_f64).unwrap_or(1.0);
     let preset = combo("Préréglage", "Images par seconde et effets", &PRESETS.map(|p| p.1), preset_i);
     let fps = adw::SpinRow::builder()
         .title("Images par seconde")
         .subtitle("Plafonnées à la fréquence de l'écran le plus rapide")
         .adjustment(&gtk::Adjustment::new(fps_now, 1.0, 240.0, 1.0, 10.0, 0.0))
         .build();
-    let scale_i = SCALES.iter().position(|s| (s.0 - scale_now).abs() < 0.01).unwrap_or(0);
-    let scale = combo("Netteté", "Dessine plus grand puis réduit : bords plus nets, plus de travail pour la carte graphique", &SCALES.map(|s| s.1), scale_i);
     quality.add(&preset);
     quality.add(&fps);
-    quality.add(&scale);
     page.add(&quality);
 
     // --- pauses (Wallpaper Engine's "Playback" settings) ---
@@ -116,19 +109,6 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) {
                 return;
             }
             cfg.borrow_mut().insert("fps".into(), (row.value().round() as u64).into());
-            changed.set(true);
-        });
-    }
-    {
-        let (cfg, changed) = (cfg.clone(), changed.clone());
-        scale.connect_selected_notify(move |row| {
-            let s = SCALES[(row.selected() as usize).min(SCALES.len() - 1)].0;
-            let mut c = cfg.borrow_mut();
-            if s == 1.0 {
-                c.remove("renderscale");
-            } else {
-                c.insert("renderscale".into(), s.into());
-            }
             changed.set(true);
         });
     }

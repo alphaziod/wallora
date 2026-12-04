@@ -296,7 +296,7 @@ impl App {
             // Render at a size that covers the screen with the scene's proportions, in the
             // screen's true pixels; `present` stretches it to the window.
             let (ww, wh) = w.native.map_or((w.config.width as f32, w.config.height as f32), |(a, b)| (a as f32, b as f32));
-            // `renderscale` above 1 draws a larger picture that `present` scales down (sharper edges).
+            // At most the screen's own resolution (`renderscale` can only lower it).
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
