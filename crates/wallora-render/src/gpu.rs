@@ -70,6 +70,9 @@ pub struct Gpu {
     queue: wgpu::Queue,
     pub adapter_name: String,
     pub max_texture: u32,
+    /// Compiled materials, shared by every renderer on this device (one per screen): a
+    /// shader is translated and compiled once, not once per screen.
+    materials: std::sync::Mutex<HashMap<String, Arc<Result<Material, String>>>>,
 }
 
 /// A render target that can also be sampled.
@@ -119,7 +122,7 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d })
+        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default() })
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
@@ -341,7 +344,6 @@ struct Frame<'a> {
     white: Bound,
     images: Vec<Bound>,
     named: HashMap<String, Option<Bound>>,
-    materials: HashMap<String, Result<Material, String>>,
     /// Unique effect targets belong to one layer and effect for the life of this renderer.
     effect_targets: HashMap<(i64, usize, String), Target>,
     /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`).
@@ -429,7 +431,6 @@ impl<'a> Frame<'a> {
             width: 1,
             height: 1,
             named: HashMap::new(),
-            materials: HashMap::new(),
             effect_targets: HashMap::new(),
             composites: HashMap::new(),
             puppets: HashMap::new(),
@@ -544,12 +545,12 @@ impl<'a> Frame<'a> {
         let Some(assets) = self.assets else { return false };
         let bound: Vec<u32> = textures.keys().copied().collect();
         let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}|{format:?}");
-        if !self.materials.contains_key(&key) {
-            let m = Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format);
-            self.materials.insert(key.clone(), m);
-        }
+        let material = {
+            let mut shared = self.gpu.materials.lock().unwrap_or_else(|e| e.into_inner());
+            shared.entry(key).or_insert_with(|| Arc::new(Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format))).clone()
+        };
         // Unbound slots: the texture named by the shader annotation, else white.
-        let defaults: Vec<(u32, Option<String>)> = match &self.materials[&key] {
+        let defaults: Vec<(u32, Option<String>)> = match &*material {
             Err(e) => {
                 let e = e.clone();
                 self.report.error(e);
@@ -570,7 +571,7 @@ impl<'a> Frame<'a> {
             let b = def.and_then(|n| self.named(&n)).unwrap_or_else(|| self.white.clone());
             all.insert(s, b);
         }
-        let Ok(m) = &self.materials[&key] else { return false };
+        let Ok(m) = &*material else { return false };
         let d = &self.gpu.device;
         let names: Vec<(String, String)> = all.keys().map(|s| (format!("g_Texture{s}Resolution"), format!("g_Texture{s}Texel"))).collect();
         let mut owned: HashMap<String, Vec<f32>> = HashMap::new();

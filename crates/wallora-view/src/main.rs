@@ -281,7 +281,9 @@ impl App {
                 eprintln!("script error: {}", e.chars().take(160).collect::<String>());
             }
         }
+        let t_script = begin.elapsed();
         let layers = Layers::build_with(&scene, wp.assets, &wp.user, time, &mut l.cache);
+        let t_layers = begin.elapsed();
         for (i, w) in l.wins.iter_mut().enumerate() {
             // A paused screen keeps its last image.
             if !warming_up && l.playback.as_ref().is_some_and(|p| p.paused(i)) {
@@ -298,7 +300,11 @@ impl App {
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
+            let t0 = begin.elapsed();
             w.renderer.render(&layers, tw, th, time);
+            if l.drawn == 0 {
+                println!("  first frame, screen {}: scripts {:.2} s, layers (textures) {:.2} s, render (shaders) {:.2} s", i + 1, t_script.as_secs_f32(), (t_layers - t_script).as_secs_f32(), (begin.elapsed() - t0).as_secs_f32());
+            }
             let frame = match w.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 _ => {

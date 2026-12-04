@@ -49,6 +49,7 @@ impl Material {
         blend: Blend,
         format: wgpu::TextureFormat,
     ) -> Result<Self, String> {
+        let t0 = std::time::Instant::now();
         let text = |p: String| assets.get(&p).map(|b| String::from_utf8_lossy(&b).into_owned());
         let vs = text(format!("shaders/{shader}.vert")).ok_or_else(|| format!("shaders/{shader}.vert missing"))?;
         let fs = text(format!("shaders/{shader}.frag")).ok_or_else(|| format!("shaders/{shader}.frag missing"))?;
@@ -73,6 +74,7 @@ impl Material {
             program = wallora_shaders::compile(&vs, &fs, &include, &with_textures).map_err(|e| format!("{shader}: {e}"))?;
         }
 
+        let t_translate = t0.elapsed();
         // Vertex inputs: only the attributes we provide.
         let mut attrs = Vec::new();
         let mut loc = 0;
@@ -184,6 +186,9 @@ impl Material {
             multiview_mask: None,
             cache: None,
         });
+        if std::env::var_os("WALLORA_PROFILE").is_some() {
+            eprintln!("material {shader}: translate {:.3} s, GPU compile {:.3} s", t_translate.as_secs_f32(), (t0.elapsed() - t_translate).as_secs_f32());
+        }
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(format!("{shader}: {}", e.to_string().lines().rfind(|l| !l.trim().is_empty()).unwrap_or("")));
         }

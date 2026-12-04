@@ -122,6 +122,7 @@ struct Inspector {
 #[derive(Clone)]
 struct Bar {
     label: gtk::Label,
+    restart: gtk::Button,
     stop: gtk::Button,
 }
 
@@ -198,10 +199,12 @@ fn build(app: &adw::Application) {
     // --- playback bar ---
     let bar = Bar {
         label: gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build(),
+        restart: gtk::Button::builder().label("Relancer").tooltip_text("Redémarre le fond en cours (pour voir les derniers changements du moteur ou des réglages)").build(),
         stop: gtk::Button::builder().label("Arrêter").build(),
     };
     let bar_box = gtk::Box::builder().spacing(12).css_classes(["wallora-bar"]).build();
     bar_box.append(&bar.label);
+    bar_box.append(&bar.restart);
     bar_box.append(&bar.stop);
 
     // Brand, as in Saya Studio: the icon, then the name in warm orange.
@@ -321,6 +324,20 @@ fn build(app: &adw::Application) {
     }
     {
         let bar = bar.clone();
+        bar.restart.clone().connect_clicked(move |b| {
+            let Some(dir) = playing_now() else { return };
+            b.set_sensitive(false);
+            let (b, bar) = (b.clone(), bar.clone());
+            bar.label.set_label("Relance du fond…");
+            glib::spawn_future_local(async move {
+                let ok = gio::spawn_blocking(move || Command::new(launcher()).arg(&dir).status().is_ok_and(|s| s.success())).await.unwrap_or(false);
+                b.set_sensitive(true);
+                bar.label.set_label(if ok { "Fond relancé." } else { "Le fond n'a pas pu redémarrer (journal : ~/.cache/wallora-gnome.log)" });
+            });
+        });
+    }
+    {
+        let bar = bar.clone();
         prefs.connect_clicked(move |b| {
             let bar = bar.clone();
             // New settings take effect by restarting the wallpaper playing now (with no gap).
@@ -396,10 +413,12 @@ fn set_playing(bar: &Bar, title: Option<&str>) {
         Some(t) => {
             bar.label.set_markup(&format!("Lecture en cours : <b>{}</b>", glib::markup_escape_text(t)));
             bar.stop.set_sensitive(true);
+            bar.restart.set_sensitive(true);
         }
         None => {
             bar.label.set_label("Aucun fond animé en cours");
             bar.stop.set_sensitive(false);
+            bar.restart.set_sensitive(false);
         }
     }
 }

@@ -146,13 +146,25 @@ pub struct Program {
 fn decl_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?m)^[ \t]*(uniform|attribute|varying)\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)\s*(?:\[([^\]]*)\])?\s*;")
-            .unwrap()
+        rx(r"(?m)^[ \t]*(uniform|attribute|varying)\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)\s*(?:\[([^\]]*)\])?\s*;")
     })
 }
 
 fn word_re(w: &str) -> Regex {
-    Regex::new(&format!(r"\b{w}\b")).unwrap()
+    rx(&format!(r"\b{w}\b"))
+}
+
+/// A compiled regular expression, built once per pattern and kept: the translator runs the
+/// same patterns over every shader, and compiling them each time cost most of its time.
+fn rx(pattern: &str) -> Regex {
+    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Regex>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = cache.get(pattern) {
+        return r.clone();
+    }
+    let r = Regex::new(pattern).expect("valid pattern");
+    cache.insert(pattern.to_string(), r.clone());
+    r
 }
 
 /// Default combo values declared with `// [COMBO]` lines.
@@ -280,7 +292,7 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
         let (loc, _) = &varyings[&v.name];
         let flat = if is_integer(&v.ty) { "flat " } else { "" };
         let written = stage == Stage::Fragment
-            && Regex::new(&format!(r"\b{}\b(\.\w+|\[[^\]]*\])?\s*([-+*/]?=[^=]|\+\+|--)", regex::escape(&v.name))).unwrap().is_match(&p.body);
+            && rx(&format!(r"\b{}\b(\.\w+|\[[^\]]*\])?\s*([-+*/]?=[^=]|\+\+|--)", regex::escape(&v.name))).is_match(&p.body);
         if written && array(v).is_empty() {
             h += &format!("layout(location = {loc}) {flat}{dir} {} wl_in_{};\n{} {};\n", v.ty, v.name, v.ty, v.name);
             copies.push(v.name.clone());
@@ -292,7 +304,7 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
     let mut body = p.body.clone();
     if !copies.is_empty() {
         let init: String = copies.iter().map(|n| format!("{n} = wl_in_{n}; ")).collect();
-        body = Regex::new(r"\bvoid\s+main\s*\(\s*(void)?\s*\)\s*\{").unwrap().replace(&body, |c: &regex::Captures| format!("{}{init}", &c[0])).into_owned();
+        body = rx(r"\bvoid\s+main\s*\(\s*(void)?\s*\)\s*\{").replace(&body, |c: &regex::Captures| format!("{}{init}", &c[0])).into_owned();
     }
     if stage == Stage::Fragment {
         h += "layout(location = 0) out vec4 wl_FragColor;\n";
@@ -318,7 +330,7 @@ fn check(stage: Stage, glsl: &str) -> Result<(naga::Module, naga::valid::ModuleI
 /// A whole uniform array passed to a function (`f(g_AudioSpectrum16Left)`) has the uniform block's
 /// 16-byte stride, which matches no parameter type: pass a copy built element by element instead.
 pub fn copy_uniform_arrays(text: &str) -> String {
-    let decl = Regex::new(r"(?m)^\s*uniform\s+(float|int|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]").unwrap();
+    let decl = rx(r"(?m)^\s*uniform\s+(float|int|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]");
     let arrays: Vec<(String, String, usize)> =
         decl.captures_iter(text).filter_map(|c| Some((c[1].to_string(), c[2].to_string(), c[3].parse().ok()?))).collect();
     let mut out = String::with_capacity(text.len());
@@ -353,10 +365,7 @@ pub fn copy_uniform_arrays(text: &str) -> String {
 /// GLSL refuses it. For every function of the source taking `vec2`/`vec3` parameters, adds overloads
 /// taking wider vectors that truncate and forward.
 pub fn widen_overloads(text: &str) -> String {
-    let def = Regex::new(
-        r"(?m)^[ \t]*(void|float|int|uint|bool|vec[234]|ivec[234]|mat[234])\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*\{",
-    )
-    .unwrap();
+    let def = rx(r"(?m)^[ \t]*(void|float|int|uint|bool|vec[234]|ivec[234]|mat[234])\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*\{",);
     let mut existing: HashSet<(String, Vec<String>)> = HashSet::new();
     let mut found = Vec::new();
     for c in def.captures_iter(text) {
@@ -466,8 +475,7 @@ pub fn compile(
 /// Wraps initialisers and assignments of `float`/`vecN` locals in `wl_trN(…)` (HLSL truncation).
 /// HLSL converts floats to int implicitly: `for (int i = f; i < g; …)` with float bounds.
 pub fn int_loops(text: &str) -> String {
-    Regex::new(r"for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*([A-Za-z_]\w*)\s*(<=|>=|<|>|!=)\s*([^;]+);")
-        .unwrap()
+    rx(r"for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*([A-Za-z_]\w*)\s*(<=|>=|<|>|!=)\s*([^;]+);")
         .replace_all(text, |c: &regex::Captures| {
             if c[1] != c[3] {
                 return c[0].to_string();
@@ -480,14 +488,13 @@ pub fn int_loops(text: &str) -> String {
 /// HLSL indexes arrays with floats (`left[i]` for a float `i`); GLSL wants an integer.
 pub fn float_indices(text: &str) -> String {
     let mut floats = std::collections::HashSet::new();
-    for c in Regex::new(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(text) {
+    for c in rx(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").captures_iter(text) {
         floats.insert(c[1].to_string());
     }
-    for c in Regex::new(r"\b(?:vec[234]|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").unwrap().captures_iter(text) {
+    for c in rx(r"\b(?:vec[234]|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").captures_iter(text) {
         floats.remove(&c[1]);
     }
-    Regex::new(r"\[\s*([A-Za-z_]\w*)\s*\]")
-        .unwrap()
+    rx(r"\[\s*([A-Za-z_]\w*)\s*\]")
         .replace_all(text, |c: &regex::Captures| if floats.contains(&c[1]) { format!("[int({})]", &c[1]) } else { c[0].to_string() })
         .into_owned()
 }
@@ -496,7 +503,7 @@ pub fn float_indices(text: &str) -> String {
 /// (`vec2 da = v4 * s2 * 0.001`). Wraps the bare names of wider vectors found outside any
 /// parentheses in `wl_trN(…)` (names inside calls are left: `dot(a4, b4)` must see all of them).
 fn narrow_operands(expr: &str, n: usize, types: &std::collections::HashMap<String, usize>) -> String {
-    let name = Regex::new(r"[A-Za-z_]\w*").unwrap();
+    let name = rx(r"[A-Za-z_]\w*");
     let mut out = String::with_capacity(expr.len());
     let (mut depth, mut last) = (0i32, 0usize);
     let bytes = expr.as_bytes();
@@ -528,15 +535,14 @@ fn narrow_operands(expr: &str, n: usize, types: &std::collections::HashMap<Strin
 /// Swizzles on scalars (`l.xxx` for a float `l`), valid in HLSL and recent GLSL but not in naga.
 pub fn scalar_swizzles(text: &str) -> String {
     let mut floats = std::collections::HashSet::new();
-    for c in Regex::new(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(text) {
+    for c in rx(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").captures_iter(text) {
         floats.insert(c[1].to_string());
     }
     // Names also declared with another type are ambiguous: leave them.
-    for c in Regex::new(r"\b(?:vec[234]|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").unwrap().captures_iter(text) {
+    for c in rx(r"\b(?:vec[234]|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").captures_iter(text) {
         floats.remove(&c[1]);
     }
-    Regex::new(r"\b([A-Za-z_]\w*)\.([xr]{1,4})\b")
-        .unwrap()
+    rx(r"\b([A-Za-z_]\w*)\.([xr]{1,4})\b")
         .replace_all(text, |c: &regex::Captures| {
             if !floats.contains(&c[1]) || c[2].chars().any(|ch| ch != c[2].chars().next().unwrap()) {
                 return c[0].to_string();
@@ -554,9 +560,9 @@ pub fn truncate_stores(text: &str) -> String {
         "float" => 1,
         t => t[3..].parse::<usize>().unwrap_or(1),
     };
-    let decl = Regex::new(r"\b(float|vec[234])(\s+[A-Za-z_]\w*\s*)=([^;{}]+);").unwrap();
+    let decl = rx(r"\b(float|vec[234])(\s+[A-Za-z_]\w*\s*)=([^;{}]+);");
     let mut types = std::collections::HashMap::new();
-    for c in Regex::new(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(text) {
+    for c in rx(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,)]").captures_iter(text) {
         types.insert(c[2].to_string(), n(&c[1]));
     }
     let top_comma = |e: &str| {
@@ -580,16 +586,14 @@ pub fn truncate_stores(text: &str) -> String {
             format!("{}{}= wl_tr{}({});", &c[1], &c[2], k, narrow_operands(c[3].trim(), k, &types))
         })
         .into_owned();
-    let t = Regex::new(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
-        .unwrap()
+    let t = rx(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
         .replace_all(&t, |c: &regex::Captures| match types.get(&c[2]) {
             Some(k) if !top_comma(&c[4]) => format!("{}{}{}= wl_tr{}({});", &c[1], &c[2], &c[3], k, c[4].trim()),
             _ => c[0].to_string(),
         })
         .into_owned();
     // HLSL converts to integers on store (`uint f = frequency % 64;`, `int b = step(x, y);`).
-    let t = Regex::new(r"\b(int|uint)(\s+[A-Za-z_]\w*\s*)=([^;{}]+);")
-        .unwrap()
+    let t = rx(r"\b(int|uint)(\s+[A-Za-z_]\w*\s*)=([^;{}]+);")
         .replace_all(&t, |c: &regex::Captures| {
             if top_comma(&c[3]) {
                 return c[0].to_string();
@@ -599,20 +603,17 @@ pub fn truncate_stores(text: &str) -> String {
         .into_owned();
     // Booleans used as numbers (`x *= isLeft;`).
     let bools: std::collections::HashSet<String> =
-        Regex::new(r"\bbool\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(&t).map(|c| c[1].to_string()).collect();
-    let t = Regex::new(r"([*+-]=\s*)([A-Za-z_]\w*)\s*;")
-        .unwrap()
+        rx(r"\bbool\s+([A-Za-z_]\w*)\s*[=;,)]").captures_iter(&t).map(|c| c[1].to_string()).collect();
+    let t = rx(r"([*+-]=\s*)([A-Za-z_]\w*)\s*;")
         .replace_all(&t, |c: &regex::Captures| if bools.contains(&c[2]) { format!("{}float({});", &c[1], &c[2]) } else { c[0].to_string() })
         .into_owned();
     // Compound assignments to integers with a float operand (`int b; b *= 1.0 - x;`): HLSL computes
     // in float and converts back.
-    let ints: std::collections::HashMap<String, String> = Regex::new(r"\b(int|uint)\s+([A-Za-z_]\w*)\s*[=;,)]")
-        .unwrap()
+    let ints: std::collections::HashMap<String, String> = rx(r"\b(int|uint)\s+([A-Za-z_]\w*)\s*[=;,)]")
         .captures_iter(&t)
         .map(|c| (c[2].to_string(), c[1].to_string()))
         .collect();
-    Regex::new(r"(?m)(^|;)(\s*)([A-Za-z_]\w*)\s*([*+/-])=\s*([^;]+);")
-        .unwrap()
+    rx(r"(?m)(^|;)(\s*)([A-Za-z_]\w*)\s*([*+/-])=\s*([^;]+);")
         .replace_all(&t, |c: &regex::Captures| match ints.get(&c[3]) {
             Some(ty) => format!("{}{}{} = {}(float({}) {} ({}));", &c[1], &c[2], &c[3], ty, &c[3], &c[4], c[5].trim()),
             None => c[0].to_string(),
@@ -645,16 +646,15 @@ fn compile_with(
     };
     let fix = |text: String| {
         // Built-in inputs re-declared by the engine's sources (`in uint gl_InstanceID;`) are implicit in GLSL 450.
-        let mut t = Regex::new(r"(?m)^[ \t]*(?:in|varying)\s+\w+\s+gl_\w+\s*;").unwrap().replace_all(&text, "").into_owned();
+        let mut t = rx(r"(?m)^[ \t]*(?:in|varying)\s+\w+\s+gl_\w+\s*;").replace_all(&text, "").into_owned();
         for w in RESERVED {
             t = word_re(w).replace_all(&t, format!("wl_{w}")).into_owned();
         }
         for f in ["pow", "max", "min"] {
-            t = Regex::new(&format!(r"\b{f}\s*\(")).unwrap().replace_all(&t, format!("wl_{f}(")).into_owned();
+            t = rx(&format!(r"\b{f}\s*\(")).replace_all(&t, format!("wl_{f}(")).into_owned();
         }
         // Array parameters `float x[16]` (HLSL/GLSL) → `float[16] x`, the form naga's frontend reads.
-        let t = Regex::new(r"\b(float|int|uint|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\w+)\s*\]\s*([,)])")
-            .unwrap()
+        let t = rx(r"\b(float|int|uint|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\w+)\s*\]\s*([,)])")
             .replace_all(&t, "$1[$3] $2$4")
             .into_owned();
         let t = copy_uniform_arrays(&t);
