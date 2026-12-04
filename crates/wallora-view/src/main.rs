@@ -1,5 +1,6 @@
-//! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F]
+//! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio]
 //! Opens a window and plays a scene wallpaper in it, live (testing tool for the engine).
+//! Audio-reactive wallpapers hear the sound the computer plays (or the given file).
 //! F: fullscreen on/off. Escape: quit.
 
 use std::path::PathBuf;
@@ -35,11 +36,14 @@ struct Live {
     frames: u32,
     counted_since: Instant,
     frame_ms: f64,
+    audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
 }
 
 struct App {
     wp: Wallpaper,
     max_fps: f32,
+    /// None: no sound; Some(None): the system sound; Some(Some(file)).
+    audio: Option<Option<PathBuf>>,
     live: Option<Live>,
 }
 
@@ -73,8 +77,16 @@ impl App {
             None
         });
         println!("{} on {}", self.wp.title, gpu.adapter_name);
+        let audio = self.audio.as_ref().and_then(|src| {
+            let c = match src {
+                Some(f) => wallora_audio::Capture::file(f),
+                None => wallora_audio::Capture::system(),
+            };
+            c.map_err(|e| eprintln!("no sound: {e}")).ok().map(|c| (c, wallora_audio::Analyzer::new()))
+        });
         let now = Instant::now();
         Ok(Live {
+            audio,
             window,
             surface,
             config,
@@ -99,6 +111,15 @@ impl App {
         l.last = begin;
         let mut scene = wp.base.clone();
         scene.animate(&wp.user, time as f64);
+        if let Some((capture, analyzer)) = l.audio.as_mut() {
+            analyzer.push(&capture.take());
+            let b = analyzer.bands(dt);
+            l.renderer.set_audio(b.uniforms());
+            if let Some(h) = l.host.as_mut() {
+                let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
+                h.set_audio(&spectra);
+            }
+        }
         if let Some(h) = l.host.as_mut() {
             let o = h.step(&mut scene, dt.max(1e-3));
             for e in o.errors.iter().take(3) {
@@ -203,6 +224,7 @@ fn main() {
     let wp = Wallpaper { title: project.title.clone(), assets, base, user, size: (dim("width").max(1), dim("height").max(1)) };
     let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(60.0);
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { wp, max_fps, live: None };
+    let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
+    let mut app = App { wp, max_fps, audio, live: None };
     el.run_app(&mut app).expect("run");
 }

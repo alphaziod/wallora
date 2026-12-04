@@ -164,9 +164,23 @@ const input = {
 	cursorLeftDown: false, cursorRightDown: false,
 };
 
+const __audioBuffers = [];
 function __audio(n) {
+	n = [16, 32, 64].includes(n) ? n : 16;
 	const z = () => new Float32Array(n);
-	return { resolution: n, left: z(), right: z(), average: z() };
+	const b = { resolution: n, left: z(), right: z(), average: z() };
+	__audioBuffers.push(b);
+	return b;
+}
+// Copies the spectrum of this frame ({"16": [left, right], ...}) into every registered buffer.
+function __setAudio(spectra) {
+	for (const b of __audioBuffers) {
+		const s = spectra && spectra[b.resolution];
+		for (let i = 0; i < b.resolution; i++) {
+			const l = s ? +s[0][i] || 0 : 0, r = s ? +s[1][i] || 0 : 0;
+			b.left[i] = l; b.right[i] = r; b.average[i] = (l + r) / 2;
+		}
+	}
 }
 
 const engine = {
@@ -328,8 +342,9 @@ function __keep(r, v) {
 
 // One frame of `dt` seconds. With `collect`, returns the results as JSON (errors since the last
 // collect, every script's value, layer fields changed since the start).
-function __walloraStep(dt, collect) {
+function __walloraStep(dt, collect, audio) {
 	const st = __state;
+	if (audio !== undefined) __setAudio(audio);
 	engine.frametime = dt;
 	engine.runtime = st.time;
 	for (const t of __timers.slice()) {

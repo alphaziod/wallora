@@ -265,9 +265,21 @@ pub struct Host {
     /// Errors from the setup, reported with the first step.
     pending: Vec<String>,
     pub scripts: usize,
+    /// Spectrum handed to the scripts at the next step, as JSON.
+    audio: Option<String>,
 }
 
 impl Host {
+    /// Spectrum of the coming frame for `engine.registerAudioBuffers`: per resolution (16, 32,
+    /// 64), the left and right bands.
+    pub fn set_audio(&mut self, spectra: &[(usize, &[f32], &[f32])]) {
+        let mut m = serde_json::Map::new();
+        for (n, l, r) in spectra {
+            m.insert(n.to_string(), json!([l, r]));
+        }
+        self.audio = Some(Json::Object(m).to_string());
+    }
+
     /// None when the scene has no script.
     pub fn new(scene: &Scene, user: &UserValues, opts: &Options) -> Result<Option<Self>, String> {
         let (targets, input) = collect(scene, user, opts);
@@ -283,7 +295,7 @@ impl Host {
             .into_iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending }))
+        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None }))
     }
 
     /// Runs one frame of `dt` seconds and writes the results into `scene` (a fresh copy of the
@@ -293,7 +305,8 @@ impl Host {
         if let Ok(mut d) = self.deadline.lock() {
             *d = Instant::now() + self.budget;
         }
-        match eval::<String>(&self.ctx, &format!("__walloraStep({dt}, true)"), None) {
+        let audio = self.audio.take().unwrap_or_else(|| "undefined".into());
+        match eval::<String>(&self.ctx, &format!("__walloraStep({dt}, true, {audio})"), None) {
             Ok(r) => match serde_json::from_str::<Json>(&r) {
                 Ok(out) => write_back(scene, &self.targets, &out, &mut outcome),
                 Err(_) => outcome.errors.push("script runtime returned no result".into()),

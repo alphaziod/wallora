@@ -327,6 +327,8 @@ struct Frame<'a> {
     height: u32,
     /// Pictures already on the GPU, by address of the shared picture, with the last frame used.
     uploads: HashMap<usize, (Arc<crate::layers::Image>, Bound, u64)>,
+    /// Audio spectrum uniforms (`g_AudioSpectrum16Left` …) of this frame; silent when empty.
+    audio: Vec<(String, Vec<f32>)>,
     frame_no: u64,
     assets: Option<&'a Assets>,
     time: f32,
@@ -413,6 +415,7 @@ impl<'a> Frame<'a> {
             white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1) },
             images: Vec::new(),
             uploads: HashMap::new(),
+            audio: [16, 32, 64].iter().flat_map(|n| ["Left", "Right"].map(|c| (format!("g_AudioSpectrum{n}{c}"), vec![0.0; *n]))).collect(),
             frame_no: 0,
             width: 1,
             height: 1,
@@ -481,6 +484,9 @@ impl<'a> Frame<'a> {
         e.insert("g_PointerPosition".into(), vec![0.5, 0.5]);
         e.insert("g_PointerPositionLast".into(), vec![0.5, 0.5]);
         e.insert("g_EyePosition".into(), vec![sw / 2.0, sh / 2.0, 1.0]);
+        for (name, v) in &self.audio {
+            e.insert(name.clone(), v.clone());
+        }
         e
     }
 
@@ -872,6 +878,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
         Self { profile: false, frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
+    }
+
+    /// Audio spectrum for the next frames: `(uniform name, values)` pairs.
+    pub fn set_audio(&mut self, uniforms: Vec<(String, Vec<f32>)>) {
+        self.frame.audio = uniforms;
     }
 
     /// Copies the last rendered picture onto `view` (a window's surface), scaled to cover it:

@@ -1,4 +1,4 @@
-//! wallora-play WALLPAPER_DIR OUT.mp4 [--assets DIR] [--width N] [--seconds S] [--fps F]
+//! wallora-play WALLPAPER_DIR OUT.mp4 [--assets DIR] [--width N] [--seconds S] [--fps F] [--audio SOUND_FILE]
 //! Plays a scene wallpaper frame after frame, the way the live wallpaper will (scripts kept running,
 //! particles continued, videos streamed, pictures uploaded once), and records it to a video with
 //! ffmpeg. Prints the rendering speed.
@@ -50,6 +50,7 @@ fn main() {
 
     let mut ffmpeg = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{width}x{height}"), "-r", &fps.to_string(), "-i", "-"])
+        .args(opt("--audio").map(|f| vec!["-t".to_string(), seconds.to_string(), "-i".to_string(), f, "-c:a".into(), "aac".into(), "-shortest".into()]).unwrap_or_default())
         .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
         .arg(out)
         .stdin(Stdio::piped())
@@ -58,6 +59,8 @@ fn main() {
     let mut pipe = ffmpeg.stdin.take().expect("ffmpeg stdin");
 
     let frames = (seconds * fps).round().max(1.0) as u32;
+    // Audio-reactive wallpapers hear this sound (decoded up front, in step with the frames).
+    let audio = opt("--audio").map(|f| wallora_audio::offline(std::path::Path::new(&f), fps, seconds).expect("audio file"));
     let (mut t_scene, mut t_gpu) = (0.0f64, 0.0f64);
     let (mut t_anim, mut t_script, mut t_build) = (0.0f64, 0.0f64, 0.0f64);
     let mut script_errors = Vec::new();
@@ -67,7 +70,15 @@ fn main() {
         let mut scene = base.clone();
         scene.animate(&user, time as f64);
         let a = Instant::now();
+        let bands = audio.as_ref().and_then(|a| a.get(n as usize));
+        if let Some(b) = bands {
+            renderer.set_audio(b.uniforms());
+        }
         if let Some(h) = host.as_mut() {
+            if let Some(b) = bands {
+                let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
+                h.set_audio(&spectra);
+            }
             let o = h.step(&mut scene, dt);
             script_errors.extend(o.errors);
         }
