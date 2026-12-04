@@ -2,7 +2,7 @@
 
 use crate::assets::Assets;
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use wallora_formats::tex::{Encoding, Texture};
 use wallora_scene::{live::as_vec3, Live, Object, ObjectKind, Scene, UserValues};
@@ -66,6 +66,9 @@ pub struct Quad {
     pub name: String,
     /// Scene object id (other layers read this layer's result as `_rt_imageLayerComposite_<id>_a`).
     pub id: i64,
+    /// A hidden layer kept only because another layer's effect reads its result
+    /// (`_rt_imageLayerComposite_<id>_a`): rendered off screen first, never drawn in the scene.
+    pub offscreen: bool,
     /// Composition layer: its content is the scene drawn so far under it (`_rt_FullFrameBuffer`),
     /// run through its effects and put back.
     pub passthrough: bool,
@@ -341,6 +344,7 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
     Ok(Quad {
         name: o.name.clone(),
         id: o.id,
+        offscreen: false,
         passthrough: false,
         copy_background: true,
         corners,
@@ -425,6 +429,7 @@ fn particle_layer(
     Ok(Quad {
         name: o.name.clone(),
         id: o.id,
+        offscreen: false,
         passthrough: false,
         copy_background: true,
         corners: [[0.0; 2]; 4],
@@ -602,6 +607,16 @@ impl Layers {
         let mut out = Layers { width, height, clear, images: vec![], quads: vec![], skipped: vec![] };
 
         let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
+        // Layers whose result another layer's effect reads: kept even when hidden (a default album
+        // cover blended in by a music player wallpaper, a mask…).
+        let read_by_others: HashSet<i64> = scene
+            .objects
+            .iter()
+            .flat_map(|o| o.effects.iter())
+            .flat_map(|e| e.passes.iter())
+            .flat_map(|p| p.textures.iter().flatten())
+            .filter_map(|n| n.strip_prefix("_rt_imageLayerComposite_")?.split('_').next()?.parse().ok())
+            .collect();
         let parallax = cache.parallax(scene, user, (width, height), time);
         // Layers attached to a puppet's attachment point (`attachment`): that point's frame, in
         // the parent layer's pixels, for this frame of the parent's animation.
@@ -700,7 +715,7 @@ impl Layers {
             let (m, visible) = world(o);
             // Debugging aid: WALLORA_HIDE=id1,id2 leaves layers out.
             let hidden = std::env::var("WALLORA_HIDE").is_ok_and(|h| h.split(',').any(|x| x.trim() == o.id.to_string()));
-            if !visible || hidden {
+            if hidden || (!visible && !read_by_others.contains(&o.id)) {
                 continue;
             }
             let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else {
@@ -775,6 +790,7 @@ impl Layers {
             out.quads.push(Quad {
                 name: o.name.clone(),
                 id: o.id,
+                offscreen: !visible,
                 passthrough,
                 copy_background: o.other.get("copybackground").and_then(Json::as_bool).unwrap_or(true),
                 corners,
@@ -807,6 +823,9 @@ impl Layers {
                 puppet,
             });
         }
+        // Hidden image layers read by others go first, so their result exists when it is read.
+        // Hidden composition layers stay where they are: they copy the scene drawn under them.
+        out.quads.sort_by_key(|q| !(q.offscreen && !q.passthrough));
         out.images = cache.images.clone();
         out
     }

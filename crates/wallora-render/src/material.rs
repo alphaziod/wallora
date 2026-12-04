@@ -50,6 +50,9 @@ impl Material {
         format: wgpu::TextureFormat,
     ) -> Result<Self, String> {
         let t0 = std::time::Instant::now();
+        // Combo names are matched without case, as the engine does: a material's
+        // `"version": 2` switches on the shader's `#if VERSION` (colour and alpha of solid layers).
+        let combos: &BTreeMap<String, i64> = &combos.iter().map(|(k, v)| (k.to_ascii_uppercase(), *v)).collect();
         let text = |p: String| assets.get(&p).map(|b| String::from_utf8_lossy(&b).into_owned());
         let vs = text(format!("shaders/{shader}.vert")).ok_or_else(|| format!("shaders/{shader}.vert missing"))?;
         let fs = text(format!("shaders/{shader}.frag")).ok_or_else(|| format!("shaders/{shader}.frag missing"))?;

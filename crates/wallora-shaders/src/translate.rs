@@ -38,12 +38,12 @@ const PRELUDE: &str = r#"
 #define CASTF(x) float(x)
 #define CASTI(x) int(x)
 #define CASTU(x) uint(x)
-#define texSample2D(t, uv) texture(sampler2D(t, t##_wls), uv)
-#define texSample2DLod(t, uv, l) textureLod(sampler2D(t, t##_wls), uv, l)
+#define texSample2D(t, uv) texture(sampler2D(t, t##_wls), wl_tr2(uv))
+#define texSample2DLod(t, uv, l) textureLod(sampler2D(t, t##_wls), wl_tr2(uv), l)
 #define texSample3D(t, uv) texture(sampler3D(t, t##_wls), uv)
 #define texSample2DCompare(t, uv, r) texture(sampler2DShadow(t, t##_wls), vec3(uv, r))
 #define texLoad2D(t, p, l) texelFetch(sampler2D(t, t##_wls), p, l)
-#define texSample2DBackBuffer(t, uv) texture(sampler2D(t, t##_wls), uv)
+#define texSample2DBackBuffer(t, uv) texture(sampler2D(t, t##_wls), wl_tr2(uv))
 #define DECLARE_SAMPLER2D_PARAMETER(t) texture2D t, sampler t##_wls
 #define MAKE_SAMPLER2D_ARGUMENT(t) t, t##_wls
 #define DECLARE_SAMPLER2D_COMPARE_PARAMETER(t) texture2D t, samplerShadow t##_wls
@@ -500,18 +500,32 @@ pub fn float_indices(text: &str) -> String {
 }
 
 /// In an expression stored into a `vecN`, HLSL truncates wider vector operands
-/// (`vec2 da = v4 * s2 * 0.001`). Wraps the bare names of wider vectors found outside any
-/// parentheses in `wl_trN(…)` (names inside calls are left: `dot(a4, b4)` must see all of them).
+/// (`vec2 da = v4 * s2 * 0.001`, `vec2 uv = (v4 * 2.0 - c2) / s2`). Wraps the bare names of
+/// wider vectors found outside any call or index in `wl_trN(…)`; grouping parentheses do not
+/// count, but names inside calls are left (`dot(a4, b4)` must see all of them).
 fn narrow_operands(expr: &str, n: usize, types: &std::collections::HashMap<String, usize>) -> String {
     let name = rx(r"[A-Za-z_]\w*");
     let mut out = String::with_capacity(expr.len());
     let (mut depth, mut last) = (0i32, 0usize);
+    // Per open bracket: whether it is a call or an index (counts) or a grouping parenthesis (does not).
+    let mut opened: Vec<bool> = Vec::new();
     let bytes = expr.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => depth -= 1,
+            b'(' | b'[' => {
+                let before = expr[..i].trim_end();
+                let call = bytes[i] == b'[' || before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                opened.push(call);
+                if call {
+                    depth += 1;
+                }
+            }
+            b')' | b']' => {
+                if opened.pop().unwrap_or(true) {
+                    depth -= 1;
+                }
+            }
             _ => {}
         }
         if depth == 0 && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.')) {

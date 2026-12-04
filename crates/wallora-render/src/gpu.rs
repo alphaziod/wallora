@@ -805,13 +805,16 @@ impl<'a> Frame<'a> {
             self.draw_sprites(q, sprites, target);
             return;
         }
-        let buffered = self.assets.is_some() && (!q.effects.is_empty() || q.passthrough || self.referenced.contains(&q.id));
+        let buffered = self.assets.is_some() && (!q.effects.is_empty() || q.passthrough || q.offscreen || self.referenced.contains(&q.id));
         if q.passthrough && !buffered {
             return;
         }
         let effected = buffered.then(|| self.run_effects(q, target));
         if let Some(t) = &effected {
             self.composites.insert(q.id, t.bound());
+        }
+        if q.offscreen {
+            return;
         }
         if q.passthrough {
             // Put the processed copy back where it was taken.
