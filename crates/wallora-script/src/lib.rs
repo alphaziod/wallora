@@ -267,9 +267,18 @@ pub struct Host {
     pub scripts: usize,
     /// Spectrum handed to the scripts at the next step, as JSON.
     audio: Option<String>,
+    /// Pointer handed to the scripts at the next step, as JSON.
+    pointer: Option<String>,
 }
 
 impl Host {
+    /// Pointer for the coming frame: position in screen pixels from the top left, in scene
+    /// pixels (y up), and whether the left and right buttons are down. Scripts see it in
+    /// `input` and get `cursorMove`, `cursorDown`, `cursorUp`, `cursorClick` events.
+    pub fn set_pointer(&mut self, screen: [f32; 2], world: [f32; 2], left: bool, right: bool) {
+        self.pointer = Some(json!({"screen": screen, "world": world, "left": left, "right": right}).to_string());
+    }
+
     /// Spectrum of the coming frame for `engine.registerAudioBuffers`: per resolution (16, 32,
     /// 64), the left and right bands.
     pub fn set_audio(&mut self, spectra: &[(usize, &[f32], &[f32])]) {
@@ -295,7 +304,7 @@ impl Host {
             .into_iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None }))
+        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None, pointer: None }))
     }
 
     /// Runs one frame of `dt` seconds and writes the results into `scene` (a fresh copy of the
@@ -306,7 +315,8 @@ impl Host {
             *d = Instant::now() + self.budget;
         }
         let audio = self.audio.take().unwrap_or_else(|| "undefined".into());
-        match eval::<String>(&self.ctx, &format!("__walloraStep({dt}, true, {audio})"), None) {
+        let pointer = self.pointer.take().unwrap_or_else(|| "undefined".into());
+        match eval::<String>(&self.ctx, &format!("__walloraStep({dt}, true, {audio}, {pointer})"), None) {
             Ok(r) => match serde_json::from_str::<Json>(&r) {
                 Ok(out) => write_back(scene, &self.targets, &out, &mut outcome),
                 Err(_) => outcome.errors.push("script runtime returned no result".into()),
@@ -350,6 +360,22 @@ mod tests {
             assert!(out.errors.is_empty(), "{:?}", out.errors);
         }
         assert_eq!(last.objects[0].origin.as_ref().unwrap().value, json!("25 20 0"));
+    }
+
+    #[test]
+    fn pointer_events_reach_scripts() {
+        let src = r#"{"objects": [{"id": 1, "name": "a", "origin": {"value": "0 0 0", "script": "let n = 0; export function cursorClick(e) { n = e.worldPosition.x; } export function update(value) { value.x = n + (input.cursorLeftDown ? 1000 : 0); return value; }"}}]}"#;
+        let base: Scene = serde_json::from_str(src).unwrap();
+        let mut host = Host::new(&base, &UserValues::new(), &Options::default()).unwrap().unwrap();
+        let mut s = base.clone();
+        host.set_pointer([10.0, 10.0], [40.0, 50.0], true, false);
+        host.step(&mut s, 0.1);
+        assert_eq!(s.objects[0].origin.as_ref().unwrap().value, json!("1000 0 0"));
+        let mut s = base.clone();
+        host.set_pointer([10.0, 10.0], [40.0, 50.0], false, false);
+        let out = host.step(&mut s, 0.1);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(s.objects[0].origin.as_ref().unwrap().value, json!("40 0 0"));
     }
 
     #[test]

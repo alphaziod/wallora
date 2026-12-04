@@ -96,6 +96,13 @@ fn main() {
             let path = format!("{out}.{at}.png");
             image::RgbaImage::from_raw(width, height, px).expect("frame").save(&path).expect("save PNG");
         }
+        // A fixed pointer (`--pointer x,y`, 0..1 from the top left) for parallax and cursor effects.
+        let pointer = opt("--pointer").and_then(|p| {
+            let (x, y) = p.split_once(',')?;
+            Some([x.parse().ok()?, y.parse().ok()?])
+        });
+        cache.pointer = pointer;
+        renderer.set_pointer(pointer);
         let layers = Layers::build_with(&scene, &assets, &user, time, &mut cache);
         let mid = Instant::now();
         if n > 0 {

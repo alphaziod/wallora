@@ -37,6 +37,21 @@ struct Live {
     counted_since: Instant,
     frame_ms: f64,
     audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
+    /// Pointer in window pixels (None: outside), buttons down.
+    cursor: Option<[f32; 2]>,
+    left: bool,
+    right: bool,
+}
+
+impl Live {
+    /// Pointer over the scene, 0..1 from the top left, through the cover crop of `present`.
+    fn scene_pointer(&self, scene: (u32, u32)) -> Option<[f32; 2]> {
+        let [x, y] = self.cursor?;
+        let (ww, wh) = (self.config.width.max(1) as f32, self.config.height.max(1) as f32);
+        let (sw, sh) = (scene.0.max(1) as f32, scene.1.max(1) as f32);
+        let (cw, ch) = if sw / sh > ww / wh { ((sh * ww / wh) / sw, 1.0) } else { (1.0, (sw * wh / ww) / sh) };
+        Some([(1.0 - cw) / 2.0 + x / ww * cw, (1.0 - ch) / 2.0 + y / wh * ch])
+    }
 }
 
 struct App {
@@ -87,6 +102,9 @@ impl App {
         let now = Instant::now();
         Ok(Live {
             audio,
+            cursor: None,
+            left: false,
+            right: false,
             window,
             surface,
             config,
@@ -119,6 +137,14 @@ impl App {
                 let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
                 h.set_audio(&spectra);
             }
+        }
+        let pointer = l.scene_pointer(wp.size);
+        l.cache.pointer = pointer;
+        l.renderer.set_pointer(pointer);
+        if let Some(h) = l.host.as_mut() {
+            let [nx, ny] = pointer.unwrap_or([0.5, 0.5]);
+            let (w, hh) = (wp.size.0 as f32, wp.size.1 as f32);
+            h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], l.left, l.right);
         }
         if let Some(h) = l.host.as_mut() {
             let o = h.step(&mut scene, dt.max(1e-3));
@@ -189,6 +215,26 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(l) = self.live.as_mut() {
+                    l.cursor = Some([position.x as f32, position.y as f32]);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(l) = self.live.as_mut() {
+                    l.cursor = None;
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(l) = self.live.as_mut() {
+                    let down = state == ElementState::Pressed;
+                    match button {
+                        winit::event::MouseButton::Left => l.left = down,
+                        winit::event::MouseButton::Right => l.right = down,
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
     }

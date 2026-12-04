@@ -442,6 +442,11 @@ pub struct Cache {
     runs: HashMap<(i64, usize), crate::particles::Run>,
     texts: HashMap<String, usize>,
     models: HashMap<String, Option<Arc<wallora_formats::mdl::Model>>>,
+    /// Mouse pointer over the wallpaper, 0..1 from the top left; None: not over it (centre).
+    pub pointer: Option<[f32; 2]>,
+    /// Point the parallax camera looks at, in scene pixels (y up), smoothed between frames.
+    camera: Option<[f32; 2]>,
+    last_time: Option<f32>,
 }
 
 impl Cache {
@@ -461,6 +466,35 @@ impl Cache {
                 self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
             }
         }
+    }
+
+    /// Camera parallax (as the engine does it): the camera looks at the scene centre moved towards
+    /// the pointer by `cameraparallaxmouseinfluence`, eased by `cameraparallaxdelay`; each object
+    /// tree then moves by (its root's origin − that point) × `cameraparallaxamount` × the root's
+    /// `parallaxDepth`. Returns the point, or None when parallax is off.
+    fn parallax(&mut self, scene: &Scene, user: &UserValues, size: (u32, u32), time: f32) -> Option<([f32; 2], f32)> {
+        let g = |k: &str| scene.general.get(k).map(|l| l.resolve(user));
+        let on = g("cameraparallax").and_then(|v| v.as_bool()).unwrap_or(false);
+        let dt = self.last_time.map_or(0.0, |t| (time - t).max(0.0));
+        self.last_time = Some(time);
+        if !on {
+            self.camera = None;
+            return None;
+        }
+        let f = |k: &str, d: f32| g(k).and_then(|v| v.as_f64()).map_or(d, |v| v as f32);
+        let (amount, delay, influence) = (f("cameraparallaxamount", 0.5), f("cameraparallaxdelay", 0.1), f("cameraparallaxmouseinfluence", 0.5));
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let [px, py] = self.pointer.unwrap_or([0.5, 0.5]).map(|v| v.clamp(0.0, 1.0));
+        let target = [w * (0.5 * (1.0 - influence) + px * influence), h * (0.5 * (1.0 - influence) + (1.0 - py) * influence)];
+        let cam = match self.camera {
+            Some(c) if delay > 0.0 => {
+                let k = ((1.0 - delay / 3.0) * 10.0 * dt).min(1.0);
+                [c[0] + (target[0] - c[0]) * k, c[1] + (target[1] - c[1]) * k]
+            }
+            _ => target,
+        };
+        self.camera = Some(cam);
+        Some((cam, amount))
     }
 
     fn model(&mut self, assets: &Assets, path: &str) -> Option<Arc<wallora_formats::mdl::Model>> {
@@ -528,17 +562,26 @@ impl Layers {
         let mut out = Layers { width, height, clear, images: vec![], quads: vec![], skipped: vec![] };
 
         let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
+        let parallax = cache.parallax(scene, user, (width, height), time);
         let world = |o: &Object| {
             let mut m = local(o, user);
             let mut visible = o.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true);
+            let mut root = o;
             let mut p = o.parent;
             let mut guard = 0;
             while let (Some(id), true) = (p, guard < 64) {
                 let Some(parent) = by_id.get(&id) else { break };
                 m = mul(&local(parent, user), &m);
                 visible &= parent.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true);
+                root = parent;
                 p = parent.parent;
                 guard += 1;
+            }
+            if let Some((cam, amount)) = parallax {
+                let [ox, oy, _] = vec3(&root.origin, user, [0.0; 3]);
+                let [dx, dy, _] = vec3(&root.parallax_depth, user, [0.0; 3]);
+                m[4] += (ox - cam[0]) * amount * dx;
+                m[5] += (oy - cam[1]) * amount * dy;
             }
             (m, visible)
         };

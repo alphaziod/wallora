@@ -342,9 +342,27 @@ function __keep(r, v) {
 
 // One frame of `dt` seconds. With `collect`, returns the results as JSON (errors since the last
 // collect, every script's value, layer fields changed since the start).
-function __walloraStep(dt, collect, audio) {
+// Pointer of this frame: {screen: [x, y] pixels from the top left, world: [x, y] scene pixels y up,
+// left, right: buttons down}. Scripts get input.* updated and cursor* events.
+function __setInput(p) {
+	const st = __state;
+	const moved = p.screen[0] !== input.cursorScreenPosition.x || p.screen[1] !== input.cursorScreenPosition.y;
+	const wasDown = input.cursorLeftDown;
+	input.cursorScreenPosition = new Vec2(p.screen[0], p.screen[1]);
+	input.cursorWorldPosition = new Vec3(p.world[0], p.world[1], 0);
+	input.cursorLeftDown = !!p.left;
+	input.cursorRightDown = !!p.right;
+	const ev = () => ({ worldPosition: input.cursorWorldPosition.copy(), screenPosition: input.cursorScreenPosition.copy() });
+	const fire = (name) => { for (const r of st.runs) __call(r, name, ev()); };
+	if (moved) fire('cursorMove');
+	if (p.left && !wasDown) fire('cursorDown');
+	if (!p.left && wasDown) { fire('cursorUp'); fire('cursorClick'); }
+}
+
+function __walloraStep(dt, collect, audio, pointer) {
 	const st = __state;
 	if (audio !== undefined) __setAudio(audio);
+	if (pointer) __setInput(pointer);
 	engine.frametime = dt;
 	engine.runtime = st.time;
 	for (const t of __timers.slice()) {

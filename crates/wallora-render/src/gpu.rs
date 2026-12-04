@@ -329,6 +329,9 @@ struct Frame<'a> {
     uploads: HashMap<usize, (Arc<crate::layers::Image>, Bound, u64)>,
     /// Audio spectrum uniforms (`g_AudioSpectrum16Left` …) of this frame; silent when empty.
     audio: Vec<(String, Vec<f32>)>,
+    /// Pointer, 0..1 with y up, this frame and the last.
+    pointer: [f32; 2],
+    pointer_last: [f32; 2],
     frame_no: u64,
     assets: Option<&'a Assets>,
     time: f32,
@@ -415,6 +418,8 @@ impl<'a> Frame<'a> {
             white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1) },
             images: Vec::new(),
             uploads: HashMap::new(),
+            pointer: [0.5, 0.5],
+            pointer_last: [0.5, 0.5],
             audio: [16, 32, 64].iter().flat_map(|n| ["Left", "Right"].map(|c| (format!("g_AudioSpectrum{n}{c}"), vec![0.0; *n]))).collect(),
             frame_no: 0,
             width: 1,
@@ -481,8 +486,9 @@ impl<'a> Frame<'a> {
         e.insert("g_Time".into(), vec![self.time]);
         e.insert("g_Frametime".into(), vec![1.0 / 60.0]);
         e.insert("g_Screen".into(), vec![sw, sh, sw / sh]);
-        e.insert("g_PointerPosition".into(), vec![0.5, 0.5]);
-        e.insert("g_PointerPositionLast".into(), vec![0.5, 0.5]);
+        // Screen space, y up (shaders flip it themselves to texture space).
+        e.insert("g_PointerPosition".into(), self.pointer.to_vec());
+        e.insert("g_PointerPositionLast".into(), self.pointer_last.to_vec());
         e.insert("g_EyePosition".into(), vec![sw / 2.0, sh / 2.0, 1.0]);
         for (name, v) in &self.audio {
             e.insert(name.clone(), v.clone());
@@ -878,6 +884,13 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
         Self { profile: false, frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
+    }
+
+    /// Pointer for the next frame, 0..1 from the top left (None: centre).
+    pub fn set_pointer(&mut self, p: Option<[f32; 2]>) {
+        self.frame.pointer_last = self.frame.pointer;
+        let [x, y] = p.unwrap_or([0.5, 0.5]);
+        self.frame.pointer = [x, 1.0 - y];
     }
 
     /// Audio spectrum for the next frames: `(uniform name, values)` pairs.
