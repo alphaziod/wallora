@@ -60,6 +60,10 @@ pub struct Settings {
     pub battery: Action,
     /// Another application plays sound.
     pub audio: Action,
+    /// Wallora's own: the screen (from 1) games open on, for games whose screen cannot be
+    /// seen (Wayland games through GameMode, xwayland-satellite). None: GNOME's main screen,
+    /// else every screen. Key `gamescreen`.
+    pub game_screen: Option<usize>,
 }
 
 impl Settings {
@@ -86,6 +90,7 @@ impl Settings {
             sleep: Action::Stop,
             battery: Action::Run,
             audio: Action::Run,
+            game_screen: None,
         }
     }
 
@@ -134,6 +139,9 @@ impl Settings {
         if let Some(r) = v["reflection"].as_bool() {
             s.reflection = r;
         }
+        if let Some(n) = v["gamescreen"].as_u64().filter(|&n| n >= 1) {
+            s.game_screen = Some(n as usize - 1);
+        }
         for (key, field) in [
             ("playbackfocus", &mut s.focus),
             ("playbackmaximized", &mut s.maximized),
@@ -161,5 +169,7 @@ mod tests {
         let v: Value = serde_json::from_str(r#"{"preset":"high","fps":60,"playbackmaximized":"run","msaa":"x4"}"#).unwrap();
         let s = Settings::from_json(&v);
         assert_eq!((s.fps, s.msaa, s.maximized, s.postprocessing), (60.0, 4, Action::Run, PostProcessing::Enabled));
+        let g: Value = serde_json::from_str(r#"{"gamescreen":2}"#).unwrap();
+        assert_eq!(Settings::from_json(&g).game_screen, Some(1));
     }
 }

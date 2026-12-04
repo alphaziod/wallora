@@ -261,11 +261,19 @@ impl Playback {
             let mut satellites: Vec<(String, Option<X11Windows>)> = Vec::new();
             let mut tick = 0u32;
             let bus = gnome::bus();
+            // Where games of unknown screen are: the user's choice, else GNOME's main screen.
+            let game_screen = settings.game_screen.filter(|&i| i < n).or_else(|| {
+                let g = bus.as_deref().and_then(gnome::screens)?;
+                screens.iter().position(|r| gnome::screen_of(&g, (r.x, r.y), (r.w, r.h)).is_some_and(|s| s.primary))
+            });
+            if let Some(i) = game_screen.filter(|_| n > 1) {
+                println!("games are taken to be on screen {}", i + 1);
+            }
             let mut last_why = String::new();
             loop {
                 let mut reasons: Vec<(Option<usize>, Action, String)> = Vec::new();
                 if gamemode_clients().is_some_and(|c| c > 0) {
-                    reasons.push((None, settings.fullscreen, "game (GameMode)".into()));
+                    reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
                 match x11.as_ref().map(|x| x.check(&screens)) {
                     Some(Some(seen)) => {
@@ -298,11 +306,11 @@ impl Playback {
                 for (d, conn) in &mut satellites {
                     let Some(c) = conn.as_ref() else { continue };
                     // xwayland-satellite does not move its windows where they show (a fullscreen
-                    // window stays at its own size at 0,0): their screen is unknown, so the rule
-                    // applies to every screen.
+                    // window stays at its own size at 0,0): their screen is unknown, so the game
+                    // screen is used (else every screen).
                     match c.check(&[]) {
-                        Some(seen) if seen.fullscreen[0] => reasons.push((None, settings.fullscreen, format!("fullscreen X11 window ({d})"))),
-                        Some(seen) if seen.maximized[0] => reasons.push((None, settings.maximized, format!("maximized X11 window ({d})"))),
+                        Some(seen) if seen.fullscreen[0] => reasons.push((game_screen, settings.fullscreen, format!("fullscreen X11 window ({d})"))),
+                        Some(seen) if seen.maximized[0] => reasons.push((game_screen, settings.maximized, format!("maximized X11 window ({d})"))),
                         Some(_) => {}
                         None => *conn = None,
                     }

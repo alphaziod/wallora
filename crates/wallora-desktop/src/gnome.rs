@@ -45,6 +45,8 @@ pub struct Screen {
     pub logical: [f64; 4],
     /// True pixels, turned like the screen.
     pub native: (u32, u32),
+    /// GNOME's main screen (where games open by default).
+    pub primary: bool,
 }
 
 pub fn screens(bus: &str) -> Option<Vec<Screen>> {
@@ -64,11 +66,11 @@ fn parse_state(data: &Value) -> Option<Vec<Screen>> {
     };
     let mut out = Vec::new();
     for lm in logical {
-        let (x, y, scale, transform) = (lm[0].as_f64()?, lm[1].as_f64()?, lm[2].as_f64()?, lm[3].as_u64()?);
+        let (x, y, scale, transform, primary) = (lm[0].as_f64()?, lm[1].as_f64()?, lm[2].as_f64()?, lm[3].as_u64()?, lm[4].as_bool().unwrap_or(false));
         let (w, h) = mode_of(lm[5][0][0].as_str()?)?;
         let native = if transform % 2 == 1 { (h, w) } else { (w, h) };
         let s = if physical { 1.0 } else { scale };
-        out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native });
+        out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native, primary });
     }
     Some(out)
 }
@@ -117,7 +119,8 @@ mod tests {
         )
         .unwrap();
         let s = parse_state(&data).unwrap();
-        assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440) });
+        assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440), primary: true });
+        assert!(!s[1].primary);
         assert_eq!(s[1].native, (1080, 1920));
         // Xwayland at scale 2, as measured: windows 4096×2304 at (0,720) and 2160×3840 at (4096,0).
         assert_eq!(native_size(&s, (0, 720), (4096, 2304)), Some((2560, 1440)));

@@ -20,7 +20,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 ## Pause et détection
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|
-| 🟡 | xwayland-satellite (niri, arch3) | Les fenêtres X11 gardent leur taille et la position 0,0 même en plein écran : impossible de savoir sur quel écran est le jeu. | Pause de tous les écrans (au lieu de l'écran du jeu seul, comme WE). |
+| 🟡 | xwayland-satellite (niri, arch3) | Les fenêtres X11 gardent leur taille et la position 0,0 même en plein écran : impossible de savoir sur quel écran est le jeu. | Contourné : « écran des jeux » = clé `gamescreen` (1, 2…) sinon écran principal de GNOME, sinon tous. Sous niri sans GNOME : pas d'écran principal → tous (à régler). |
 | 🟢 | Tous | Batterie d'une souris sans fil (G903, `scope=Device`) prise pour celle d'un portable. | Réglé : les batteries d'appareils sont ignorées. |
 | 🟢 | GNOME | `_NET_ACTIVE_WINDOW` pointe une fenêtre interne de mutter quand une appli Wayland a le focus. | Réglé : seules les fenêtres de la liste des programmes comptent. |
 | 🟡 | Tous | Jeux Wayland natifs (osu! par ex.) : pas vus comme plein écran. Détectés seulement via GameMode. | Lancer avec `gamemoderun`, ou extension par bureau. |
