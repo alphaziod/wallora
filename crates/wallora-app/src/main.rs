@@ -41,6 +41,7 @@ fn main() -> glib::ExitCode {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     });
+    app.connect_startup(|_| gtk::Window::set_default_icon_name("io.github.wallora.Wallora"));
     app.connect_activate(build);
     app.run()
 }
