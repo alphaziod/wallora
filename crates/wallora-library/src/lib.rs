@@ -137,6 +137,21 @@ pub fn steam_libraries() -> Vec<PathBuf> {
     roots
 }
 
+/// The `assets` folder of the Wallpaper Engine install: the shaders, materials and fonts that
+/// scenes use. Looked for in `WALLORA_ASSETS`, then in every Steam library
+/// (`steamapps/common/wallpaper_engine/assets`), then in `~/.local/share/wallora/assets`.
+pub fn we_assets() -> Option<PathBuf> {
+    let looks_right = |p: &PathBuf| p.join("shaders").is_dir();
+    if let Some(p) = std::env::var_os("WALLORA_ASSETS").map(PathBuf::from).filter(looks_right) {
+        return Some(p);
+    }
+    steam_libraries()
+        .into_iter()
+        .map(|l| l.join("steamapps/common/wallpaper_engine/assets"))
+        .chain([data_dir().join("assets")])
+        .find(looks_right)
+}
+
 /// The folders scanned, with their source, in priority order.
 pub fn folders() -> Vec<(PathBuf, Source)> {
     let mut out: Vec<(PathBuf, Source)> = steam_libraries()

@@ -43,6 +43,46 @@ pub fn bus() -> Option<String> {
     Some(format!("unix:path={path}"))
 }
 
+/// One variable of GNOME Shell's environment.
+fn shell_env(name: &str) -> Option<String> {
+    let env = std::fs::read(format!("/proc/{}/environ", shell_pid()?)).ok()?;
+    let key = format!("{name}=");
+    env.split(|&b| b == 0)
+        .find_map(|v| v.strip_prefix(key.as_bytes()))
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+}
+
+/// GNOME Shell's runtime folder (`XDG_RUNTIME_DIR`), reached from here (through
+/// `/proc/<pid>/root` when GNOME runs in a container).
+pub fn runtime_dir() -> Option<PathBuf> {
+    let rt = shell_env("XDG_RUNTIME_DIR").or_else(|| std::env::var("XDG_RUNTIME_DIR").ok())?;
+    Some(shell_root().join(rt.trim_start_matches('/')))
+}
+
+/// GNOME's Wayland socket, as a path a client here can connect to.
+pub fn wayland_socket() -> Option<PathBuf> {
+    let dir = runtime_dir()?;
+    let named = shell_env("WAYLAND_DISPLAY").map(|n| dir.join(n));
+    named.into_iter().chain((0..10).map(|i| dir.join(format!("wayland-{i}")))).find(|p| p.exists())
+}
+
+/// GNOME's Xwayland display and its authorisation file, for the X11 fallback.
+pub fn xwayland() -> Option<(String, PathBuf)> {
+    let dir = runtime_dir()?;
+    let auth = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".mutter-Xwaylandauth."))
+    })?;
+    Some((shell_env("DISPLAY").unwrap_or_else(|| ":0".into()), auth))
+}
+
+/// Whether the Wallora extension running hands the desktop from one Wallora window to the
+/// next (newer versions): then a new wallpaper can start before the old one stops.
+pub fn extension_relays(bus: &str) -> bool {
+    busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])
+        .and_then(|v| serde_json::from_str::<Value>(v["data"].get(0)?.as_str()?).ok())
+        .is_some_and(|s| s["relay"].as_bool() == Some(true))
+}
+
 const BACKGROUND: &str = "org.gnome.desktop.background";
 
 /// GNOME's desktop picture settings: picture-uri, picture-uri-dark, picture-options.

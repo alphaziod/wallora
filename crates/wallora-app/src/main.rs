@@ -5,13 +5,13 @@
 //! Applying goes through the `wallora-gnome` launcher for now (GNOME extension or X11 fallback).
 
 mod props;
+mod launch;
 mod settings;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use wallora_library::{Source, Wallpaper};
 
@@ -58,6 +58,10 @@ fn main() -> glib::ExitCode {
         // SAFETY: first thing in main, before GTK or any other thread starts.
         unsafe { std::env::remove_var("GTK_THEME") };
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = launch::command_line(&args) {
+        return glib::ExitCode::from(code as u8);
+    }
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
@@ -76,29 +80,11 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
-/// The launcher that applies a wallpaper (in PATH, or the developer's copy).
-fn launcher() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|d| d.join("wallora-gnome"))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| home.join(".local/bin/wallora-gnome"))
-}
-
-/// The wallpaper playing now, if any (the launcher's service is active and remembers its folder).
-fn playing_now() -> Option<PathBuf> {
-    let active = Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", "wallora.service", "wallora-b.service"])
-        .status()
-        .is_ok_and(|s| s.success());
-    if !active {
-        return None;
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let dir = std::fs::read_to_string(home.join(".config/wallora/dernier-fond")).ok()?;
-    Some(PathBuf::from(dir.trim()))
+/// A one-line failure for the bottom bar: what failed, the first line of why, and where the log is.
+fn failed(what: &str, why: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let log = launch::log_path().display().to_string().replacen(&home, "~", 1);
+    format!("{what} : {} (journal : {log})", why.lines().next().unwrap_or(""))
 }
 
 struct Ui {
@@ -322,14 +308,11 @@ fn build(app: &adw::Application) {
             let bar = bar.clone();
             glib::spawn_future_local(async move {
                 let dir = w.dir.clone();
-                let ok = gio::spawn_blocking(move || Command::new(launcher()).arg(&dir).status().is_ok_and(|s| s.success()))
-                    .await
-                    .unwrap_or(false);
+                let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err("le lanceur a planté".into()));
                 b.set_sensitive(true);
-                if ok {
-                    set_playing(&bar, Some(&w.title));
-                } else {
-                    bar.label.set_label(&format!("« {} » n'a pas pu démarrer (journal : ~/.cache/wallora-gnome.log)", w.title));
+                match res {
+                    Ok(_) => set_playing(&bar, Some(&w.title)),
+                    Err(e) => bar.label.set_label(&failed(&format!("« {} » n'a pas pu démarrer", w.title), &e)),
                 }
             });
         });
@@ -337,14 +320,14 @@ fn build(app: &adw::Application) {
     {
         let bar = bar.clone();
         bar.restart.clone().connect_clicked(move |b| {
-            let Some(dir) = playing_now() else { return };
+            let Some(dir) = launch::playing() else { return };
             b.set_sensitive(false);
             let (b, bar) = (b.clone(), bar.clone());
             bar.label.set_label("Relance du fond…");
             glib::spawn_future_local(async move {
-                let ok = gio::spawn_blocking(move || Command::new(launcher()).arg(&dir).status().is_ok_and(|s| s.success())).await.unwrap_or(false);
+                let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err("le lanceur a planté".into()));
                 b.set_sensitive(true);
-                bar.label.set_label(if ok { "Fond relancé." } else { "Le fond n'a pas pu redémarrer (journal : ~/.cache/wallora-gnome.log)" });
+                bar.label.set_label(&res.map_or_else(|e| failed("Le fond n'a pas pu redémarrer", &e), |_| "Fond relancé.".into()));
             });
         });
     }
@@ -354,12 +337,12 @@ fn build(app: &adw::Application) {
             let bar = bar.clone();
             // New settings take effect by restarting the wallpaper playing now (with no gap).
             settings::open(b, move || {
-                let Some(dir) = playing_now() else { return };
+                let Some(dir) = launch::playing() else { return };
                 bar.label.set_label("Réglages appliqués : relance du fond…");
                 let bar = bar.clone();
                 glib::spawn_future_local(async move {
-                    let ok = gio::spawn_blocking(move || Command::new(launcher()).arg(&dir).status().is_ok_and(|s| s.success())).await.unwrap_or(false);
-                    bar.label.set_label(if ok { "Réglages appliqués." } else { "Le fond n'a pas pu redémarrer (journal : ~/.cache/wallora-gnome.log)" });
+                    let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err("le lanceur a planté".into()));
+                    bar.label.set_label(&res.map_or_else(|e| failed("Le fond n'a pas pu redémarrer", &e), |_| "Réglages appliqués.".into()));
                 });
             });
         });
@@ -370,7 +353,7 @@ fn build(app: &adw::Application) {
             b.set_sensitive(false);
             let bar = bar.clone();
             glib::spawn_future_local(async move {
-                let _ = gio::spawn_blocking(|| Command::new(launcher()).arg("stop").status()).await;
+                let _ = gio::spawn_blocking(launch::stop).await;
                 set_playing(&bar, None);
             });
         });
@@ -399,7 +382,7 @@ fn build(app: &adw::Application) {
     }
 
     // Initial state: what is playing, and that wallpaper selected.
-    let playing = playing_now();
+    let playing = launch::playing();
     let title_playing = playing
         .as_ref()
         .and_then(|p| ui.borrow().library.iter().find(|w| same_dir(&w.dir, p)).map(|w| w.title.clone()))

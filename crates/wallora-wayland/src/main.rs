@@ -79,6 +79,8 @@ struct State {
     start: Instant,
     last: Instant,
     frames: u32,
+    /// The first frame has been shown (announced once in the log).
+    shown: bool,
     counted_since: Instant,
     /// Pauses while a game runs (GameMode); None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
@@ -194,6 +196,11 @@ impl State {
             let view = frame.texture.create_view(&Default::default());
             s.renderer.present(&view, config.format, (config.width, config.height));
             gpu.queue().present(frame);
+            if !self.shown {
+                // Launchers wait for this line before stopping the previous wallpaper.
+                self.shown = true;
+                println!("first frame on screen");
+            }
         }
         self.frames += 1;
         if self.counted_since.elapsed() >= Duration::from_secs(10) {
@@ -389,6 +396,7 @@ fn main() {
         start: now,
         last: now,
         frames: 0,
+        shown: false,
         counted_since: now,
         playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new(), Vec::new())),
         paused_since: None,

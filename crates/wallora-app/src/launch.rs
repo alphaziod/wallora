@@ -1,0 +1,270 @@
+//! Starting and stopping the wallpaper. The player is chosen for the desktop running:
+//!
+//! - GNOME with the Wallora extension: `wallora-view --gnome` on GNOME's Wayland socket;
+//! - GNOME without it: `wallora-view --desktop`, an X11 desktop window on GNOME's Xwayland;
+//! - another Wayland compositor (niri, Sway, Hyprland, KDE): `wallora-wayland` (layer-shell);
+//! - X11: `wallora-view --desktop`.
+//!
+//! The player runs in a systemd user service, so it outlives the app. Two services take turns
+//! (`wallora`, `wallora-b`): the new wallpaper starts while the old one still shows, and the old
+//! one stops once the new one's first frame is on screen (GNOME extension with relay only).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use wallora_desktop::gnome;
+
+const UNITS: [&str; 2] = ["wallora", "wallora-b"];
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+fn xdg(var: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(fallback)).join("wallora")
+}
+
+/// The log of the wallpaper playing now (a link to its service's log).
+pub fn log_path() -> PathBuf {
+    xdg("XDG_CACHE_HOME", ".cache").join("current.log")
+}
+
+fn last_file() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join("wallpaper")
+}
+
+/// The wallpaper applied last (also read from the name the first versions used).
+pub fn last() -> Option<PathBuf> {
+    let old = xdg("XDG_CONFIG_HOME", ".config").join("dernier-fond");
+    let text = std::fs::read_to_string(last_file()).or_else(|_| std::fs::read_to_string(old)).ok()?;
+    Some(PathBuf::from(text.trim())).filter(|p| p.is_dir())
+}
+
+/// A program installed next to this one.
+fn bin(name: &str) -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).unwrap_or_else(|| PathBuf::from(name))
+}
+
+fn systemctl(args: &[&str]) -> Command {
+    let mut c = Command::new("systemctl");
+    // "Unit … not loaded" when stopping a service already gone is expected: kept out of the output.
+    c.arg("--user").args(args).stderr(std::process::Stdio::null());
+    c
+}
+
+fn active(unit: &str) -> bool {
+    systemctl(&["is-active", "--quiet", &format!("{unit}.service")]).status().is_ok_and(|s| s.success())
+}
+
+/// The wallpaper playing now, if any.
+pub fn playing() -> Option<PathBuf> {
+    UNITS.iter().any(|u| active(u)).then(last).flatten()
+}
+
+enum Desktop {
+    Gnome { socket: PathBuf, relay: bool },
+    GnomeX11 { display: String, auth: PathBuf },
+    Wayland(String),
+    X11(String),
+}
+
+impl Desktop {
+    fn detect() -> Result<Self, String> {
+        if gnome::shell_pid().is_some() {
+            if let Some(bus) = gnome::bus()
+                && gnome::shell_windows(&bus, &[]).is_some()
+            {
+                let socket = gnome::wayland_socket().ok_or("GNOME tourne mais sa connexion Wayland est introuvable.")?;
+                return Ok(Self::Gnome { socket, relay: gnome::extension_relays(&bus) });
+            }
+            let (display, auth) = gnome::xwayland().ok_or("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable.")?;
+            return Ok(Self::GnomeX11 { display, auth });
+        }
+        if let Ok(w) = std::env::var("WAYLAND_DISPLAY")
+            && !w.is_empty()
+        {
+            return Ok(Self::Wayland(w));
+        }
+        match std::env::var("DISPLAY") {
+            Ok(d) if !d.is_empty() => Ok(Self::X11(d)),
+            _ => Err("Aucun bureau graphique trouvé (ni GNOME, ni Wayland, ni X11).".into()),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Gnome { .. } => "GNOME, Wayland natif (extension Wallora)",
+            Self::GnomeX11 { .. } => "GNOME, fenêtre X11 (extension Wallora absente)",
+            Self::Wayland(_) => "Wayland (layer-shell)",
+            Self::X11(_) => "X11",
+        }
+    }
+
+    /// The player, its mode flag and the environment it needs.
+    fn player(&self) -> (PathBuf, Option<&'static str>, Vec<String>) {
+        let view = bin("wallora-view");
+        match self {
+            Self::Gnome { socket, .. } => (view, Some("--gnome"), vec![format!("WAYLAND_DISPLAY={}", socket.display()), "DISPLAY=".into()]),
+            Self::GnomeX11 { display, auth } => {
+                (view, Some("--desktop"), vec![format!("DISPLAY={display}"), format!("XAUTHORITY={}", auth.display()), "WAYLAND_DISPLAY=".into()])
+            }
+            Self::Wayland(w) => (bin("wallora-wayland"), None, vec![format!("WAYLAND_DISPLAY={w}")]),
+            Self::X11(d) => {
+                let mut env = vec![format!("DISPLAY={d}"), "WAYLAND_DISPLAY=".into()];
+                env.extend(std::env::var("XAUTHORITY").ok().map(|a| format!("XAUTHORITY={a}")));
+                (view, Some("--desktop"), env)
+            }
+        }
+    }
+}
+
+/// One launch at a time: quick clicks in the app started several wallpapers.
+fn lock() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let f = std::fs::File::create(dir.join("wallora-launch.lock")).ok()?;
+    f.lock().ok()?;
+    Some(f)
+}
+
+/// Wallora players running as wallpapers (not one-off calls like `--has-gnome-extension`).
+fn players() -> Vec<u32> {
+    let (view, wayland) = (bin("wallora-view"), bin("wallora-wayland"));
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let args: Vec<&[u8]> = cmd.split(|&b| b == 0).collect();
+            let exe = Path::new(std::str::from_utf8(args.first()?).ok()?);
+            let wallpaper = (exe == view && args.iter().any(|a| *a == b"--gnome" || *a == b"--desktop")) || (exe == wayland && args.len() > 1);
+            wallpaper.then_some(pid)
+        })
+        .collect()
+}
+
+fn kill_players_except(keep: Option<u32>) {
+    for pid in players().into_iter().filter(|p| Some(*p) != keep) {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+}
+
+fn main_pid(unit: &str) -> Option<u32> {
+    let out = systemctl(&["show", "-p", "MainPID", "--value", &format!("{unit}.service")]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|p| *p != 0)
+}
+
+fn stop_units() {
+    let _ = systemctl(&["stop", "wallora.service", "wallora-b.service"]).status();
+    kill_players_except(None);
+}
+
+/// Stops the wallpaper and gives GNOME back its own desktop picture.
+pub fn stop() {
+    let _lock = lock();
+    stop_units();
+    let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
+}
+
+/// Whether a wallpaper folder is a scene (scenes need Wallpaper Engine's shaders).
+fn is_scene(dir: &Path) -> bool {
+    std::fs::read(dir.join("project.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["type"].as_str().map(str::to_lowercase))
+        .is_none_or(|t| t == "scene")
+}
+
+/// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
+pub fn apply(dir: &Path) -> Result<String, String> {
+    let _lock = lock();
+    let dir = dir.canonicalize().map_err(|e| format!("Fond introuvable ({}) : {e}", dir.display()))?;
+    let desktop = Desktop::detect()?;
+    let assets = wallora_library::we_assets();
+    if assets.is_none() && is_scene(&dir) {
+        return Err("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders).".into());
+    }
+    let last = last_file();
+    let _ = std::fs::create_dir_all(last.parent().unwrap_or(&last));
+    let _ = std::fs::write(&last, dir.to_string_lossy().as_bytes());
+
+    let (unit, mut old) = if active(UNITS[0]) { (UNITS[1], Some(UNITS[0])) } else { (UNITS[0], Some(UNITS[1])) };
+    if !matches!(desktop, Desktop::Gnome { relay: true, .. }) {
+        // Without the extension's relay the old wallpaper would stay above the new one.
+        stop_units();
+        old = None;
+    }
+    let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
+    let ulog = log_path().with_file_name(format!("{unit}.log"));
+    let _ = std::fs::create_dir_all(ulog.parent().unwrap_or(&ulog));
+    let _ = std::fs::write(&ulog, b"");
+
+    let (player, mode, env) = desktop.player();
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
+        .arg(format!("--property=StandardOutput=truncate:{}", ulog.display()))
+        .arg(format!("--property=StandardError=append:{}", ulog.display()));
+    for e in &env {
+        c.arg(format!("--setenv={e}"));
+    }
+    c.arg(&player).arg(&dir);
+    if let Some(a) = &assets {
+        c.arg("--assets").arg(a);
+    }
+    c.args(mode);
+    let started = c.status().map_err(|e| format!("systemd-run n'a pas pu être lancé ({e}) : Wallora a besoin de systemd."))?;
+    if !started.success() {
+        return Err(format!("Le service {unit} n'a pas pu démarrer."));
+    }
+
+    // Ready once the first frame is on screen (10 s at most).
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(10) {
+        if std::fs::read_to_string(&ulog).is_ok_and(|l| l.contains("first frame on screen")) || !active(unit) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !active(unit) {
+        let text = std::fs::read_to_string(&ulog).unwrap_or_default();
+        let tail: Vec<&str> = text.lines().rev().take(5).collect();
+        return Err(format!("Le fond s'est arrêté au démarrage :\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+    }
+    let link = log_path();
+    let _ = std::fs::remove_file(&link);
+    let _ = std::os::unix::fs::symlink(&ulog, &link);
+    if let Some(o) = old {
+        let _ = systemctl(&["stop", &format!("{o}.service")]).status();
+    }
+    kill_players_except(main_pid(unit));
+    Ok(desktop.name().to_string())
+}
+
+/// Command-line use, for autostart and scripts: `--apply DIR`, `--apply` (the last one),
+/// `--stop`. Returns the exit status when the arguments were one of these.
+pub fn command_line(args: &[String]) -> Option<i32> {
+    match args.first().map(String::as_str)? {
+        "--stop" => {
+            stop();
+            println!("Wallora arrêté.");
+            Some(0)
+        }
+        "--apply" => {
+            let Some(dir) = args.get(1).map(PathBuf::from).or_else(last) else {
+                eprintln!("Aucun fond à relancer : wallora-app --apply DOSSIER_DU_FOND");
+                return Some(2);
+            };
+            match apply(&dir) {
+                Ok(mode) => {
+                    println!("Fond lancé : {} — {mode} (journal : {})", dir.display(), log_path().display());
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    Some(1)
+                }
+            }
+        }
+        _ => None,
+    }
+}

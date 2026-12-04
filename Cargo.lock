@@ -2650,6 +2650,7 @@ dependencies = [
  "image",
  "libadwaita",
  "serde_json",
+ "wallora-desktop",
  "wallora-library",
  "wallora-scene",
 ]
