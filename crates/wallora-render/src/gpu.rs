@@ -304,6 +304,8 @@ struct Frame<'a> {
     materials: HashMap<String, Result<Material, String>>,
     /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`).
     composites: HashMap<i64, Bound>,
+    /// Posed puppets drawn flat, by layer id.
+    puppets: HashMap<i64, Bound>,
     referenced: HashSet<i64>,
     simple_layout: wgpu::BindGroupLayout,
     simple: [wgpu::RenderPipeline; 4],
@@ -381,6 +383,7 @@ impl<'a> Frame<'a> {
             named: HashMap::new(),
             materials: HashMap::new(),
             composites: HashMap::new(),
+            puppets: HashMap::new(),
             referenced: layers
                 .quads
                 .iter()
@@ -597,8 +600,8 @@ impl<'a> Frame<'a> {
             let uv = [x0 / sw, 1.0 - y1 / sh, x1 / sw, 1.0 - y0 / sh];
             self.simple(&mut enc, &scene.view, uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
         } else {
-            let src = self.images[q.image].view.clone();
-            self.simple(&mut enc, &src, q.uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
+            let (src, uv) = self.layer_image(q);
+            self.simple(&mut enc, &src.view, uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
         }
         g.queue.submit([enc.finish()]);
         let scene = scene.bound();
@@ -663,6 +666,49 @@ impl<'a> Frame<'a> {
         self.report.particle_sprites += sprites.len();
     }
 
+    /// The picture a layer shows before effects: its texture, or its posed puppet drawn flat.
+    fn layer_image(&mut self, q: &Quad) -> (Bound, [f32; 4]) {
+        let Some(mesh) = &q.puppet else { return (self.images[q.image].clone(), q.uv) };
+        if let Some(b) = self.puppets.get(&q.id) {
+            return (b.clone(), [0.0, 0.0, 1.0, 1.0]);
+        }
+        let (w, h) = (q.size[0].max(1.0), q.size[1].max(1.0));
+        let k = (4096.0 / w.max(h)).min(1.0);
+        let target = self.gpu.target((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32);
+        let verts: Vec<Vertex> = mesh
+            .indices
+            .iter()
+            .filter_map(|&i| {
+                let p = mesh.positions.get(i as usize)?;
+                Some(Vertex { pos: [p[0] / (w / 2.0), p[1] / (h / 2.0)], uv: mesh.uvs[i as usize], color: [1.0; 4] })
+            })
+            .collect();
+        if !verts.is_empty() {
+            let d = &self.gpu.device;
+            let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.simple_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.images[q.image].view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut p = pass(&mut enc, &target.view, Some(wgpu::Color::TRANSPARENT));
+                p.set_pipeline(&self.simple[Blend::Translucent as usize]);
+                p.set_bind_group(0, &bg, &[]);
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.draw(0..verts.len() as u32, 0..1);
+            }
+            self.gpu.queue.submit([enc.finish()]);
+        }
+        let b = target.bound();
+        self.puppets.insert(q.id, b.clone());
+        (b, [0.0, 0.0, 1.0, 1.0])
+    }
+
     /// Places a layer in the scene.
     fn draw_layer(&mut self, q: &Quad, target: &Target) {
         if let Some(sprites) = &q.sprites {
@@ -690,7 +736,7 @@ impl<'a> Frame<'a> {
         }
         let (src, uv) = match &effected {
             Some(t) => (t.bound(), [0.0, 0.0, 1.0, 1.0]),
-            None => (self.images[q.image].clone(), q.uv),
+            None => self.layer_image(q),
         };
         let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
         let [a, b, c, d, tx, ty] = q.transform;

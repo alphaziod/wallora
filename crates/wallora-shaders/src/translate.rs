@@ -274,13 +274,26 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
     // as the original renderer tolerates).
     let list: Vec<&Declaration> =
         if stage == Stage::Vertex { varyings.values().map(|(_, d)| d).collect() } else { p.varyings.iter().collect() };
+    // HLSL lets the pixel stage write to its inputs; GLSL does not: such inputs get a private copy.
+    let mut copies = Vec::new();
     for v in list {
         let (loc, _) = &varyings[&v.name];
         let flat = if is_integer(&v.ty) { "flat " } else { "" };
-        h += &format!("layout(location = {loc}) {flat}{dir} {} {}{};\n", v.ty, v.name, array(v));
+        let written = stage == Stage::Fragment
+            && Regex::new(&format!(r"\b{}\b(\.\w+|\[[^\]]*\])?\s*([-+*/]?=[^=]|\+\+|--)", regex::escape(&v.name))).unwrap().is_match(&p.body);
+        if written && array(v).is_empty() {
+            h += &format!("layout(location = {loc}) {flat}{dir} {} wl_in_{};\n{} {};\n", v.ty, v.name, v.ty, v.name);
+            copies.push(v.name.clone());
+        } else {
+            h += &format!("layout(location = {loc}) {flat}{dir} {} {}{};\n", v.ty, v.name, array(v));
+        }
     }
     h += helpers();
     let mut body = p.body.clone();
+    if !copies.is_empty() {
+        let init: String = copies.iter().map(|n| format!("{n} = wl_in_{n}; ")).collect();
+        body = Regex::new(r"\bvoid\s+main\s*\(\s*(void)?\s*\)\s*\{").unwrap().replace(&body, |c: &regex::Captures| format!("{}{init}", &c[0])).into_owned();
+    }
     if stage == Stage::Fragment {
         h += "layout(location = 0) out vec4 wl_FragColor;\n";
         body = word_re("gl_FragColor").replace_all(&body, "wl_FragColor").into_owned();
@@ -451,6 +464,43 @@ pub fn compile(
 }
 
 /// Wraps initialisers and assignments of `float`/`vecN` locals in `wl_trN(…)` (HLSL truncation).
+/// HLSL converts floats to int implicitly: `for (int i = f; i < g; …)` with float bounds.
+pub fn int_loops(text: &str) -> String {
+    Regex::new(r"for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*([A-Za-z_]\w*)\s*(<=|>=|<|>|!=)\s*([^;]+);")
+        .unwrap()
+        .replace_all(text, |c: &regex::Captures| {
+            if c[1] != c[3] {
+                return c[0].to_string();
+            }
+            format!("for (int {} = int({}); {} {} int({});", &c[1], c[2].trim(), &c[3], &c[4], c[5].trim())
+        })
+        .into_owned()
+}
+
+/// Swizzles on scalars (`l.xxx` for a float `l`), valid in HLSL and recent GLSL but not in naga.
+pub fn scalar_swizzles(text: &str) -> String {
+    let mut floats = std::collections::HashSet::new();
+    for c in Regex::new(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(text) {
+        floats.insert(c[1].to_string());
+    }
+    // Names also declared with another type are ambiguous: leave them.
+    for c in Regex::new(r"\b(?:vec[234]|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").unwrap().captures_iter(text) {
+        floats.remove(&c[1]);
+    }
+    Regex::new(r"\b([A-Za-z_]\w*)\.([xr]{1,4})\b")
+        .unwrap()
+        .replace_all(text, |c: &regex::Captures| {
+            if !floats.contains(&c[1]) || c[2].chars().any(|ch| ch != c[2].chars().next().unwrap()) {
+                return c[0].to_string();
+            }
+            match c[2].len() {
+                1 => c[1].to_string(),
+                n => format!("vec{n}({})", &c[1]),
+            }
+        })
+        .into_owned()
+}
+
 pub fn truncate_stores(text: &str) -> String {
     let n = |ty: &str| match ty {
         "float" => 1,
@@ -528,6 +578,8 @@ fn compile_with(
             .replace_all(&t, "$1[$3] $2$4")
             .into_owned();
         let t = copy_uniform_arrays(&t);
+        let t = int_loops(&t);
+        let t = scalar_swizzles(&t);
         let t = widen_overloads(&t);
         if truncate { truncate_stores(&t) } else { t }
     };

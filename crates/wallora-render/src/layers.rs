@@ -86,6 +86,8 @@ pub struct Quad {
     pub effects: Vec<EffectChain>,
     /// Particle layer: sprites to draw with `image` (instead of the quad).
     pub sprites: Option<Vec<crate::particles::Sprite>>,
+    /// Puppet: the posed mesh, drawn into a picture of the layer's size that replaces `image`.
+    pub puppet: Option<std::sync::Arc<crate::puppet::PuppetMesh>>,
 }
 
 pub struct Layers {
@@ -332,6 +334,7 @@ fn particle_layer(
         size: [0.0, 0.0],
         effects: Vec::new(),
         sprites: Some(sprites),
+        puppet: None,
     })
 }
 
@@ -425,7 +428,9 @@ impl Layers {
                 continue;
             }
             let (m, visible) = world(o);
-            if !visible {
+            // Debugging aid: WALLORA_HIDE=id1,id2 leaves layers out.
+            let hidden = std::env::var("WALLORA_HIDE").is_ok_and(|h| h.split(',').any(|x| x.trim() == o.id.to_string()));
+            if !visible || hidden {
                 continue;
             }
             let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else {
@@ -492,6 +497,12 @@ impl Layers {
                 pass.get(k).and_then(Json::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default()
             };
             let uv = out.images[image].uv;
+            let puppet = model.get("puppet").and_then(Json::as_str).and_then(|p| {
+                let bytes = assets.get(p)?;
+                let mdl = wallora_formats::mdl::Model::parse(&bytes).ok()?;
+                let img = &out.images[image];
+                crate::puppet::pose(&mdl, &o.animationlayers, user, time, [img.uv[2], img.uv[3]]).map(std::sync::Arc::new)
+            });
             out.quads.push(Quad {
                 name: o.name.clone(),
                 id: o.id,
@@ -524,6 +535,7 @@ impl Layers {
                 size: [w, h],
                 effects: effects(o, assets, user, &mut out.skipped),
                 sprites: None,
+                puppet,
             });
         }
         out
