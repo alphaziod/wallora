@@ -147,7 +147,9 @@ impl App {
             made.push((window, surface, connector));
         }
         let first = made.first().ok_or("no screen")?;
+        println!("[{:.2} s] windows created", since_start());
         let gpu: &'static Gpu = Box::leak(Box::new(Gpu::with_instance(instance, Some(&first.1))?));
+        println!("[{:.2} s] GPU ready", since_start());
         let mut wins = Vec::new();
         for (window, surface, connector) in made {
             let caps = surface.get_capabilities(gpu.adapter());
@@ -294,6 +296,9 @@ impl App {
             w.renderer.present(&view, w.config.format, (w.config.width, w.config.height));
             w.window.pre_present_notify();
             l.gpu.queue().present(frame);
+        }
+        if l.drawn == 0 {
+            println!("[{:.2} s] first frame on screen (that frame took {:.2} s)", since_start(), begin.elapsed().as_secs_f32());
         }
         l.drawn += 1;
         // GNOME shows its own desktop picture in the overview (Super key), where desktop
@@ -511,7 +516,15 @@ impl App {
     }
 }
 
+/// When the process started, for the start-up timings printed in the log.
+static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+fn since_start() -> f32 {
+    T0.get().map_or(0.0, |t| t.elapsed().as_secs_f32())
+}
+
 fn main() {
+    T0.get_or_init(Instant::now);
     // For launchers: exit status 0 when the Wallora GNOME extension answers.
     if std::env::args().any(|a| a == "--has-gnome-extension") {
         let ok = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::shell_windows(&b, &[])).is_some();
