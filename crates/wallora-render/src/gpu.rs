@@ -62,6 +62,7 @@ impl Report {
 }
 
 pub struct Gpu {
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pub adapter_name: String,
@@ -95,8 +96,14 @@ impl Target {
 impl Gpu {
     pub fn new() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Self::with_instance(&instance, None)
+    }
+
+    /// A device from `instance`, able to present to `surface` when given.
+    pub fn with_instance(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
@@ -107,7 +114,19 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        Ok(Self { device, queue, adapter_name: adapter.get_info().name, max_texture: limits.max_texture_dimension_2d })
+        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d })
+    }
+
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
     }
 
     fn target(&self, w: u32, h: u32) -> Target {
@@ -824,11 +843,110 @@ impl<'a> Frame<'a> {
 pub struct Renderer<'a> {
     frame: Frame<'a>,
     target: Option<Target>,
+    blits: HashMap<wgpu::TextureFormat, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
 }
+
+const BLIT_WGSL: &str = r"
+struct Crop { rect: vec4<f32> };
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> crop: Crop;
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var o: Out;
+    o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = crop.rect.xy + vec2<f32>(p.x, 1.0 - p.y) * crop.rect.zw;
+    return o;
+}
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(tex, samp, i.uv).rgb, 1.0);
+}
+";
 
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
-        Self { frame: Frame::new(gpu, assets), target: None }
+        Self { frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
+    }
+
+    /// Copies the last rendered picture onto `view` (a window's surface), scaled to cover it:
+    /// the picture keeps its proportions and the overflow is cropped, centred.
+    pub fn present(&mut self, view: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32)) {
+        let gpu = self.frame.gpu;
+        let Some(target) = self.target.as_ref() else { return };
+        let d = &gpu.device;
+        let (pipeline, layout) = self.blits.entry(format).or_insert_with(|| {
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()) });
+            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                        count: None,
+                    },
+                ],
+            });
+            let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+            let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("blit"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            (pipeline, layout)
+        });
+        // Cover: crop the picture's longer side.
+        let (tw, th) = (target.size.0 as f32, target.size.1 as f32);
+        let (sw, sh) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        let (cw, ch) = if tw / th > sw / sh { ((th * sw / sh) / tw, 1.0) } else { (1.0, (tw * sh / sw) / th) };
+        let rect = [(1.0 - cw) / 2.0, (1.0 - ch) / 2.0, cw, ch];
+        let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&rect), usage: wgpu::BufferUsages::UNIFORM });
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut p = pass(&mut enc, view, Some(wgpu::Color::BLACK));
+            p.set_pipeline(pipeline);
+            p.set_bind_group(0, &bind, &[]);
+            p.draw(0..3, 0..1);
+        }
+        gpu.queue.submit([enc.finish()]);
     }
 
     /// Draws `layers` at `time` into an RGBA8 picture of `width` × `height`; returns its view.

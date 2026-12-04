@@ -1,0 +1,13 @@
+[package]
+name = "wallora-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pollster = "1.0.3"
+wallora-render = { version = "0.1.0", path = "../wallora-render" }
+wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
+wallora-script = { version = "0.1.0", path = "../wallora-script" }
+wgpu = "30.0.2"
+winit = "0.30"
