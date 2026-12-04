@@ -525,7 +525,7 @@ fn main() {
         std::process::exit(2);
     };
     let dir = PathBuf::from(dir);
-    let assets: &'static Assets = Box::leak(Box::new(Assets::open(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
+    let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
     let base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
     let defaults = project.default_values();

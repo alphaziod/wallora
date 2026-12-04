@@ -492,7 +492,8 @@ fn show(i: &Inspector, w: &Wallpaper) {
     i.folder.set_label(&w.dir.display().to_string());
     let ok = w.kind.supported();
     i.apply.set_sensitive(ok);
-    i.note.set_label(if ok { "" } else { "Ce type de fond n'est pas encore pris en charge par Wallora." });
-    i.note.set_visible(!ok);
+    let reason = wallora_library::unsupported_reason(w);
+    i.note.set_label(reason.unwrap_or(""));
+    i.note.set_visible(reason.is_some());
     props::fill(&i.props, w);
 }

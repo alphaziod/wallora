@@ -448,3 +448,38 @@ mod condition_tests {
         assert!(!condition_shows("missing.value", &v));
     }
 }
+
+// ---------- what Wallora cannot play yet ----------
+
+/// Why a wallpaper will not show right yet, if Wallora knows it from its files (`None`: expected to
+/// play). Reads only `project.json` and the package's `scene.json`.
+pub fn unsupported_reason(w: &Wallpaper) -> Option<&'static str> {
+    match w.kind {
+        Kind::Web => return Some("Les fonds Web ne sont pas encore pris en charge."),
+        Kind::Application => return Some("Les fonds Application ne sont pas encore pris en charge."),
+        Kind::Unknown => return Some("Type de fond inconnu."),
+        Kind::Video => return None,
+        Kind::Scene => {}
+    }
+    let scene: serde_json::Value = match wallora_formats::Package::open(w.dir.join("scene.pkg")) {
+        Ok(p) => p.get("scene.json").and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok())?,
+        Err(_) => std::fs::read(w.dir.join("scene.json")).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())?,
+    };
+    let three_d = scene["general"].get("orthogonalprojection").is_none_or(|v| v.is_null())
+        || scene["objects"].as_array().is_some_and(|o| o.iter().any(|o| o.get("model").and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty())));
+    three_d.then_some("Scène 3D : pas encore prise en charge, le fond restera noir.")
+}
+
+#[cfg(test)]
+mod support_tests {
+    #[test]
+    fn three_d_scenes_are_flagged() {
+        let dir = super::home().join("Documents/reverse/wallpaper-engine/echantillons");
+        if !dir.is_dir() {
+            return;
+        }
+        let all = super::scan_folders(&[(dir, super::Source::Local)]);
+        let flagged: Vec<&str> = all.iter().filter(|w| super::unsupported_reason(w).is_some()).map(|w| w.id.as_str()).collect();
+        assert_eq!(flagged, ["3800262433"], "{flagged:?}");
+    }
+}

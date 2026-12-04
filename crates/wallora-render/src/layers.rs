@@ -511,6 +511,32 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
     }
     let img = if name == WHITE {
         Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 })
+    } else if let Some(path) = name.strip_prefix(crate::assets::VIDEO_FILE) {
+        // A video file (video wallpapers): streamed when live, one frame otherwise.
+        if cache.live {
+            match crate::video::Stream::open(path.into()) {
+                Ok(mut st) => {
+                    let first = st.frame_at(time as f64);
+                    let i = cache.push(match first {
+                        Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
+                        None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
+                    });
+                    cache.videos.insert(i, st);
+                    cache.names.insert(name.to_string(), Some(i));
+                    return Some(i);
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            crate::video::Video::open(path).frame_at(time as f64).map(|(width, height, rgba)| Image {
+                width,
+                height,
+                rgba,
+                uv: [0.0, 0.0, 1.0, 1.0],
+                frames: Vec::new(),
+                format: 0,
+            })
+        }
     } else {
         match assets.get(&format!("materials/{name}.tex")) {
             Some(b) if cache.live && Texture::parse(&b).is_ok_and(|t| t.is_video()) => {

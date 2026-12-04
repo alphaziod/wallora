@@ -198,7 +198,7 @@ impl Material {
         })
     }
 
-    /// Fills a uniform block: annotation defaults, then material values (by their material name),
+    /// Fills a uniform block: annotation defaults, then material values (by their material name, or label),
     /// then engine values (by uniform name).
     pub fn fill(&self, block: &Block, material: &BTreeMap<String, Json>, engine: &HashMap<String, Vec<f32>>) -> Vec<u8> {
         let mut buf = vec![0u8; block.size.max(16) as usize];
@@ -207,12 +207,10 @@ impl Material {
             if let Some(v) = ann.and_then(|a| a.get("default")).and_then(floats) {
                 block.write(&mut buf, &m.name, &v);
             }
-            if let Some(v) = ann
-                .and_then(|a| a.get("material"))
-                .and_then(Json::as_str)
-                .and_then(|k| material.get(k))
-                .and_then(floats)
-            {
+            // Older wallpapers key their values by the uniform's label (`ui_editor_properties_speed`)
+            // instead of its material name.
+            let by = |key: &str| ann.and_then(|a| a.get(key)).and_then(Json::as_str).and_then(|k| material.get(k));
+            if let Some(v) = by("material").or_else(|| by("label")).and_then(floats) {
                 block.write(&mut buf, &m.name, &v);
             }
             if let Some(v) = engine.get(m.name.as_str()) {

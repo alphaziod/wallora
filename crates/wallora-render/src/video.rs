@@ -116,6 +116,11 @@ impl Stream {
         Ok(Self { path, width, height, fps, frames: None, child: None, shown: None })
     }
 
+    /// Picture size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     fn start(&mut self) {
         self.stop();
         let child = Command::new("ffmpeg")
