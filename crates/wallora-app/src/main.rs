@@ -111,6 +111,7 @@ struct Ui {
 struct Inspector {
     picture: gtk::Picture,
     title: gtk::Label,
+    copy: gtk::Button,
     meta: gtk::Label,
     tags: gtk::Label,
     folder: gtk::Label,
@@ -183,6 +184,17 @@ fn build(app: &adw::Application) {
 
     // --- inspector ---
     let inspector = inspector();
+    {
+        // « Titre (numéro) » dans le presse-papiers, prêt à coller.
+        let (title, folder) = (inspector.title.clone(), inspector.folder.clone());
+        inspector.copy.connect_clicked(move |b| {
+            let id = Path::new(folder.text().as_str()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            b.clipboard().set_text(&format!("{} ({id})", title.text()));
+            b.set_label("Copié ✓");
+            let b = b.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || b.set_label("Copier le nom et le numéro"));
+        });
+    }
     let side = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&inspector_box(&inspector))
@@ -487,9 +499,15 @@ fn inspector() -> Inspector {
             .css_classes(["wallora-inspector-thumb"])
             .overflow(gtk::Overflow::Hidden)
             .build(),
-        title: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["title-3"]).build(),
-        meta: gtk::Label::builder().xalign(0.0).css_classes(["dim-label"]).build(),
-        tags: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption"]).build(),
+        title: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["title-3"]).build(),
+        meta: gtk::Label::builder().xalign(0.0).selectable(true).css_classes(["dim-label"]).build(),
+        tags: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["caption"]).build(),
+        copy: gtk::Button::builder()
+            .label("Copier le nom et le numéro")
+            .tooltip_text("Pour signaler un fond qui s'affiche mal")
+            .css_classes(["flat"])
+            .halign(gtk::Align::Start)
+            .build(),
         folder: gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
@@ -514,6 +532,7 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
         .build();
     b.append(&i.picture);
     b.append(&i.title);
+    b.append(&i.copy);
     b.append(&i.meta);
     b.append(&i.tags);
     b.append(&i.apply);
