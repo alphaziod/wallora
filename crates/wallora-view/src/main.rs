@@ -42,6 +42,8 @@ struct Win {
     renderer: Renderer<'static>,
     /// The screen's true pixels when Xwayland shows it larger (GNOME fractional scaling).
     native: Option<(u32, u32)>,
+    /// The GNOME screen the window covers.
+    gnome: Option<wallora_desktop::gnome::Screen>,
 }
 
 struct Live {
@@ -62,6 +64,10 @@ struct Live {
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
     paused_since: Option<Instant>,
+    /// Frames drawn since the start.
+    drawn: u64,
+    /// GNOME's own desktop picture was set from the wallpaper.
+    picture_set: bool,
 }
 
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
@@ -103,6 +109,9 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
+        if self.desktop {
+            gnome_cursor(el);
+        }
         let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())))));
         let mut made = Vec::new();
         for attrs in self.window_attributes(el) {
@@ -132,7 +141,7 @@ impl App {
             };
             surface.configure(gpu.device(), &config);
             println!("window {}×{} at {:?}", config.width, config.height, window.outer_position().ok());
-            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None });
+            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None });
         }
         // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
         let rects: Vec<wallora_desktop::Rect> = wins
@@ -144,7 +153,8 @@ impl App {
             .collect();
         if let Some(screens) = (self.desktop && std::env::var_os("WALLORA_X11_SIZE").is_none()).then(wallora_desktop::gnome::bus).flatten().and_then(|b| wallora_desktop::gnome::screens(&b)) {
             for (w, r) in wins.iter_mut().zip(&rects) {
-                w.native = wallora_desktop::gnome::native_size(&screens, (r.x, r.y), (r.w, r.h)).filter(|&n| n != (r.w, r.h));
+                w.gnome = wallora_desktop::gnome::screen_of(&screens, (r.x, r.y), (r.w, r.h));
+                w.native = w.gnome.map(|s| s.native).filter(|&n| n != (r.w, r.h));
                 if let Some((nw, nh)) = w.native {
                     println!("window {}×{}: drawn at the screen's true {nw}×{nh}", r.w, r.h);
                 }
@@ -180,6 +190,8 @@ impl App {
             right: false,
             playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop { rects } else { Vec::new() })),
             paused_since: None,
+            drawn: 0,
+            picture_set: false,
         })
     }
 
@@ -251,6 +263,16 @@ impl App {
             w.window.pre_present_notify();
             l.gpu.queue().present(frame);
         }
+        l.drawn += 1;
+        // GNOME shows its own desktop picture in the overview (Super key), where desktop
+        // windows are hidden: it gets a still of the wallpaper, once it has settled.
+        if self.desktop && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
+            l.picture_set = true;
+            let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome?))).collect();
+            if shots.len() == l.wins.len() {
+                std::thread::spawn(move || gnome_picture(shots));
+            }
+        }
         l.frame_ms += begin.elapsed().as_secs_f64() * 1000.0;
         l.frames += 1;
         if l.counted_since.elapsed() >= Duration::from_secs(2) {
@@ -261,6 +283,90 @@ impl App {
             l.counted_since = Instant::now();
         }
     }
+}
+
+/// Over the wallpaper the pointer is an X11 one, which Xwayland draws at its whole scale and
+/// mutter then shrinks per screen: it would look smaller than over other windows. GNOME's own
+/// theme and size, times Xwayland's scale, make it the same. Set before any window exists.
+fn gnome_cursor(el: &ActiveEventLoop) {
+    use wallora_desktop::gnome;
+    let Some(screens) = gnome::bus().and_then(|b| gnome::screens(&b)) else { return };
+    let Some(k) = el.available_monitors().find_map(|m| {
+        let (p, z) = (m.position(), m.size());
+        gnome::xwayland_scale(&screens, (p.x, p.y), (z.width, z.height))
+    }) else {
+        return;
+    };
+    let Some((theme, size)) = gnome::cursor(&gnome::shell_root()) else { return };
+    // SAFETY: called on the main thread before any window, audio or watcher thread starts.
+    unsafe {
+        std::env::set_var("XCURSOR_THEME", &theme);
+        std::env::set_var("XCURSOR_SIZE", (size * k).to_string());
+    }
+    println!("pointer: {theme}, size {size} × {k}");
+}
+
+/// A rendered picture: RGBA pixels, width, height.
+type Shot = (Vec<u8>, u32, u32);
+
+/// Where GNOME's picture was before Wallora replaced it.
+fn saved_background_path() -> Option<PathBuf> {
+    wallora_desktop::Settings::path().map(|p| p.with_file_name("gnome-background-before.json"))
+}
+
+/// Gives GNOME a still of the wallpaper as its desktop picture, spanned over the screens as
+/// they are laid out. GNOME's own picture is saved first (`--restore-background` puts it back).
+fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen)>) {
+    use image::{imageops, RgbaImage};
+    use wallora_desktop::gnome;
+    let (Some(bus), root) = (gnome::bus(), gnome::shell_root()) else { return };
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+    // The picture covers the screens' bounding box, at the finest screen scale.
+    let (mut x0, mut y0, mut x1, mut y1, mut f) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN, 1.0f64);
+    for (_, s) in &shots {
+        let [x, y, w, h] = s.logical;
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h));
+        f = f.max(s.native.0 as f64 / w);
+    }
+    let mut canvas = RgbaImage::new(((x1 - x0) * f).round() as u32, ((y1 - y0) * f).round() as u32);
+    for ((rgba, tw, th), s) in shots {
+        let Some(img) = RgbaImage::from_raw(tw, th, rgba) else { return };
+        let [x, y, w, h] = s.logical;
+        let (rw, rh) = (((w * f).round() as u32).max(1), ((h * f).round() as u32).max(1));
+        // The same centred crop as on the screen.
+        let (cw, ch) = if tw as f64 / th as f64 > rw as f64 / rh as f64 { ((th as f64 * rw as f64 / rh as f64) as u32, th) } else { (tw, (tw as f64 * rh as f64 / rw as f64) as u32) };
+        let part = imageops::crop_imm(&img, (tw - cw) / 2, (th - ch) / 2, cw, ch).to_image();
+        let part = imageops::resize(&part, rw, rh, imageops::FilterType::Triangle);
+        imageops::overlay(&mut canvas, &part, ((x - x0) * f).round() as i64, ((y - y0) * f).round() as i64);
+    }
+    let Some(before) = gnome::background(&root) else { return };
+    // Two file names in turn, so GNOME sees a new picture each time.
+    let name = if before.uri.ends_with("wallora-a.png") { "wallora-b.png" } else { "wallora-a.png" };
+    let inside = home.join(".cache/wallora").join(name);
+    let outside = root.join(inside.strip_prefix("/").unwrap_or(&inside));
+    if std::fs::create_dir_all(outside.parent().unwrap_or(&outside)).is_err() || canvas.save(&outside).is_err() {
+        eprintln!("GNOME picture not written: {}", outside.display());
+        return;
+    }
+    if !before.uri.contains("/.cache/wallora/")
+        && let Some(p) = saved_background_path() {
+            let json = serde_json::json!({ "picture-uri": before.uri, "picture-uri-dark": before.uri_dark, "picture-options": before.options });
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p)).and_then(|_| std::fs::write(&p, json.to_string()));
+        }
+    let uri = format!("file://{}", inside.display());
+    let ok = gnome::set_background(&root, &bus, &gnome::Background { uri: uri.clone(), uri_dark: uri, options: "spanned".into() });
+    println!("{}", if ok { "GNOME desktop picture: still of the wallpaper (overview)" } else { "GNOME desktop picture not set" });
+}
+
+/// Puts back GNOME's own desktop picture, as it was before Wallora.
+fn restore_background() -> bool {
+    use wallora_desktop::gnome;
+    let Some(p) = saved_background_path() else { return false };
+    let Some(v) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return false };
+    let (Some(uri), Some(dark), Some(options)) = (v["picture-uri"].as_str(), v["picture-uri-dark"].as_str(), v["picture-options"].as_str()) else { return false };
+    let Some(bus) = gnome::bus() else { return false };
+    let b = gnome::Background { uri: uri.into(), uri_dark: dark.into(), options: options.into() };
+    gnome::set_background(&gnome::shell_root(), &bus, &b) && std::fs::remove_file(&p).is_ok()
 }
 
 impl ApplicationHandler for App {
@@ -330,6 +436,10 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--restore-background") {
+        println!("{}", if restore_background() { "GNOME desktop picture restored" } else { "nothing to restore" });
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {

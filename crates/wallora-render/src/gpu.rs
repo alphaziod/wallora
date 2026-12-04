@@ -979,6 +979,12 @@ impl<'a> Renderer<'a> {
     }
 
     /// Draws `layers` at `time` into an RGBA8 picture of `width` × `height`; returns its view.
+    /// The last rendered picture (RGBA, before `present` crops and stretches it), and its size.
+    pub fn snapshot(&self) -> Option<(Vec<u8>, u32, u32)> {
+        let t = self.target.as_ref()?;
+        Some((self.frame.gpu.read(t), t.size.0, t.size.1))
+    }
+
     pub fn render(&mut self, layers: &Layers, width: u32, height: u32, time: f32) -> (&wgpu::TextureView, &Report) {
         let gpu = self.frame.gpu;
         if self.target.as_ref().is_none_or(|t| t.size != (width, height)) {

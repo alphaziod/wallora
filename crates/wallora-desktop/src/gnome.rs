@@ -5,7 +5,27 @@
 //! wallpaper is drawn at the screen's true size and only stretched at the very end.
 
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// GNOME Shell's process.
+pub fn shell_pid() -> Option<u32> {
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        (std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim() == "gnome-shell").then_some(pid)
+    })
+}
+
+/// GNOME Shell's file system root: `/proc/<pid>/root` when it runs in a container, else `/`.
+pub fn shell_root() -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let Some(pid) = shell_pid() else { return PathBuf::from("/") };
+    let inside = PathBuf::from(format!("/proc/{pid}/root"));
+    match (std::fs::metadata(&inside), std::fs::metadata("/")) {
+        (Ok(a), Ok(b)) if (a.dev(), a.ino()) != (b.dev(), b.ino()) => inside,
+        _ => PathBuf::from("/"),
+    }
+}
 
 /// The session bus GNOME Shell runs on, also when GNOME runs in a container: then the bus
 /// socket is reached through `/proc/<pid>/root`. `WALLORA_GNOME_BUS` overrides it.
@@ -13,21 +33,77 @@ pub fn bus() -> Option<String> {
     if let Ok(a) = std::env::var("WALLORA_GNOME_BUS") {
         return Some(a);
     }
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let pid = entry.file_name();
-        let Some(pid) = pid.to_str().filter(|p| p.bytes().all(|b| b.is_ascii_digit())) else { continue };
-        if std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().as_deref().map(str::trim) != Some("gnome-shell") {
-            continue;
-        }
-        let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
-        let Some(addr) = env.split(|&b| b == 0).find_map(|v| v.strip_prefix(b"DBUS_SESSION_BUS_ADDRESS=")) else { continue };
-        let addr = String::from_utf8_lossy(addr);
-        let path = addr.split(',').find_map(|p| p.strip_prefix("unix:path="))?;
-        let inside = format!("/proc/{pid}/root{path}");
-        let path = if std::path::Path::new(&inside).exists() { inside } else { path.to_string() };
-        return Some(format!("unix:path={path}"));
+    let pid = shell_pid()?;
+    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let addr = env.split(|&b| b == 0).find_map(|v| v.strip_prefix(b"DBUS_SESSION_BUS_ADDRESS="))?;
+    let addr = String::from_utf8_lossy(addr);
+    let path = addr.split(',').find_map(|p| p.strip_prefix("unix:path="))?;
+    let inside = format!("/proc/{pid}/root{path}");
+    let path = if Path::new(&inside).exists() { inside } else { path.to_string() };
+    Some(format!("unix:path={path}"))
+}
+
+const BACKGROUND: &str = "org.gnome.desktop.background";
+
+/// GNOME's desktop picture settings: picture-uri, picture-uri-dark, picture-options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Background {
+    pub uri: String,
+    pub uri_dark: String,
+    pub options: String,
+}
+
+fn gsettings(root: &Path, bus: Option<&str>) -> Command {
+    let mut c = Command::new("gsettings");
+    c.env("GSETTINGS_SCHEMA_DIR", root.join("usr/share/glib-2.0/schemas")).env("GSETTINGS_BACKEND", "dconf");
+    if let Some(home) = std::env::var_os("HOME") {
+        // Reading goes through GNOME's own settings file, writing through its bus.
+        c.env("XDG_CONFIG_HOME", root.join(Path::new(&home).strip_prefix("/").unwrap_or(Path::new(&home))).join(".config"));
     }
-    None
+    if let Some(b) = bus {
+        c.env("DBUS_SESSION_BUS_ADDRESS", b);
+    }
+    c
+}
+
+/// The desktop picture GNOME shows now.
+pub fn background(root: &Path) -> Option<Background> {
+    let get = |key: &str| -> Option<String> {
+        let out = gsettings(root, None).args(["get", BACKGROUND, key]).output().ok()?;
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        out.status.success().then(|| v.trim_matches('\'').to_string())
+    };
+    Some(Background { uri: get("picture-uri")?, uri_dark: get("picture-uri-dark")?, options: get("picture-options")? })
+}
+
+/// GNOME's pointer theme and size (`org.gnome.desktop.interface`).
+pub fn cursor(root: &Path) -> Option<(String, u32)> {
+    let get = |key: &str| -> Option<String> {
+        let out = gsettings(root, None).args(["get", "org.gnome.desktop.interface", key]).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string())
+    };
+    let size = get("cursor-size")?.trim_start_matches("uint32 ").parse().ok()?;
+    Some((get("cursor-theme")?, size))
+}
+
+/// How many X11 pixels Xwayland gives each logical pixel (2 for a 125 % screen with
+/// Xwayland's own scaling), from a screen's X11 position and size.
+pub fn xwayland_scale(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Option<u32> {
+    (1..=4).find(|&k| {
+        let k = k as f64;
+        screens.iter().any(|s| {
+            let [x, y, w, h] = s.logical;
+            let near = |a: f64, b: f64| (a * k - b).abs() <= 2.0;
+            near(x, pos.0 as f64) && near(y, pos.1 as f64) && near(w, size.0 as f64) && near(h, size.1 as f64)
+        })
+    })
+}
+
+/// Sets GNOME's desktop picture (light and dark).
+pub fn set_background(root: &Path, bus: &str, b: &Background) -> bool {
+    [("picture-uri", &b.uri), ("picture-uri-dark", &b.uri_dark), ("picture-options", &b.options)]
+        .iter()
+        .all(|(k, v)| gsettings(root, Some(bus)).args(["set", BACKGROUND, k, v]).status().is_ok_and(|s| s.success()))
 }
 
 fn busctl(bus: &str, args: &[&str]) -> Option<Value> {
@@ -126,5 +202,6 @@ mod tests {
         assert_eq!(native_size(&s, (0, 720), (4096, 2304)), Some((2560, 1440)));
         assert_eq!(native_size(&s, (4096, 0), (2160, 3840)), Some((1080, 1920)));
         assert_eq!(native_size(&s, (5, 5), (100, 100)), None);
+        assert_eq!(xwayland_scale(&s, (4096, 0), (2160, 3840)), Some(2));
     }
 }

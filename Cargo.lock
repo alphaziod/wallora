@@ -2260,7 +2260,9 @@ dependencies = [
 name = "wallora-view"
 version = "0.1.0"
 dependencies = [
+ "image",
  "pollster",
+ "serde_json",
  "wallora-audio",
  "wallora-desktop",
  "wallora-render",
