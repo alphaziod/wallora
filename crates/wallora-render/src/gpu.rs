@@ -51,6 +51,9 @@ pub struct Report {
     pub effect_passes_skipped: usize,
     pub particle_sprites: usize,
     pub errors: Vec<String>,
+    /// With `Renderer::profile`: milliseconds spent on each layer (CPU work + GPU wait).
+    /// (layer, CPU ms, CPU + GPU ms)
+    pub layer_ms: Vec<(String, f64, f64)>,
 }
 
 impl Report {
@@ -841,6 +844,8 @@ impl<'a> Frame<'a> {
 
 /// Renders frame after frame, keeping pipelines, compiled materials and uploaded pictures.
 pub struct Renderer<'a> {
+    /// Times each layer (slower: waits for the GPU after every layer).
+    pub profile: bool,
     frame: Frame<'a>,
     target: Option<Target>,
     blits: HashMap<wgpu::TextureFormat, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
@@ -866,7 +871,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
-        Self { frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
+        Self { profile: false, frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
     }
 
     /// Copies the last rendered picture onto `view` (a window's surface), scaled to cover it:
@@ -962,7 +967,13 @@ impl<'a> Renderer<'a> {
         drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
         gpu.queue.submit([enc.finish()]);
         for q in &layers.quads {
+            let t = std::time::Instant::now();
             self.frame.draw_layer(q, target);
+            if self.profile {
+                let cpu = t.elapsed().as_secs_f64() * 1000.0;
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                self.frame.report.layer_ms.push((q.name.clone(), cpu, t.elapsed().as_secs_f64() * 1000.0));
+            }
         }
         (&target.view, &self.frame.report)
     }

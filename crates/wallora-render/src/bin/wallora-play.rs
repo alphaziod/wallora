@@ -41,6 +41,8 @@ fn main() {
     let gpu = Gpu::new().expect("GPU");
     let mut cache = Cache::live();
     let mut renderer = Renderer::new(&gpu, Some(&assets));
+    renderer.profile = args.iter().any(|a| a == "--profile");
+    let mut per_layer: std::collections::BTreeMap<String, (f64, f64)> = Default::default();
     let first = Layers::build_with(&base, &assets, &user, 0.0, &mut Cache::default());
     let width = opt("--width").and_then(|w| w.parse().ok()).unwrap_or(1280u32).min(gpu.max_texture);
     let height = (((first.height as u64 * width as u64) / first.width.max(1) as u64) as u32).max(2) & !1;
@@ -57,16 +59,19 @@ fn main() {
 
     let frames = (seconds * fps).round().max(1.0) as u32;
     let (mut t_scene, mut t_gpu) = (0.0f64, 0.0f64);
+    let (mut t_anim, mut t_script, mut t_build) = (0.0f64, 0.0f64, 0.0f64);
     let mut script_errors = Vec::new();
     for n in 0..frames {
         let time = n as f32 * dt;
         let start = Instant::now();
         let mut scene = base.clone();
         scene.animate(&user, time as f64);
+        let a = Instant::now();
         if let Some(h) = host.as_mut() {
             let o = h.step(&mut scene, dt);
             script_errors.extend(o.errors);
         }
+        let b = Instant::now();
         if std::env::var_os("WALLORA_FRESH_CACHE").is_some() {
             cache = Cache::live();
         }
@@ -82,18 +87,32 @@ fn main() {
         }
         let layers = Layers::build_with(&scene, &assets, &user, time, &mut cache);
         let mid = Instant::now();
-        renderer.render(&layers, width, height, time);
+        if n > 0 {
+            t_anim += (a - start).as_secs_f64();
+            t_script += (b - a).as_secs_f64();
+            t_build += (mid - b).as_secs_f64();
+        }
+        let (_, report) = renderer.render(&layers, width, height, time);
+        // The first frame compiles shaders: left out of the averages.
+        for (name, cpu, ms) in report.layer_ms.iter().filter(|_| n > 0) {
+            let e = per_layer.entry(name.clone()).or_default();
+            e.0 += cpu;
+            e.1 += ms;
+        }
         let px = gpu.read_target(&renderer);
         let end = Instant::now();
-        t_scene += (mid - start).as_secs_f64();
-        t_gpu += (end - mid).as_secs_f64();
+        // The first frame (shader compilation, first decodes) is left out of the averages.
+        if n > 0 {
+            t_scene += (mid - start).as_secs_f64();
+            t_gpu += (end - mid).as_secs_f64();
+        }
         if pipe.write_all(&px).is_err() {
             break;
         }
     }
     drop(pipe);
     let _ = ffmpeg.wait();
-    let per = |t: f64| t * 1000.0 / frames as f64;
+    let per = |t: f64| t * 1000.0 / frames.saturating_sub(1).max(1) as f64;
     println!(
         "{} — {frames} frames {width}×{height} on {}: scene {:.1} ms + GPU {:.1} ms per frame ({:.0} fps possible)",
         project.title,
@@ -102,6 +121,13 @@ fn main() {
         per(t_gpu),
         1000.0 / (per(t_scene) + per(t_gpu)).max(0.001)
     );
+    println!("  scene: clone + animate {:.2} ms, scripts {:.2} ms, layers {:.2} ms", per(t_anim), per(t_script), per(t_build));
+    let mut top: Vec<_> = per_layer.into_iter().collect();
+    top.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
+    let counted = frames.saturating_sub(1).max(1) as f64;
+    for (name, (cpu, ms)) in top.iter().take(8) {
+        println!("  {:>6.2} ms (CPU {:>5.2})  {name}", ms / counted, cpu / counted);
+    }
     script_errors.sort();
     script_errors.dedup();
     for e in script_errors.iter().take(5) {
