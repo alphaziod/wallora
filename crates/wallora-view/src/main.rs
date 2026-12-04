@@ -189,12 +189,25 @@ impl App {
                 }
             }
         }
+        // With the extension, each window is named after its screen's connector.
+        if self.gnome_ext && let Some(screens) = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)) {
+            for w in wins.iter_mut() {
+                w.gnome = screens.iter().find(|s| w.connector.as_deref() == Some(s.connector.as_str())).cloned();
+            }
+        }
         let opts = wallora_script::Options { width: self.wp.size.0, height: self.wp.size.1, ..Default::default() };
         let host = wallora_script::Host::new(&self.wp.base, &self.wp.user, &opts).unwrap_or_else(|e| {
             eprintln!("scripts not started: {e}");
             None
         });
         println!("{} on {}", self.wp.title, gpu.adapter_name);
+        // More frames than the fastest screen shows are never seen.
+        if let Some(hz) = el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0)
+            && self.max_fps > hz.round()
+        {
+            self.max_fps = hz.round();
+            println!("fps capped at {} (fastest screen)", self.max_fps);
+        }
         let audio = self.audio.as_ref().and_then(|src| {
             let c = match src {
                 Some(f) => wallora_audio::Capture::file(f),
@@ -281,7 +294,8 @@ impl App {
             // Render at a size that covers the screen with the scene's proportions, in the
             // screen's true pixels; `present` stretches it to the window.
             let (ww, wh) = w.native.map_or((w.config.width as f32, w.config.height as f32), |(a, b)| (a as f32, b as f32));
-            let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
+            // `renderscale` above 1 draws a larger picture that `present` scales down (sharper edges).
+            let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             w.renderer.render(&layers, tw, th, time);
@@ -301,9 +315,10 @@ impl App {
             println!("[{:.2} s] first frame on screen (that frame took {:.2} s)", since_start(), begin.elapsed().as_secs_f32());
         }
         l.drawn += 1;
-        // GNOME shows its own desktop picture in the overview (Super key), where desktop
-        // windows are hidden: it gets a still of the wallpaper, once it has settled.
-        if self.desktop && !self.gnome_ext && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
+        // GNOME shows its own desktop picture where Wallora is not drawn: in the overview without
+        // the extension, and between two wallpapers with it. It gets a still of the wallpaper
+        // once it has settled, so it is never an old one (a still left by an earlier wallpaper).
+        if (self.desktop || self.gnome_ext) && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
             l.picture_set = true;
             let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?))).collect();
             if shots.len() == l.wins.len() {
@@ -556,7 +571,7 @@ fn main() {
     let settings = wallora_desktop::Settings::load();
     let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { settings.fps } else { 60.0 });
     if desktop {
-        println!("quality: {} preset, {max_fps} fps", settings.preset);
+        println!("quality: {} preset, {max_fps} fps, render scale {}", settings.preset, settings.render_scale);
     }
     let mut builder = EventLoop::builder();
     // The desktop window type exists only under X11 (Xwayland under GNOME).

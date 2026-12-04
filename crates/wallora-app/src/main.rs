@@ -5,6 +5,7 @@
 //! Applying goes through the `wallora-gnome` launcher for now (GNOME extension or X11 fallback).
 
 mod props;
+mod settings;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -89,7 +90,7 @@ fn launcher() -> PathBuf {
 /// The wallpaper playing now, if any (the launcher's service is active and remembers its folder).
 fn playing_now() -> Option<PathBuf> {
     let active = Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", "wallora.service"])
+        .args(["--user", "is-active", "--quiet", "wallora.service", "wallora-b.service"])
         .status()
         .is_ok_and(|s| s.success());
     if !active {
@@ -221,6 +222,8 @@ fn build(app: &adw::Application) {
     header.pack_end(&toggle);
     let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("Relire la bibliothèque").build();
     header.pack_start(&refresh);
+    let prefs = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text("Réglages (qualité, images par seconde, pauses)").build();
+    header.pack_end(&prefs);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -313,6 +316,22 @@ fn build(app: &adw::Application) {
                 } else {
                     bar.label.set_label(&format!("« {} » n'a pas pu démarrer (journal : ~/.cache/wallora-gnome.log)", w.title));
                 }
+            });
+        });
+    }
+    {
+        let bar = bar.clone();
+        prefs.connect_clicked(move |b| {
+            let bar = bar.clone();
+            // New settings take effect by restarting the wallpaper playing now (with no gap).
+            settings::open(b, move || {
+                let Some(dir) = playing_now() else { return };
+                bar.label.set_label("Réglages appliqués : relance du fond…");
+                let bar = bar.clone();
+                glib::spawn_future_local(async move {
+                    let ok = gio::spawn_blocking(move || Command::new(launcher()).arg(&dir).status().is_ok_and(|s| s.success())).await.unwrap_or(false);
+                    bar.label.set_label(if ok { "Réglages appliqués." } else { "Le fond n'a pas pu redémarrer (journal : ~/.cache/wallora-gnome.log)" });
+                });
             });
         });
     }

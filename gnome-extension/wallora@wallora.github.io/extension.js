@@ -70,8 +70,9 @@ class LiveCopy {
         this._attach();
     }
 
-    _attach() {
-        const actor = this._find(this._bg.monitor);
+    // `gone`: a window being destroyed, never picked again (it is still listed while it goes).
+    _attach(gone = null) {
+        const actor = this._find(this._bg.monitor, gone);
         if (!actor) {
             // Wallora not started yet: look again every second.
             if (!this._pollId) {
@@ -90,7 +91,8 @@ class LiveCopy {
         this._sourceGone = actor.connect('destroy', () => {
             this._clone?.destroy();
             this._clone = null;
-            this._attach();
+            this._sourceActor = null;
+            this._attach(actor);
         });
         this._sourceActor = actor;
         this._widget.add_child(this._clone);
@@ -120,14 +122,17 @@ export default class WalloraExtension extends Extension {
         this._allActors = Shell.Global.prototype.get_window_actors.bind(global);
 
         const self = this;
-        // Wallora's window for a screen, found among all window actors (unfiltered).
-        const findWindowActor = monitor => {
+        // Wallora's window for a screen, found among all window actors (unfiltered). While the
+        // wallpaper changes, the old and the new one both exist for a moment: the copy stays on
+        // the old one until it is closed, then moves to the newest one, with no gap between them.
+        const findWindowActor = (monitor, gone = null) => {
+            let found = null;
             for (const a of self._allActors()) {
                 const w = a.meta_window;
-                if (isWallora(w) && monitorForConnector(w.title.slice(PREFIX.length)) === monitor)
-                    return a;
+                if (a !== gone && isWallora(w) && monitorForConnector(w.title.slice(PREFIX.length)) === monitor)
+                    found = a;
             }
-            return null;
+            return found;
         };
 
         // A live copy in every background GNOME creates: desktop, overview, workspace previews.
@@ -254,7 +259,8 @@ export default class WalloraExtension extends Extension {
                 app: w.get_gtk_application_id() ?? w.get_sandboxed_app_id?.() ?? '',
             });
         }
-        return JSON.stringify({monitors, windows, overview: Main.overview.visible});
+        // relay: this version switches wallpapers without a gap (the launcher overlaps them).
+        return JSON.stringify({monitors, windows, overview: Main.overview.visible, relay: true});
     }
 
     _reloadBackgrounds() {
