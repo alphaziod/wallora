@@ -169,7 +169,7 @@ impl App {
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
             surface.configure(gpu.device(), &config);
-            println!("window {}×{} at {:?}", config.width, config.height, window.outer_position().ok());
+            println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
             wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None, connector });
         }
         // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
@@ -457,6 +457,9 @@ impl ApplicationHandler for App {
             },
             WindowEvent::Resized(size) => {
                 if let Some(w) = l.wins.iter_mut().find(|w| w.window.id() == id) {
+                    if (w.config.width, w.config.height) != (size.width.max(1), size.height.max(1)) {
+                        println!("window resized to {}×{}", size.width, size.height);
+                    }
                     w.config.width = size.width.max(1);
                     w.config.height = size.height.max(1);
                     w.surface.configure(l.gpu.device(), &w.config);
@@ -486,7 +489,10 @@ impl ApplicationHandler for App {
         let next = last + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0));
         if Instant::now() >= next {
             self.draw();
-            el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0))));
+            // Counted from the start of the frame just drawn, so the drawing time is not
+            // added to every period (240 i/s asked gave about 70).
+            let started = self.live.as_ref().map_or_else(Instant::now, |l| l.last);
+            el.set_control_flow(ControlFlow::WaitUntil(started + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0))));
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(next));
         }
