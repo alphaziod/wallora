@@ -103,7 +103,7 @@ impl Analyzer {
 
     /// Adds interleaved stereo samples (left, right, left, …).
     pub fn push(&mut self, interleaved: &[f32]) {
-        for frame in interleaved.chunks_exact(2) {
+        for frame in interleaved.as_chunks::<2>().0 {
             for (c, h) in self.history.iter_mut().enumerate() {
                 h.push_back(frame[c]);
                 if h.len() > WINDOW {
@@ -192,7 +192,7 @@ impl Capture {
                     Ok(n) => n - n % 4,
                 };
                 let Ok(mut s) = shared.lock() else { break };
-                s.extend(buf[..n].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                s.extend(buf[..n].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
                 // Never more than a second waiting.
                 let excess = s.len().saturating_sub(RATE as usize * 2);
                 s.drain(..excess);
@@ -222,7 +222,7 @@ pub fn offline(path: &std::path::Path, fps: f32, seconds: f32) -> Result<Vec<Ban
         .args(["-t", &seconds.to_string(), "-f", "f32le", "-ac", "2", "-ar", &RATE.to_string(), "-"])
         .output()
         .map_err(|e| format!("ffmpeg not available: {e}"))?;
-    let samples: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let samples: Vec<f32> = out.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let mut a = Analyzer::new();
     let step = (RATE as f32 / fps).round() as usize * 2;
     let frames = (seconds * fps).round().max(1.0) as usize;
