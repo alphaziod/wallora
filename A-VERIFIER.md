@@ -6,7 +6,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 ## Bureaux et serveurs d'affichage
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|
-| 🟡 | GNOME | Pas de layer-shell : le fond est une fenêtre X11 « bureau » sur le Xwayland de mutter. | Si Xwayland est coupé ou démarré à la demande, le fond ne peut pas s'afficher : à tester sur un GNOME standard (Fedora, Ubuntu). |
+| 🟡 | GNOME | Pas de layer-shell. Voie native : extension GNOME Wallora (fenêtres Wayland clonées dans les fonds, comme Hanabi). Secours : fenêtre X11 « bureau » sur le Xwayland de mutter. | Extension à tester après reconnexion (GNOME 51 ne charge une nouvelle extension qu'à l'ouverture de session). Souris/parallaxe : les fenêtres sont minimisées, donc pas d'événements souris → à fournir par l'extension. |
 | 🟢 | GNOME | Échelle fractionnaire : Xwayland voit les écrans ×2 (Samsung 2560×1440 à 125 % → 4096×2304). Rendu 2,6× trop gros. | Réglé : vraie taille lue via mutter (`GetCurrentState`), rendu à cette taille puis étiré. GPU 19 → 15 % à 30 i/s. |
 | 🟡 | GNOME | La fenêtre Xwayland reste à 4096×2304 : mutter la recompose quand même à chaque image (coût restant). | Piste : moins d'images quand rien ne bouge ; ou fenêtre plus petite étirée par mutter (à tester). |
 | 🔴 | GNOME | Les fenêtres Wayland sont invisibles pour les autres programmes : une fenêtre Wayland agrandie ne met pas le fond en pause. `org.gnome.Shell.Introspect.GetWindows` refusé (AccessDenied). | Petite extension GNOME, ou mutter qui ralentit les fenêtres cachées. |
