@@ -173,7 +173,7 @@ fn build(app: &adw::Application) {
         .title_widget(&adw::WindowTitle::new("Wallora", ""))
         .build();
     let toggle = gtk::ToggleButton::builder()
-        .icon_name("sidebar-show-right-symbolic")
+        .icon_name("view-dual-symbolic")
         .tooltip_text("Détails du fond")
         .active(true)
         .build();
@@ -397,7 +397,8 @@ fn card(w: &Wallpaper, _index: usize) -> gtk::Widget {
     if !w.kind.supported() {
         b.set_opacity(0.55);
     }
-    b.upcast()
+    // Fixed card width: without the clamp, the preview's own size makes the grid two columns wide.
+    adw::Clamp::builder().maximum_size(CARD_W + 12).tightening_threshold(CARD_W + 12).child(&b).build().upcast()
 }
 
 fn inspector() -> Inspector {
