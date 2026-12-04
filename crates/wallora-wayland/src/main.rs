@@ -1,8 +1,9 @@
-//! wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio]
+//! wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--no-pause]
 //!
 //! Shows a scene wallpaper as the desktop background on Wayland compositors with the layer-shell
 //! protocol (niri, Sway, Hyprland, KDE Plasma…): one background surface per screen, all playing
-//! the same scene. The pointer reaches the wallpaper where no window covers it.
+//! the same scene. The pointer reaches the wallpaper where no window covers it. Drawing pauses
+//! while a game runs under GameMode (unless --no-pause).
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use smithay_client_toolkit::{
@@ -79,6 +80,9 @@ struct State {
     last: Instant,
     frames: u32,
     counted_since: Instant,
+    /// Pauses while a game runs (GameMode); None with --no-pause.
+    games: Option<wallora_desktop::GameWatch>,
+    paused_since: Option<Instant>,
 }
 
 impl State {
@@ -131,6 +135,15 @@ impl State {
             return;
         }
         let begin = Instant::now();
+        // While a game runs nothing is drawn, and the wallpaper's time stands still.
+        if self.games.as_ref().is_some_and(|g| g.paused()) {
+            self.paused_since.get_or_insert(begin);
+            self.last = begin;
+            return;
+        }
+        if let Some(since) = self.paused_since.take() {
+            self.start += begin - since;
+        }
         let time = (begin - self.start).as_secs_f32();
         let dt = (begin - self.last).as_secs_f32().clamp(1e-3, 0.1);
         self.last = begin;
@@ -376,6 +389,8 @@ fn main() {
         last: now,
         frames: 0,
         counted_since: now,
+        games: (!args.iter().any(|a| a == "--no-pause")).then(wallora_desktop::GameWatch::start),
+        paused_since: None,
     };
     println!("{} — {} fps", project.title, fps);
 

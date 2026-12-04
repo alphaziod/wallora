@@ -1,4 +1,4 @@
-//! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop]
+//! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop] [--no-pause]
 //!
 //! Plays a scene wallpaper live.
 //! - Without `--desktop`: in one window (testing tool). F: fullscreen on/off. Escape: quit.
@@ -7,6 +7,7 @@
 //!   managers keep under every window and out of the task bar and Alt+Tab.
 //!
 //! Audio-reactive wallpapers hear the sound the computer plays (or the given file).
+//! Drawing pauses while a game runs under GameMode (unless --no-pause).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,6 +52,9 @@ struct Live {
     cursor: Option<(WindowId, [f32; 2])>,
     left: bool,
     right: bool,
+    /// Pauses while a game runs (GameMode); None with --no-pause.
+    games: Option<wallora_desktop::GameWatch>,
+    paused_since: Option<Instant>,
 }
 
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
@@ -66,6 +70,7 @@ struct App {
     wp: Wallpaper,
     max_fps: f32,
     desktop: bool,
+    pause_for_games: bool,
     /// None: no sound; Some(None): the system sound; Some(Some(file)).
     audio: Option<Option<PathBuf>>,
     live: Option<Live>,
@@ -149,6 +154,8 @@ impl App {
             cursor: None,
             left: false,
             right: false,
+            games: self.pause_for_games.then(wallora_desktop::GameWatch::start),
+            paused_since: None,
         })
     }
 
@@ -156,6 +163,15 @@ impl App {
         let wp = &self.wp;
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
+        // While a game runs nothing is drawn, and the wallpaper's time stands still.
+        if l.games.as_ref().is_some_and(|g| g.paused()) {
+            l.paused_since.get_or_insert(begin);
+            l.last = begin;
+            return;
+        }
+        if let Some(since) = l.paused_since.take() {
+            l.start += begin - since;
+        }
         let time = (begin - l.start).as_secs_f32();
         let dt = (begin - l.last).as_secs_f32().clamp(1e-3, 0.1);
         l.last = begin;
@@ -310,6 +326,7 @@ fn main() {
     }
     let el = builder.build().expect("event loop");
     let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
-    let mut app = App { wp, max_fps, desktop, audio, live: None };
+    let pause_for_games = !args.iter().any(|a| a == "--no-pause");
+    let mut app = App { wp, max_fps, desktop, pause_for_games, audio, live: None };
     el.run_app(&mut app).expect("run");
 }

@@ -9,6 +9,7 @@ pollster = "1.0.3"
 raw-window-handle = "0.6"
 smithay-client-toolkit = "0.21.1"
 wallora-audio = { version = "0.1.0", path = "../wallora-audio" }
+wallora-desktop = { version = "0.1.0", path = "../wallora-desktop" }
 wallora-render = { version = "0.1.0", path = "../wallora-render" }
 wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
 wallora-script = { version = "0.1.0", path = "../wallora-script" }

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 pollster = "1.0.3"
 wallora-audio = { version = "0.1.0", path = "../wallora-audio" }
+wallora-desktop = { version = "0.1.0", path = "../wallora-desktop" }
 wallora-render = { version = "0.1.0", path = "../wallora-render" }
 wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
 wallora-script = { version = "0.1.0", path = "../wallora-script" }

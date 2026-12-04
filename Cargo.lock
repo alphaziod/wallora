@@ -2188,6 +2188,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wallora-desktop"
+version = "0.1.0"
+
+[[package]]
 name = "wallora-formats"
 version = "0.1.0"
 dependencies = [
@@ -2254,6 +2258,7 @@ version = "0.1.0"
 dependencies = [
  "pollster",
  "wallora-audio",
+ "wallora-desktop",
  "wallora-render",
  "wallora-scene",
  "wallora-script",
@@ -2269,6 +2274,7 @@ dependencies = [
  "raw-window-handle",
  "smithay-client-toolkit 0.21.1",
  "wallora-audio",
+ "wallora-desktop",
  "wallora-render",
  "wallora-scene",
  "wallora-script",
