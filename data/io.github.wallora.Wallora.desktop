@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Wallora
+GenericName=Animated Wallpapers
+GenericName[fr]=Fonds d'écran animés
+Comment=Play animated wallpapers on your desktop, including Wallpaper Engine scenes
+Comment[fr]=Fonds d'écran animés sur le bureau, scènes Wallpaper Engine comprises
+Exec=wallora
+Icon=io.github.wallora.Wallora
+Terminal=false
+Categories=GTK;Settings;DesktopSettings;
+Keywords=wallpaper;live wallpaper;animated wallpaper;background;desktop;wallpaper engine;workshop;steam;scene;video wallpaper;
+Keywords[fr]=fond d'écran;fond animé;fond d'écran animé;arrière-plan;bureau;wallpaper engine;workshop;steam;scène;vidéo;
+StartupNotify=true
+StartupWMClass=io.github.wallora.Wallora

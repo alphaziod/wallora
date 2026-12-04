@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wallora.Wallora</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Wallora</name>
+  <summary>Animated wallpapers for Linux, Wallpaper Engine scenes included</summary>
+  <summary xml:lang="fr">Fonds d'écran animés pour Linux, scènes Wallpaper Engine comprises</summary>
+  <description>
+    <p>
+      Wallora plays animated wallpapers on the Linux desktop. It reads the scene, video and
+      image wallpapers of the Wallpaper Engine Steam Workshop and renders them natively on
+      the GPU, with their effects, particles, scripts, audio visualisers and user settings.
+    </p>
+    <p xml:lang="fr">
+      Wallora affiche des fonds d'écran animés sur le bureau Linux. Il lit les fonds scène,
+      vidéo et image du Workshop Steam de Wallpaper Engine et les dessine directement sur la
+      carte graphique, avec leurs effets, particules, scripts, visualiseurs audio et réglages.
+    </p>
+    <ul>
+      <li>Native Wayland: GNOME (through its extension) and compositors with layer-shell (niri, Sway, Hyprland, KDE Plasma)</li>
+      <li>One wallpaper per screen, at each screen's own resolution and refresh rate (up to 240 Hz)</li>
+      <li>Pauses behind maximized or fullscreen windows and while games run</li>
+      <li>Each wallpaper's own settings (colours, sliders, options) applied live</li>
+      <li>Quality presets, from a light 10 frames per second to 240</li>
+    </ul>
+    <p>
+      Wallora is an independent project, not affiliated with Wallpaper Engine or Valve.
+      Workshop wallpapers need a copy of Wallpaper Engine on Steam.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.wallora.Wallora.desktop</launchable>
+  <url type="homepage">https://github.com/alphaziod/wallora</url>
+  <url type="bugtracker">https://github.com/alphaziod/wallora/issues</url>
+  <url type="vcs-browser">https://github.com/alphaziod/wallora</url>
+  <developer id="io.github.alphaziod">
+    <name>alphaziod</name>
+  </developer>
+  <categories>
+    <category>Settings</category>
+    <category>DesktopSettings</category>
+  </categories>
+  <keywords>
+    <keyword>wallpaper</keyword>
+    <keyword>live wallpaper</keyword>
+    <keyword>animated wallpaper</keyword>
+    <keyword>wallpaper engine</keyword>
+    <keyword>workshop</keyword>
+    <keyword>background</keyword>
+    <keyword xml:lang="fr">fond d'écran</keyword>
+    <keyword xml:lang="fr">fond d'écran animé</keyword>
+  </keywords>
+  <provides>
+    <binary>wallora</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-04" type="development">
+      <description>
+        <p>First development version: scene, video and image wallpapers, GNOME extension, quality presets.</p>
+      </description>
+    </release>
+  </releases>
+</component>

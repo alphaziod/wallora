@@ -1,0 +1,50 @@
+<p align="center"><img src="data/icons/hicolor/128x128/apps/io.github.wallora.Wallora.png" width="96" alt=""></p>
+
+# Wallora — fonds d'écran animés pour Linux
+
+**Wallora** affiche des fonds d'écran animés sur le bureau Linux, y compris les **fonds scène,
+vidéo et image du Workshop Steam de Wallpaper Engine**. Écrit en Rust, il dessine chaque fond
+directement sur la carte graphique (wgpu / Vulkan), avec ses effets, particules, marionnettes,
+scripts, visualiseurs audio et réglages.
+
+[English](README.md)
+
+> **État : début de développement.** Beaucoup de scènes fonctionnent déjà ; il manque encore
+> des fonctions (scènes 3D, maillages créés par script, sons des scènes). Pas encore empaqueté.
+
+## Fonctions
+
+- **Wayland natif** : GNOME grâce à l'extension fournie ; compositeurs avec layer-shell
+  (niri, Sway, Hyprland, KDE Plasma). Secours X11.
+- **Plusieurs écrans** : une fenêtre par écran, à sa propre résolution et fréquence (jusqu'à
+  240 Hz), jamais au-dessus.
+- **Pause intelligente** : derrière les fenêtres agrandies ou en plein écran, pendant les jeux
+  (GameMode), par application, et quand les écrans dorment — les mêmes règles que Wallpaper Engine.
+- **Réglages des fonds** : les options de chaque fond (couleurs, curseurs, cases, listes) dans
+  une appli GTK 4 / libadwaita, appliquées en direct.
+- **Préréglages de qualité** : de Basse (10 i/s) à Ultra (30 i/s), plus MAX jusqu'à 240 i/s.
+- **Workshop** : lit les fonds que Steam a téléchargés pour Wallpaper Engine ; peut télécharger
+  tes abonnements avec steamcmd.
+
+## Prérequis
+
+- Linux avec un pilote graphique Vulkan (Mesa RADV, ANV, NVIDIA).
+- **Wallpaper Engine sur Steam** pour les fonds du Workshop : le Workshop n'est ouvert qu'à ses
+  propriétaires, et les scènes utilisent les shaders livrés avec lui.
+- GNOME 48–51 (avec l'extension) ou un compositeur Wayland avec layer-shell.
+
+## Compiler
+
+```sh
+cargo build --release
+```
+
+Programmes : `wallora-app` (bibliothèque et réglages), `wallora-view` (lecteur, GNOME et X11),
+`wallora-wayland` (lecteur, layer-shell).
+
+## Mentions légales
+
+Wallora est un projet indépendant et libre sous licence **GPL-3.0-or-later**. Il n'est ni affilié,
+ni soutenu, ni lié à Wallpaper Engine, Kristjan Skutta ou Valve. Il ne contient aucun code ni
+fichier de Wallpaper Engine : il lit les fichiers installés par la copie de l'utilisateur.
+Wallpaper Engine et Steam sont des marques de leurs propriétaires.
