@@ -1,7 +1,12 @@
-//! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio]
-//! Opens a window and plays a scene wallpaper in it, live (testing tool for the engine).
+//! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop]
+//!
+//! Plays a scene wallpaper live.
+//! - Without `--desktop`: in one window (testing tool). F: fullscreen on/off. Escape: quit.
+//! - With `--desktop`: as the desktop background under X11 desktops and GNOME (through
+//!   Xwayland): one borderless window per screen, of the X11 "desktop" type, which window
+//!   managers keep under every window and out of the task bar and Alt+Tab.
+//!
 //! Audio-reactive wallpapers hear the sound the computer plays (or the given file).
-//! F: fullscreen on/off. Escape: quit.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,12 +28,17 @@ struct Wallpaper {
     size: (u32, u32),
 }
 
-struct Live {
+/// One window (one screen in desktop mode) and what draws into it.
+struct Win {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    gpu: &'static Gpu,
     renderer: Renderer<'static>,
+}
+
+struct Live {
+    wins: Vec<Win>,
+    gpu: &'static Gpu,
     cache: Cache,
     host: Option<wallora_script::Host>,
     start: Instant,
@@ -37,55 +47,80 @@ struct Live {
     counted_since: Instant,
     frame_ms: f64,
     audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
-    /// Pointer in window pixels (None: outside), buttons down.
-    cursor: Option<[f32; 2]>,
+    /// Pointer: the window it is over and its position there (None: over no window).
+    cursor: Option<(WindowId, [f32; 2])>,
     left: bool,
     right: bool,
 }
 
-impl Live {
-    /// Pointer over the scene, 0..1 from the top left, through the cover crop of `present`.
-    fn scene_pointer(&self, scene: (u32, u32)) -> Option<[f32; 2]> {
-        let [x, y] = self.cursor?;
-        let (ww, wh) = (self.config.width.max(1) as f32, self.config.height.max(1) as f32);
-        let (sw, sh) = (scene.0.max(1) as f32, scene.1.max(1) as f32);
-        let (cw, ch) = if sw / sh > ww / wh { ((sh * ww / wh) / sw, 1.0) } else { (1.0, (sw * wh / ww) / sh) };
-        Some([(1.0 - cw) / 2.0 + x / ww * cw, (1.0 - ch) / 2.0 + y / wh * ch])
-    }
+/// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
+/// cover crop of `Renderer::present`.
+fn cover_point(scene: (u32, u32), window: (u32, u32), p: [f32; 2]) -> [f32; 2] {
+    let (ww, wh) = (window.0.max(1) as f32, window.1.max(1) as f32);
+    let (sw, sh) = (scene.0.max(1) as f32, scene.1.max(1) as f32);
+    let (cw, ch) = if sw / sh > ww / wh { ((sh * ww / wh) / sw, 1.0) } else { (1.0, (sw * wh / ww) / sh) };
+    [(1.0 - cw) / 2.0 + p[0] / ww * cw, (1.0 - ch) / 2.0 + p[1] / wh * ch]
 }
 
 struct App {
     wp: Wallpaper,
     max_fps: f32,
+    desktop: bool,
     /// None: no sound; Some(None): the system sound; Some(Some(file)).
     audio: Option<Option<PathBuf>>,
     live: Option<Live>,
 }
 
 impl App {
+    fn window_attributes(&self, el: &ActiveEventLoop) -> Vec<winit::window::WindowAttributes> {
+        let base = Window::default_attributes().with_title(format!("Wallora — {}", self.wp.title));
+        if !self.desktop {
+            return vec![base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))];
+        }
+        #[cfg(target_os = "linux")]
+        use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+        el.available_monitors()
+            .map(|m| {
+                let a = base.clone().with_decorations(false).with_resizable(false).with_position(m.position()).with_inner_size(m.size());
+                #[cfg(target_os = "linux")]
+                let a = a.with_x11_window_type(vec![WindowType::Desktop]);
+                a
+            })
+            .collect()
+    }
+
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
-        let window = Arc::new(
-            el.create_window(Window::default_attributes().with_title(format!("Wallora — {}", self.wp.title)).with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0)))
-                .map_err(|e| e.to_string())?,
-        );
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let gpu: &'static Gpu = Box::leak(Box::new(Gpu::with_instance(&instance, Some(&surface))?));
-        let caps = surface.get_capabilities(gpu.adapter());
-        let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()).ok_or("no surface format")?;
-        let size = window.inner_size();
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(gpu.device(), &config);
+        let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())))));
+        let mut made = Vec::new();
+        for attrs in self.window_attributes(el) {
+            let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+            let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+            made.push((window, surface));
+        }
+        let first = made.first().ok_or("no screen")?;
+        let gpu: &'static Gpu = Box::leak(Box::new(Gpu::with_instance(instance, Some(&first.1))?));
+        let mut wins = Vec::new();
+        for (window, surface) in made {
+            let caps = surface.get_capabilities(gpu.adapter());
+            let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()).ok_or("no surface format")?;
+            // Several windows must not wait for the screen one after the other.
+            let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo };
+            let size = window.inner_size();
+            let config = wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format,
+                width: size.width.max(1),
+                height: size.height.max(1),
+                present_mode,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: caps.alpha_modes[0],
+                view_formats: vec![],
+                color_space: wgpu::SurfaceColorSpace::Auto,
+            };
+            surface.configure(gpu.device(), &config);
+            println!("window {}×{} at {:?}", config.width, config.height, window.outer_position().ok());
+            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)) });
+        }
         let opts = wallora_script::Options { width: self.wp.size.0, height: self.wp.size.1, ..Default::default() };
         let host = wallora_script::Host::new(&self.wp.base, &self.wp.user, &opts).unwrap_or_else(|e| {
             eprintln!("scripts not started: {e}");
@@ -101,15 +136,8 @@ impl App {
         });
         let now = Instant::now();
         Ok(Live {
-            audio,
-            cursor: None,
-            left: false,
-            right: false,
-            window,
-            surface,
-            config,
+            wins,
             gpu,
-            renderer: Renderer::new(gpu, Some(self.wp.assets)),
             cache: Cache::live(),
             host,
             start: now,
@@ -117,6 +145,10 @@ impl App {
             frames: 0,
             counted_since: now,
             frame_ms: 0.0,
+            audio,
+            cursor: None,
+            left: false,
+            right: false,
         })
     }
 
@@ -125,50 +157,55 @@ impl App {
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
         let time = (begin - l.start).as_secs_f32();
-        let dt = (begin - l.last).as_secs_f32().clamp(0.0, 0.1);
+        let dt = (begin - l.last).as_secs_f32().clamp(1e-3, 0.1);
         l.last = begin;
         let mut scene = wp.base.clone();
         scene.animate(&wp.user, time as f64);
-        if let Some((capture, analyzer)) = l.audio.as_mut() {
+        let spectrum = l.audio.as_mut().map(|(capture, analyzer)| {
             analyzer.push(&capture.take());
-            let b = analyzer.bands(dt);
-            l.renderer.set_audio(b.uniforms());
-            if let Some(h) = l.host.as_mut() {
+            analyzer.bands(dt)
+        });
+        let pointer = l.cursor.and_then(|(id, p)| {
+            let w = l.wins.iter().find(|w| w.window.id() == id)?;
+            Some(cover_point(wp.size, (w.config.width, w.config.height), p))
+        });
+        l.cache.pointer = pointer;
+        if let Some(h) = l.host.as_mut() {
+            if let Some(b) = &spectrum {
                 let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
                 h.set_audio(&spectra);
             }
-        }
-        let pointer = l.scene_pointer(wp.size);
-        l.cache.pointer = pointer;
-        l.renderer.set_pointer(pointer);
-        if let Some(h) = l.host.as_mut() {
             let [nx, ny] = pointer.unwrap_or([0.5, 0.5]);
             let (w, hh) = (wp.size.0 as f32, wp.size.1 as f32);
             h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], l.left, l.right);
-        }
-        if let Some(h) = l.host.as_mut() {
-            let o = h.step(&mut scene, dt.max(1e-3));
-            for e in o.errors.iter().take(3) {
+            for e in h.step(&mut scene, dt).errors.iter().take(3) {
                 eprintln!("script error: {}", e.chars().take(160).collect::<String>());
             }
         }
         let layers = Layers::build_with(&scene, wp.assets, &wp.user, time, &mut l.cache);
-        // Render at a size that covers the window with the scene's proportions.
-        let (ww, wh) = (l.config.width as f32, l.config.height as f32);
-        let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
-        let (tw, th) = (((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture), ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture));
-        l.renderer.render(&layers, tw, th, time);
-        let frame = match l.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            _ => {
-                l.surface.configure(l.gpu.device(), &l.config);
-                return;
+        for w in &mut l.wins {
+            if let Some(b) = &spectrum {
+                w.renderer.set_audio(b.uniforms());
             }
-        };
-        let view = frame.texture.create_view(&Default::default());
-        l.renderer.present(&view, l.config.format, (l.config.width, l.config.height));
-        l.window.pre_present_notify();
-        l.gpu.queue().present(frame);
+            w.renderer.set_pointer(pointer);
+            // Render at a size that covers the window with the scene's proportions.
+            let (ww, wh) = (w.config.width as f32, w.config.height as f32);
+            let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
+            let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
+            let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
+            w.renderer.render(&layers, tw, th, time);
+            let frame = match w.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                _ => {
+                    w.surface.configure(l.gpu.device(), &w.config);
+                    continue;
+                }
+            };
+            let view = frame.texture.create_view(&Default::default());
+            w.renderer.present(&view, w.config.format, (w.config.width, w.config.height));
+            w.window.pre_present_notify();
+            l.gpu.queue().present(frame);
+        }
         l.frame_ms += begin.elapsed().as_secs_f64() * 1000.0;
         l.frames += 1;
         if l.counted_since.elapsed() >= Duration::from_secs(2) {
@@ -194,45 +231,40 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let desktop = self.desktop;
+        let Some(l) = self.live.as_mut() else { return };
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state: ElementState::Pressed, .. }, .. } => match logical_key {
+            WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state: ElementState::Pressed, .. }, .. } if !desktop => match logical_key {
                 Key::Named(NamedKey::Escape) => el.exit(),
                 Key::Character(c) if c.eq_ignore_ascii_case("f") => {
-                    if let Some(l) = &self.live {
-                        let full = l.window.fullscreen().is_none();
-                        l.window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+                    for w in &l.wins {
+                        let full = w.window.fullscreen().is_none();
+                        w.window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
                     }
                 }
                 _ => {}
             },
             WindowEvent::Resized(size) => {
-                if let Some(l) = self.live.as_mut() {
-                    l.config.width = size.width.max(1);
-                    l.config.height = size.height.max(1);
-                    l.surface.configure(l.gpu.device(), &l.config);
+                if let Some(w) = l.wins.iter_mut().find(|w| w.window.id() == id) {
+                    w.config.width = size.width.max(1);
+                    w.config.height = size.height.max(1);
+                    w.surface.configure(l.gpu.device(), &w.config);
                 }
             }
-            WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::CursorMoved { position, .. } => {
-                if let Some(l) = self.live.as_mut() {
-                    l.cursor = Some([position.x as f32, position.y as f32]);
-                }
-            }
+            WindowEvent::CursorMoved { position, .. } => l.cursor = Some((id, [position.x as f32, position.y as f32])),
             WindowEvent::CursorLeft { .. } => {
-                if let Some(l) = self.live.as_mut() {
+                if l.cursor.is_some_and(|(c, _)| c == id) {
                     l.cursor = None;
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(l) = self.live.as_mut() {
-                    let down = state == ElementState::Pressed;
-                    match button {
-                        winit::event::MouseButton::Left => l.left = down,
-                        winit::event::MouseButton::Right => l.right = down,
-                        _ => {}
-                    }
+                let down = state == ElementState::Pressed;
+                match button {
+                    winit::event::MouseButton::Left => l.left = down,
+                    winit::event::MouseButton::Right => l.right = down,
+                    _ => {}
                 }
             }
             _ => {}
@@ -240,15 +272,14 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if let Some(l) = &self.live {
-            // Next frame at the wanted rate (the surface also waits for the screen).
-            let next = l.last + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0));
-            if Instant::now() >= next {
-                l.window.request_redraw();
-                el.set_control_flow(ControlFlow::Poll);
-            } else {
-                el.set_control_flow(ControlFlow::WaitUntil(next));
-            }
+        let Some(last) = self.live.as_ref().map(|l| l.last) else { return };
+        // Next frame at the wanted rate.
+        let next = last + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0));
+        if Instant::now() >= next {
+            self.draw();
+            el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0))));
+        } else {
+            el.set_control_flow(ControlFlow::WaitUntil(next));
         }
     }
 }
@@ -257,7 +288,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {
-        eprintln!("usage: wallora-view WALLPAPER_DIR [--assets DIR] [--fps F]");
+        eprintln!("usage: wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop]");
         std::process::exit(2);
     };
     let dir = PathBuf::from(dir);
@@ -268,9 +299,17 @@ fn main() {
     let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
     let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let wp = Wallpaper { title: project.title.clone(), assets, base, user, size: (dim("width").max(1), dim("height").max(1)) };
-    let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(60.0);
-    let el = EventLoop::new().expect("event loop");
+    let desktop = args.iter().any(|a| a == "--desktop");
+    let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { 30.0 } else { 60.0 });
+    let mut builder = EventLoop::builder();
+    // The desktop window type exists only under X11 (Xwayland under GNOME).
+    #[cfg(target_os = "linux")]
+    if desktop {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
+    let el = builder.build().expect("event loop");
     let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
-    let mut app = App { wp, max_fps, audio, live: None };
+    let mut app = App { wp, max_fps, desktop, audio, live: None };
     el.run_app(&mut app).expect("run");
 }
