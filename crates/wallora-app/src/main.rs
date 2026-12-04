@@ -1,0 +1,460 @@
+//! Wallora — the application: the wallpaper library, a wallpaper's details, applying it.
+//!
+//! Step 1 (2026-12-04): library grid with previews and search, details panel, apply / stop.
+//! Applying goes through the `wallora-gnome` launcher for now (GNOME extension or X11 fallback).
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use wallora_library::{Source, Wallpaper};
+
+const APP_ID: &str = "io.github.wallora.Wallora";
+const CARD_W: i32 = 228;
+const CARD_H: i32 = 128;
+
+const CSS: &str = "
+:root { --accent-bg-color: #A03F00; --accent-color: #963900; --accent-fg-color: #FFFFFF; }
+@media (prefers-color-scheme: dark) {
+  :root { --accent-bg-color: #FF884D; --accent-color: #FF9B69; --accent-fg-color: #221309; }
+}
+.wallora-card { padding: 6px; border-radius: 10px; }
+.wallora-thumb { border-radius: 8px; background: alpha(currentColor, 0.08); }
+.wallora-card-title { font-weight: 600; }
+.wallora-bar { padding: 8px 14px; border-top: 1px solid alpha(currentColor, 0.12); }
+.wallora-inspector-thumb { border-radius: 10px; background: alpha(currentColor, 0.08); }
+";
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| {
+        let css = gtk::CssProvider::new();
+        css.load_from_string(CSS);
+        gtk::style_context_add_provider_for_display(
+            &gdk::Display::default().expect("display"),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    });
+    app.connect_activate(build);
+    app.run()
+}
+
+/// The launcher that applies a wallpaper (in PATH, or the developer's copy).
+fn launcher() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join("wallora-gnome"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| home.join(".local/bin/wallora-gnome"))
+}
+
+/// The wallpaper playing now, if any (the launcher's service is active and remembers its folder).
+fn playing_now() -> Option<PathBuf> {
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "wallora.service"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !active {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let dir = std::fs::read_to_string(home.join(".config/wallora/dernier-fond")).ok()?;
+    Some(PathBuf::from(dir.trim()))
+}
+
+struct Ui {
+    library: Vec<Wallpaper>,
+    selected: Option<usize>,
+    search: String,
+}
+
+#[derive(Clone)]
+struct Inspector {
+    picture: gtk::Picture,
+    title: gtk::Label,
+    meta: gtk::Label,
+    tags: gtk::Label,
+    folder: gtk::Label,
+    apply: gtk::Button,
+    note: gtk::Label,
+}
+
+#[derive(Clone)]
+struct Bar {
+    label: gtk::Label,
+    stop: gtk::Button,
+}
+
+fn build(app: &adw::Application) {
+    let library = wallora_library::scan();
+    let ui = Rc::new(RefCell::new(Ui { library, selected: None, search: String::new() }));
+
+    // --- grid ---
+    let flow = gtk::FlowBox::builder()
+        .valign(gtk::Align::Start)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(12)
+        .row_spacing(6)
+        .column_spacing(6)
+        .selection_mode(gtk::SelectionMode::Single)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    for (i, w) in ui.borrow().library.iter().enumerate() {
+        flow.append(&card(w, i));
+    }
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
+
+    let empty = adw::StatusPage::builder()
+        .icon_name("folder-pictures-symbolic")
+        .title("Aucun fond trouvé")
+        .description(
+            "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. \
+             Abonne-toi à des fonds sur le Workshop, ou ajoute-les ici bientôt.",
+        )
+        .vexpand(true)
+        .build();
+    let stack = gtk::Stack::new();
+    stack.add_named(&scroller, Some("grid"));
+    stack.add_named(&empty, Some("empty"));
+    stack.set_visible_child_name(if ui.borrow().library.is_empty() { "empty" } else { "grid" });
+
+    // --- search ---
+    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher un fond ou un tag").hexpand(true).build();
+    let count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
+    let search_row = gtk::Box::builder()
+        .spacing(12)
+        .margin_top(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let title = gtk::Label::builder().label("Bibliothèque").css_classes(["title-2"]).build();
+    search_row.append(&title);
+    search_row.append(&search);
+    search_row.append(&count);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&search_row);
+    content.append(&stack);
+
+    // --- inspector ---
+    let inspector = inspector();
+    let side = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&inspector_box(&inspector))
+        .build();
+
+    let split = adw::OverlaySplitView::builder()
+        .sidebar_position(gtk::PackType::End)
+        .content(&content)
+        .sidebar(&side)
+        .min_sidebar_width(320.0)
+        .max_sidebar_width(400.0)
+        .build();
+
+    // --- playback bar ---
+    let bar = Bar {
+        label: gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build(),
+        stop: gtk::Button::builder().label("Arrêter").build(),
+    };
+    let bar_box = gtk::Box::builder().spacing(12).css_classes(["wallora-bar"]).build();
+    bar_box.append(&bar.label);
+    bar_box.append(&bar.stop);
+
+    let header = adw::HeaderBar::builder()
+        .title_widget(&adw::WindowTitle::new("Wallora", ""))
+        .build();
+    let toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-right-symbolic")
+        .tooltip_text("Détails du fond")
+        .active(true)
+        .build();
+    toggle.bind_property("active", &split, "show-sidebar").sync_create().bidirectional().build();
+    header.pack_end(&toggle);
+    let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("Relire la bibliothèque").build();
+    header.pack_start(&refresh);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&split));
+    toolbar.add_bottom_bar(&bar_box);
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Wallora")
+        .default_width(1280)
+        .default_height(800)
+        .content(&toolbar)
+        .build();
+
+    // --- behaviour ---
+    let update_count = {
+        let ui = ui.clone();
+        let count = count.clone();
+        move |shown: usize| {
+            let total = ui.borrow().library.len();
+            count.set_label(&if shown == total { format!("{total} fonds") } else { format!("{shown} / {total} fonds") });
+        }
+    };
+    update_count(ui.borrow().library.len());
+
+    {
+        let ui = ui.clone();
+        flow.set_filter_func(move |child| {
+            let ui = ui.borrow();
+            let Some(w) = ui.library.get(child.index() as usize) else { return true };
+            let q = &ui.search;
+            q.is_empty()
+                || w.title.to_lowercase().contains(q)
+                || w.tags.iter().any(|t| t.to_lowercase().contains(q))
+                || w.id.contains(q)
+        });
+    }
+    {
+        let ui = ui.clone();
+        let flow = flow.clone();
+        let update_count = update_count.clone();
+        search.connect_search_changed(move |s| {
+            ui.borrow_mut().search = s.text().to_lowercase();
+            flow.invalidate_filter();
+            let shown = {
+                let ui = ui.borrow();
+                ui.library
+                    .iter()
+                    .filter(|w| {
+                        let q = &ui.search;
+                        q.is_empty()
+                            || w.title.to_lowercase().contains(q)
+                            || w.tags.iter().any(|t| t.to_lowercase().contains(q))
+                            || w.id.contains(q)
+                    })
+                    .count()
+            };
+            update_count(shown);
+        });
+    }
+    {
+        let ui = ui.clone();
+        let inspector = inspector.clone();
+        flow.connect_selected_children_changed(move |f| {
+            let Some(child) = f.selected_children().into_iter().next() else { return };
+            let i = child.index() as usize;
+            ui.borrow_mut().selected = Some(i);
+            if let Some(w) = ui.borrow().library.get(i) {
+                show(&inspector, w);
+            }
+        });
+    }
+    {
+        let ui = ui.clone();
+        let bar = bar.clone();
+        inspector.apply.connect_clicked(move |b| {
+            let Some(w) = ui.borrow().selected.and_then(|i| ui.borrow().library.get(i).cloned()) else { return };
+            b.set_sensitive(false);
+            bar.label.set_label(&format!("Lancement de « {} »…", w.title));
+            let b = b.clone();
+            let bar = bar.clone();
+            glib::spawn_future_local(async move {
+                let dir = w.dir.clone();
+                let ok = gio::spawn_blocking(move || Command::new(launcher()).arg(&dir).status().is_ok_and(|s| s.success()))
+                    .await
+                    .unwrap_or(false);
+                b.set_sensitive(true);
+                if ok {
+                    set_playing(&bar, Some(&w.title));
+                } else {
+                    bar.label.set_label(&format!("« {} » n'a pas pu démarrer (journal : ~/.cache/wallora-gnome.log)", w.title));
+                }
+            });
+        });
+    }
+    {
+        let bar = bar.clone();
+        bar.stop.clone().connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let bar = bar.clone();
+            glib::spawn_future_local(async move {
+                let _ = gio::spawn_blocking(|| Command::new(launcher()).arg("stop").status()).await;
+                set_playing(&bar, None);
+            });
+        });
+    }
+    {
+        let ui = ui.clone();
+        let flow = flow.clone();
+        let stack = stack.clone();
+        let update_count = update_count.clone();
+        refresh.connect_clicked(move |_| {
+            let library = wallora_library::scan();
+            while let Some(c) = flow.first_child() {
+                flow.remove(&c);
+            }
+            for (i, w) in library.iter().enumerate() {
+                flow.append(&card(w, i));
+            }
+            stack.set_visible_child_name(if library.is_empty() { "empty" } else { "grid" });
+            let n = library.len();
+            let mut ui = ui.borrow_mut();
+            ui.library = library;
+            ui.selected = None;
+            drop(ui);
+            update_count(n);
+        });
+    }
+
+    // Initial state: what is playing, and that wallpaper selected.
+    let playing = playing_now();
+    let title_playing = playing
+        .as_ref()
+        .and_then(|p| ui.borrow().library.iter().find(|w| same_dir(&w.dir, p)).map(|w| w.title.clone()))
+        .or_else(|| playing.as_ref().map(|p| p.display().to_string()));
+    set_playing(&bar, title_playing.as_deref());
+    let start = playing
+        .as_ref()
+        .and_then(|p| ui.borrow().library.iter().position(|w| same_dir(&w.dir, p)))
+        .unwrap_or(0);
+    if let Some(child) = flow.child_at_index(start as i32) {
+        flow.select_child(&child);
+    }
+
+    window.present();
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok().is_some_and(|b| a == b))
+}
+
+fn set_playing(bar: &Bar, title: Option<&str>) {
+    match title {
+        Some(t) => {
+            bar.label.set_markup(&format!("Lecture en cours : <b>{}</b>", glib::markup_escape_text(t)));
+            bar.stop.set_sensitive(true);
+        }
+        None => {
+            bar.label.set_label("Aucun fond animé en cours");
+            bar.stop.set_sensitive(false);
+        }
+    }
+}
+
+fn source_label(s: Source) -> &'static str {
+    match s {
+        Source::Steam => "Steam",
+        Source::Wallora => "Wallora",
+        Source::Local => "Local",
+    }
+}
+
+/// Loads a preview off the main thread into `picture`.
+fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>) {
+    picture.set_paintable(None::<&gdk::Paintable>);
+    let Some(path) = path else { return };
+    let picture = picture.downgrade();
+    glib::spawn_future_local(async move {
+        let p = path.clone();
+        let tex = gio::spawn_blocking(move || gdk::Texture::from_filename(&p).ok()).await.ok().flatten();
+        if let (Some(picture), Some(tex)) = (picture.upgrade(), tex) {
+            picture.set_paintable(Some(&tex));
+        }
+    });
+}
+
+fn card(w: &Wallpaper, _index: usize) -> gtk::Widget {
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Cover)
+        .width_request(CARD_W)
+        .height_request(CARD_H)
+        .css_classes(["wallora-thumb"])
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    load_preview(&picture, w.preview.clone());
+    let title = gtk::Label::builder()
+        .label(&w.title)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(1)
+        .hexpand(true)
+        .css_classes(["wallora-card-title"])
+        .tooltip_text(&w.title)
+        .build();
+    let meta = gtk::Label::builder()
+        .label(format!("{} · {}", w.kind.label(), source_label(w.source)))
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["wallora-card"]).build();
+    b.append(&picture);
+    b.append(&title);
+    b.append(&meta);
+    if !w.kind.supported() {
+        b.set_opacity(0.55);
+    }
+    b.upcast()
+}
+
+fn inspector() -> Inspector {
+    Inspector {
+        picture: gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .height_request(200)
+            .css_classes(["wallora-inspector-thumb"])
+            .overflow(gtk::Overflow::Hidden)
+            .build(),
+        title: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["title-3"]).build(),
+        meta: gtk::Label::builder().xalign(0.0).css_classes(["dim-label"]).build(),
+        tags: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption"]).build(),
+        folder: gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::Char)
+            .selectable(true)
+            .css_classes(["caption", "dim-label"])
+            .build(),
+        apply: gtk::Button::builder().label("Appliquer").css_classes(["suggested-action", "pill"]).build(),
+        note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
+    }
+}
+
+fn inspector_box(i: &Inspector) -> gtk::Box {
+    let b = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    b.append(&i.picture);
+    b.append(&i.title);
+    b.append(&i.meta);
+    b.append(&i.tags);
+    b.append(&i.apply);
+    b.append(&i.note);
+    b.append(&i.folder);
+    b
+}
+
+fn show(i: &Inspector, w: &Wallpaper) {
+    load_preview(&i.picture, w.preview.clone());
+    i.title.set_label(&w.title);
+    let mut meta = format!("{} · {}", w.kind.label(), source_label(w.source));
+    if let Some(r) = &w.rating {
+        meta.push_str(&format!(" · {r}"));
+    }
+    i.meta.set_label(&meta);
+    i.tags.set_label(&w.tags.join(" · "));
+    i.tags.set_visible(!w.tags.is_empty());
+    i.folder.set_label(&w.dir.display().to_string());
+    let ok = w.kind.supported();
+    i.apply.set_sensitive(ok);
+    i.note.set_label(if ok { "" } else { "Ce type de fond n'est pas encore pris en charge par Wallora." });
+    i.note.set_visible(!ok);
+}
