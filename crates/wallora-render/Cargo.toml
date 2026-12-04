@@ -12,5 +12,6 @@ pollster = "1.0.3"
 serde_json = "1.0.154"
 wallora-formats = { version = "0.1.0", path = "../wallora-formats" }
 wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
+wallora-script = { version = "0.1.0", path = "../wallora-script" }
 wallora-shaders = { version = "0.1.0", path = "../wallora-shaders" }
 wgpu = { version = "30.0.2", features = ["naga-ir"] }

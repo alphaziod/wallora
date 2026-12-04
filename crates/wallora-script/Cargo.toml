@@ -1,0 +1,10 @@
+[package]
+name = "wallora-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rquickjs = { version = "0.15.0", features = ["loader", "classes", "properties", "macro"] }
+serde_json = "1.0.154"
+wallora-scene = { version = "0.1.0", path = "../wallora-scene" }

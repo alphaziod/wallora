@@ -1,0 +1,253 @@
+//! Runs the JavaScript (SceneScript) attached to scene values and writes their results back into
+//! the scene, so the renderer sees plain values. Scripts run in QuickJS with Wallora's own runtime
+//! (`runtime.js`): no file, network or process access, a memory cap and a time limit.
+
+use rquickjs::{Context, Runtime};
+use serde_json::{json, Value as Json};
+use std::time::{Duration, Instant};
+use wallora_scene::{Live, Object, Scene, UserValues};
+
+const RUNTIME_JS: &str = include_str!("runtime.js");
+
+/// Where a script's result goes.
+#[derive(Debug, Clone)]
+enum Target {
+    /// A field of an object (`visible`, `origin`…).
+    Field(usize, &'static str),
+    /// A shader constant of an effect pass.
+    Constant { object: usize, effect: usize, pass: usize, key: String },
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// Scripts run and frames simulated.
+    pub scripts: usize,
+    pub frames: u32,
+    /// Messages from `console.log`.
+    pub log: Vec<String>,
+    /// Scripts that failed (they keep their value).
+    pub errors: Vec<String>,
+}
+
+pub struct Options {
+    /// Seconds simulated (scripts run frame by frame up to this time).
+    pub time: f32,
+    pub fps: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Wall-clock limit for the whole run.
+    pub timeout: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { time: 0.0, fps: 30, width: 1920, height: 1080, timeout: Duration::from_secs(10) }
+    }
+}
+
+const FIELDS: [&str; 8] = ["origin", "scale", "angles", "visible", "alpha", "color", "brightness", "text"];
+
+fn field<'a>(o: &'a Object, name: &str) -> Option<&'a Live> {
+    match name {
+        "origin" => o.origin.as_ref(),
+        "scale" => o.scale.as_ref(),
+        "angles" => o.angles.as_ref(),
+        "visible" => o.visible.as_ref(),
+        "alpha" => o.alpha.as_ref(),
+        "color" => o.color.as_ref(),
+        "brightness" => o.brightness.as_ref(),
+        "text" => o.text.as_ref(),
+        _ => None,
+    }
+}
+
+fn field_mut<'a>(o: &'a mut Object, name: &str) -> Option<&'a mut Option<Live>> {
+    Some(match name {
+        "origin" => &mut o.origin,
+        "scale" => &mut o.scale,
+        "angles" => &mut o.angles,
+        "visible" => &mut o.visible,
+        "alpha" => &mut o.alpha,
+        "color" => &mut o.color,
+        "brightness" => &mut o.brightness,
+        "text" => &mut o.text,
+        _ => return None,
+    })
+}
+
+/// A plain value: the script's result replaces the value, user binding and script.
+fn set(slot: &mut Option<Live>, v: Json) {
+    let animation = slot.as_ref().and_then(|l| l.animation.clone());
+    *slot = Some(Live { value: v, user: None, script: None, animation });
+}
+
+/// Resolves `scriptproperties`: plain values, or `{"user": name, "value": v}` bindings.
+fn script_properties(p: &Json, user: &UserValues) -> Json {
+    match p {
+        Json::Object(m) => Json::Object(
+            m.iter()
+                .map(|(k, v)| {
+                    let r = match v {
+                        Json::Object(b) if b.contains_key("value") => match b.get("user") {
+                            Some(Json::String(n)) => user.get(n).cloned().unwrap_or_else(|| b["value"].clone()),
+                            Some(Json::Object(u)) => u
+                                .get("name")
+                                .and_then(Json::as_str)
+                                .and_then(|n| user.get(n))
+                                .cloned()
+                                .unwrap_or_else(|| b["value"].clone()),
+                            _ => b["value"].clone(),
+                        },
+                        other => other.clone(),
+                    };
+                    (k.clone(), r)
+                })
+                .collect(),
+        ),
+        _ => Json::Null,
+    }
+}
+
+/// Runs every script of `scene` and replaces scripted values by their results.
+pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
+    let mut targets = Vec::new();
+    let mut scripts = Vec::new();
+    let mut layers = Vec::new();
+    for (i, o) in scene.objects.iter().enumerate() {
+        let mut fields = serde_json::Map::new();
+        for f in FIELDS {
+            if let Some(l) = field(o, f) {
+                fields.insert(f.into(), l.resolve(user));
+                if let Some(s) = &l.script {
+                    targets.push(Target::Field(i, f));
+                    scripts.push(json!({"layer": o.id, "field": f, "value": l.resolve(user),
+                        "properties": script_properties(&s.properties, user), "source": s.source}));
+                }
+            }
+        }
+        let effects: Vec<Json> = o.effects.iter().map(|e| json!({"name": e.name})).collect();
+        layers.push(json!({"id": o.id, "name": o.name, "fields": fields, "effects": effects}));
+        for (ei, e) in o.effects.iter().enumerate() {
+            for (pi, p) in e.passes.iter().enumerate() {
+                for (k, l) in &p.constantshadervalues {
+                    if let Some(s) = &l.script {
+                        targets.push(Target::Constant { object: i, effect: ei, pass: pi, key: k.clone() });
+                        scripts.push(json!({"layer": o.id, "field": k, "effect": ei, "pass": pi, "value": l.resolve(user),
+                            "properties": script_properties(&s.properties, user), "source": s.source}));
+                    }
+                }
+            }
+        }
+    }
+    let mut outcome = Outcome { scripts: scripts.len(), ..Default::default() };
+    if scripts.is_empty() {
+        return outcome;
+    }
+    let input = json!({
+        "width": opts.width, "height": opts.height, "time": opts.time, "fps": opts.fps,
+        "user": user, "layers": layers, "scripts": scripts,
+    });
+    let result = match run(&input.to_string(), opts.timeout) {
+        Ok(r) => r,
+        Err(e) => {
+            outcome.errors.push(e);
+            return outcome;
+        }
+    };
+    let Ok(out) = serde_json::from_str::<Json>(&result) else {
+        outcome.errors.push("script runtime returned no result".into());
+        return outcome;
+    };
+    outcome.frames = out["frames"].as_u64().unwrap_or(0) as u32;
+    outcome.log = out["log"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    outcome.errors.extend(out["errors"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
+
+    // Layer properties changed by any script (its own value, or another layer through thisScene).
+    for l in out["layers"].as_array().into_iter().flatten() {
+        let Some(id) = l["id"].as_i64() else { continue };
+        let Some(o) = scene.objects.iter_mut().find(|o| o.id == id) else { continue };
+        for (k, v) in l["fields"].as_object().into_iter().flatten() {
+            if let Some(slot) = field_mut(o, k) {
+                set(slot, v.clone());
+            }
+        }
+    }
+    // Each script's own final value.
+    for v in out["values"].as_array().into_iter().flatten() {
+        let (Some(i), Some(value)) = (v["index"].as_u64(), v.get("value")) else { continue };
+        if value.is_null() {
+            continue;
+        }
+        match targets.get(i as usize) {
+            Some(Target::Field(o, f)) => {
+                if let Some(slot) = field_mut(&mut scene.objects[*o], f) {
+                    set(slot, value.clone());
+                }
+            }
+            Some(Target::Constant { object, effect, pass, key }) => {
+                let consts = &mut scene.objects[*object].effects[*effect].passes[*pass].constantshadervalues;
+                let mut slot = consts.remove(key);
+                set(&mut slot, value.clone());
+                if let Some(l) = slot {
+                    consts.insert(key.clone(), l);
+                }
+            }
+            None => {}
+        }
+    }
+    // Scripts whose run failed keep their resolved value but no longer count as scripted.
+    outcome
+}
+
+fn run(input: &str, timeout: Duration) -> Result<String, String> {
+    let rt = Runtime::new().map_err(|e| e.to_string())?;
+    rt.set_memory_limit(512 << 20);
+    rt.set_max_stack_size(8 << 20);
+    let deadline = Instant::now() + timeout;
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+    let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+    ctx.with(|ctx| {
+        let err = |e: rquickjs::Error| {
+            let detail = ctx.catch();
+            let msg = detail.as_exception().map(|x| x.message().unwrap_or_default()).unwrap_or_default();
+            format!("{e} {msg}")
+        };
+        ctx.eval::<(), _>(RUNTIME_JS).map_err(err)?;
+        ctx.globals().set("__input", input).map_err(err)?;
+        ctx.eval::<String, _>("__walloraRun(__input)").map_err(err)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vectors_and_exports() {
+        let scene_json = r#"{"objects": [
+            {"id": 1, "name": "a", "origin": {"value": "10 20 0", "script": "export function update(value) { value.x += 5; return value; }"}},
+            {"id": 2, "name": "b", "visible": {"value": false, "script": "import * as WEMath from 'WEMath';\nexport var scriptProperties = createScriptProperties().addSlider({name:'k', value: 1}).finish();\nexport function update(v) { thisScene.getLayer('a').alpha = WEMath.mix(0, 1, scriptProperties.k); return true; }", "scriptproperties": {"k": 0.5}}}
+        ]}"#;
+        let mut scene: Scene = serde_json::from_str(scene_json).unwrap();
+        let out = apply(&mut scene, &UserValues::new(), &Options { time: 1.0, fps: 2, ..Default::default() });
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(out.frames, 3);
+        let origin = scene.objects[0].origin.as_ref().unwrap();
+        assert!(origin.script.is_none());
+        assert_eq!(origin.value, json!("25 20 0"));
+        assert_eq!(scene.objects[1].visible.as_ref().unwrap().value, json!(true));
+        assert_eq!(scene.objects[0].alpha.as_ref().unwrap().value, json!(0.5));
+    }
+
+    #[test]
+    fn runaway_script_is_stopped() {
+        let mut scene: Scene = serde_json::from_str(
+            r#"{"objects": [{"id": 1, "name": "a", "visible": {"value": true, "script": "export function update(v) { while (true) {} }"}}]}"#,
+        )
+        .unwrap();
+        let t = Instant::now();
+        let out = apply(&mut scene, &UserValues::new(), &Options { timeout: Duration::from_millis(300), ..Default::default() });
+        assert!(t.elapsed() < Duration::from_secs(3));
+        assert!(!out.errors.is_empty());
+    }
+}

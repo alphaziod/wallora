@@ -18,9 +18,19 @@ fn main() {
     let dir = PathBuf::from(dir);
     let assets = Assets::open(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper");
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
-    let scene: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
+    let mut scene: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
     let time = opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0);
-    let layers = Layers::build(&scene, &assets, &project.default_values(), time);
+    let user = project.default_values();
+    // Scripted values are computed first (unless --no-scripts), then the scene is plain values.
+    let scripts = if args.iter().any(|a| a == "--no-scripts") {
+        None
+    } else {
+        let size = scene.general.get("orthogonalprojection").map(|l| l.value.clone());
+        let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let opts = wallora_script::Options { time, width: dim("width").max(1), height: dim("height").max(1), ..Default::default() };
+        Some(wallora_script::apply(&mut scene, &user, &opts))
+    };
+    let layers = Layers::build(&scene, &assets, &user, time);
 
     let gpu = Gpu::new().expect("GPU");
     let width = opt("--width").and_then(|w| w.parse().ok()).unwrap_or(layers.width).min(gpu.max_texture);
@@ -36,6 +46,14 @@ fn main() {
     );
     for e in &report.errors {
         println!("  shader not usable yet: {}", e.lines().next().unwrap_or(""));
+    }
+    if let Some(s) = &scripts {
+        println!("  {} scripts over {} frames, {} failed", s.scripts, s.frames, s.errors.len());
+        if args.iter().any(|a| a == "--verbose") {
+            for e in &s.errors {
+                println!("  script error: {}", e.chars().take(160).collect::<String>());
+            }
+        }
     }
     if args.iter().any(|a| a == "--verbose") {
         for q in &layers.quads {
