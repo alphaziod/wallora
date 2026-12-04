@@ -51,6 +51,12 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 ";
 
 fn main() -> glib::ExitCode {
+    // A GTK_THEME from the desktop (e.g. a gruvbox theme) replaces libadwaita's stylesheet and its
+    // colour variables, which Wallora's own palette is built on: the app then looks grey and washed out.
+    if std::env::var_os("GTK_THEME").is_some() {
+        // SAFETY: first thing in main, before GTK or any other thread starts.
+        unsafe { std::env::remove_var("GTK_THEME") };
+    }
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
