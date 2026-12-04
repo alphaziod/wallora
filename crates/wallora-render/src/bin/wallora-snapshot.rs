@@ -19,13 +19,13 @@ fn main() {
     let assets = Assets::open(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper");
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
     let scene: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
-    let layers = Layers::build(&scene, &assets, &project.default_values());
+    let time = opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0);
+    let layers = Layers::build(&scene, &assets, &project.default_values(), time);
 
     let gpu = Gpu::new().expect("GPU");
     let width = opt("--width").and_then(|w| w.parse().ok()).unwrap_or(layers.width).min(gpu.max_texture);
     let height = ((layers.height as u64 * width as u64) / layers.width as u64) as u32;
     let simple = args.iter().any(|a| a == "--simple");
-    let time = opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0);
     let (px, report) = gpu.render(&layers, width, height, (!simple).then_some(&assets), time);
     let img = RgbaImage::from_raw(width, height, px).unwrap();
     img.save(out).expect("save PNG");

@@ -8,7 +8,7 @@
 use crate::preprocess::{Annotations, Preprocessor};
 use regex::Regex;
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 /// Our definitions for the engine's helper words (the engine injects its own; none are in the files).
@@ -55,6 +55,26 @@ fn helpers() -> &'static str {
     static H: OnceLock<String> = OnceLock::new();
     H.get_or_init(|| {
         let mut h = String::new();
+        // HLSL truncates (or splats a scalar) on assignment; `wl_trN` does the same (used on retry, see `compile`).
+        let names = ["float", "vec2", "vec3", "vec4"];
+        for (n, to) in names.iter().enumerate() {
+            let tr = format!("wl_tr{}", n + 1);
+            for (k, from) in names.iter().enumerate() {
+                let body = if k == n {
+                    "v".to_string()
+                } else if k == 0 {
+                    format!("{to}(v)")
+                } else if n == 0 {
+                    "v.x".to_string()
+                } else if k > n {
+                    format!("v.{}", &"xyzw"[..n + 1])
+                } else {
+                    continue;
+                };
+                h += &format!("{to} {tr}({from} v) {{ return {body}; }}\n");
+            }
+            h += &format!("{to} {tr}(int v) {{ return {to}(float(v)); }}\n");
+        }
         for (f, scalars) in [("pow", &["float"][..]), ("max", &["float", "int", "uint"]), ("min", &["float", "int", "uint"])] {
             for &sc in scalars {
                 let v = match sc { "float" => "vec", "int" => "ivec", _ => "uvec" };
@@ -282,6 +302,139 @@ fn check(stage: Stage, glsl: &str) -> Result<(naga::Module, naga::valid::ModuleI
     Ok((module, info))
 }
 
+/// A whole uniform array passed to a function (`f(g_AudioSpectrum16Left)`) has the uniform block's
+/// 16-byte stride, which matches no parameter type: pass a copy built element by element instead.
+pub fn copy_uniform_arrays(text: &str) -> String {
+    let decl = Regex::new(r"(?m)^\s*uniform\s+(float|int|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]").unwrap();
+    let arrays: Vec<(String, String, usize)> =
+        decl.captures_iter(text).filter_map(|c| Some((c[1].to_string(), c[2].to_string(), c[3].parse().ok()?))).collect();
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("uniform") {
+            out.push_str(line);
+            continue;
+        }
+        let mut l = line.to_string();
+        for (ty, name, n) in &arrays {
+            let re = word_re(name);
+            let mut res = String::new();
+            let mut last = 0;
+            for m in re.find_iter(&l) {
+                if l[m.end()..].trim_start().starts_with('[') {
+                    continue;
+                }
+                let items: Vec<String> = (0..*n).map(|i| format!("{name}[{i}]")).collect();
+                res.push_str(&l[last..m.start()]);
+                res.push_str(&format!("{ty}[{n}]({})", items.join(", ")));
+                last = m.end();
+            }
+            res.push_str(&l[last..]);
+            l = res;
+        }
+        out.push_str(&l);
+    }
+    out
+}
+
+/// HLSL truncates a wider vector passed to a narrower parameter (`rotateVec2(v_TexCoord /* vec4 */, r)`);
+/// GLSL refuses it. For every function of the source taking `vec2`/`vec3` parameters, adds overloads
+/// taking wider vectors that truncate and forward.
+pub fn widen_overloads(text: &str) -> String {
+    let def = Regex::new(
+        r"(?m)^[ \t]*(void|float|int|uint|bool|vec[234]|ivec[234]|mat[234])\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*\{",
+    )
+    .unwrap();
+    let mut existing: HashSet<(String, Vec<String>)> = HashSet::new();
+    let mut found = Vec::new();
+    for c in def.captures_iter(text) {
+        let name = c[2].to_string();
+        if matches!(name.as_str(), "if" | "for" | "while" | "switch" | "return" | "main") || name.starts_with("wl_") {
+            continue;
+        }
+        let params: Vec<String> = c[3].split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty() && p != "void").collect();
+        let parsed: Option<Vec<(String, String)>> = params
+            .iter()
+            .map(|p| {
+                let words: Vec<&str> = p.split_whitespace().filter(|w| !matches!(*w, "in" | "const" | "highp" | "mediump" | "lowp")).collect();
+                if p.contains('[') || words.iter().any(|w| matches!(*w, "out" | "inout")) || words.len() != 2 {
+                    return None;
+                }
+                Some((words[0].to_string(), words[1].to_string()))
+            })
+            .collect();
+        let Some(parsed) = parsed else { continue };
+        existing.insert((name.clone(), parsed.iter().map(|p| p.0.clone()).collect()));
+        let end = body_end(text, c.get(0).unwrap().end());
+        found.push((end, c[1].to_string(), name, parsed));
+    }
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    for (end, ret, name, params) in found {
+        let options: Vec<Vec<&str>> = params
+            .iter()
+            .map(|(ty, _)| match ty.as_str() {
+                "vec2" => vec!["vec2", "vec3", "vec4"],
+                "vec3" => vec!["vec3", "vec4"],
+                t => vec![t],
+            })
+            .collect();
+        if options.iter().all(|o| o.len() == 1) {
+            continue;
+        }
+        let mut combos: Vec<Vec<&str>> = vec![vec![]];
+        for o in &options {
+            combos = combos.into_iter().flat_map(|c| o.iter().map(move |t| [c.clone(), vec![*t]].concat())).collect();
+        }
+        let mut code = String::new();
+        for combo in combos.into_iter().take(27) {
+            let types: Vec<String> = combo.iter().map(|t| t.to_string()).collect();
+            if !existing.insert((name.clone(), types.clone())) {
+                continue;
+            }
+            let decl: Vec<String> = types.iter().enumerate().map(|(i, t)| format!("{t} wl_a{i}")).collect();
+            let args: Vec<String> = params
+                .iter()
+                .zip(&types)
+                .enumerate()
+                .map(|(i, ((orig, _), t))| match (orig.as_str(), t.as_str()) {
+                    (o, t) if o == t => format!("wl_a{i}"),
+                    ("vec2", _) => format!("wl_a{i}.xy"),
+                    _ => format!("wl_a{i}.xyz"),
+                })
+                .collect();
+            let call = format!("{name}({})", args.join(", "));
+            let body = if ret == "void" { format!("{call};") } else { format!("return {call};") };
+            code.push_str(&format!("\n{ret} {name}({}) {{ {body} }}", decl.join(", ")));
+        }
+        if !code.is_empty() {
+            inserts.push((end, code));
+        }
+    }
+    let mut out = text.to_string();
+    inserts.sort_by_key(|i| std::cmp::Reverse(i.0));
+    for (at, code) in inserts {
+        out.insert_str(at, &code);
+    }
+    out
+}
+
+/// Position just after the `}` closing the block whose `{` ends at `open_end`.
+fn body_end(text: &str, open_end: usize) -> usize {
+    let mut depth = 1;
+    for (i, c) in text[open_end..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open_end + i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
 /// Translates and checks a vertex + fragment pair. `include` resolves `#include` names;
 /// `combos` overrides the `// [COMBO]` defaults (other macros used in `#if` count as 0).
 pub fn compile(
@@ -289,6 +442,60 @@ pub fn compile(
     fragment: &str,
     include: &dyn Fn(&str) -> Option<String>,
     combos: &BTreeMap<String, i64>,
+) -> Result<Program, String> {
+    match compile_with(vertex, fragment, include, combos, false) {
+        // A store of a wider vector (HLSL truncates): retry with explicit truncation.
+        Err(e) if e.contains("InvalidStoreTypes") => compile_with(vertex, fragment, include, combos, true).map_err(|_| e),
+        r => r,
+    }
+}
+
+/// Wraps initialisers and assignments of `float`/`vecN` locals in `wl_trN(…)` (HLSL truncation).
+pub fn truncate_stores(text: &str) -> String {
+    let n = |ty: &str| match ty {
+        "float" => 1,
+        t => t[3..].parse::<usize>().unwrap_or(1),
+    };
+    let decl = Regex::new(r"\b(float|vec[234])(\s+[A-Za-z_]\w*\s*)=([^;{}]+);").unwrap();
+    let mut types = std::collections::HashMap::new();
+    for c in Regex::new(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(text) {
+        types.insert(c[2].to_string(), n(&c[1]));
+    }
+    let top_comma = |e: &str| {
+        let mut depth = 0i32;
+        e.chars().any(|c| {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ',' if depth == 0 => return true,
+                _ => {}
+            }
+            false
+        })
+    };
+    let t = decl
+        .replace_all(text, |c: &regex::Captures| {
+            if top_comma(&c[3]) {
+                return c[0].to_string();
+            }
+            format!("{}{}= wl_tr{}({});", &c[1], &c[2], n(&c[1]), c[3].trim())
+        })
+        .into_owned();
+    Regex::new(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
+        .unwrap()
+        .replace_all(&t, |c: &regex::Captures| match types.get(&c[2]) {
+            Some(k) if !top_comma(&c[4]) => format!("{}{}{}= wl_tr{}({});", &c[1], &c[2], &c[3], k, c[4].trim()),
+            _ => c[0].to_string(),
+        })
+        .into_owned()
+}
+
+fn compile_with(
+    vertex: &str,
+    fragment: &str,
+    include: &dyn Fn(&str) -> Option<String>,
+    combos: &BTreeMap<String, i64>,
+    truncate: bool,
 ) -> Result<Program, String> {
     let mut defines: BTreeMap<String, String> =
         combo_defaults(&[vertex, fragment]).into_iter().map(|(k, v)| (k, v.to_string())).collect();
@@ -315,7 +522,14 @@ pub fn compile(
         for f in ["pow", "max", "min"] {
             t = Regex::new(&format!(r"\b{f}\s*\(")).unwrap().replace_all(&t, format!("wl_{f}(")).into_owned();
         }
-        t
+        // Array parameters `float x[16]` (HLSL/GLSL) → `float[16] x`, the form naga's frontend reads.
+        let t = Regex::new(r"\b(float|int|uint|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\w+)\s*\]\s*([,)])")
+            .unwrap()
+            .replace_all(&t, "$1[$3] $2$4")
+            .into_owned();
+        let t = copy_uniform_arrays(&t);
+        let t = widen_overloads(&t);
+        if truncate { truncate_stores(&t) } else { t }
     };
     let pv = parse(&fix(run(vertex).map_err(|e| format!("vertex: {e}"))?));
     let pf = parse(&fix(run(fragment).map_err(|e| format!("fragment: {e}"))?));

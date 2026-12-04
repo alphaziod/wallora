@@ -89,7 +89,8 @@ impl<'a> Preprocessor<'a> {
                         *stack.last_mut().unwrap() = (top.2 && !top.1, true, top.2);
                     }
                     "endif" => {
-                        stack.pop().ok_or("#endif without #if")?;
+                        // A stray `#endif` is ignored, as the engine's own compiler does.
+                        stack.pop();
                     }
                     _ if !active(&stack) => {}
                     "define" => self.parse_define(arg)?,
@@ -228,6 +229,8 @@ impl<'a> Preprocessor<'a> {
     fn eval(&self, expr: &str) -> Result<bool, Error> {
         // `defined X` / `defined(X)` first, then macros, then unknown identifiers are 0.
         let re = regex_defined();
+        // Trailing junk the engine tolerates (`#elif AUDIOSAMPLES == 32;`).
+        let expr = expr.trim_end().trim_end_matches(';');
         let replaced = re.replace_all(expr, |c: &regex::Captures| {
             if self.macros.contains_key(&c[1]) { "1" } else { "0" }.to_string()
         });

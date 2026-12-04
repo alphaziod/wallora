@@ -58,7 +58,7 @@ impl Material {
             }
             text(format!("shaders/{n}"))
         };
-        let mut program = wallora_shaders::compile(&vs, &fs, &include, combos)?;
+        let mut program = wallora_shaders::compile(&vs, &fs, &include, combos).map_err(|e| format!("{shader}: {e}"))?;
         // A texture slot annotated with a combo (`{"combo":"MASK"}`) switches it on when a texture is bound.
         let mut with_textures = combos.clone();
         for t in &program.textures {
@@ -70,7 +70,7 @@ impl Material {
             }
         }
         if &with_textures != combos {
-            program = wallora_shaders::compile(&vs, &fs, &include, &with_textures)?;
+            program = wallora_shaders::compile(&vs, &fs, &include, &with_textures).map_err(|e| format!("{shader}: {e}"))?;
         }
 
         // Vertex inputs: only the attributes we provide.

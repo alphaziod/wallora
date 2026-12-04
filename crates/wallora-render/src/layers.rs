@@ -38,12 +38,29 @@ pub struct EffectPass {
 pub struct EffectChain {
     pub file: String,
     /// Extra render targets: name and size divisor.
-    pub fbos: Vec<(String, f32)>,
+    pub fbos: Vec<Fbo>,
     pub passes: Vec<EffectPass>,
+}
+
+/// A render target an effect declares: name, size divisor, and whether it holds floats
+/// (`rg1616f`, `rgba16161616f`…: signed or over-1 values such as offsets and HDR light).
+#[derive(Debug, Clone)]
+pub struct Fbo {
+    pub name: String,
+    pub scale: f32,
+    pub float: bool,
 }
 
 pub struct Quad {
     pub name: String,
+    /// Scene object id (other layers read this layer's result as `_rt_imageLayerComposite_<id>_a`).
+    pub id: i64,
+    /// Composition layer: its content is the scene drawn so far under it (`_rt_FullFrameBuffer`),
+    /// run through its effects and put back.
+    pub passthrough: bool,
+    /// For a composition layer: start from the scene under it (`copybackground`, default) or from
+    /// nothing (only what is drawn into it, e.g. by scripts).
+    pub copy_background: bool,
     /// Corners in scene pixels (y up): bottom-left, bottom-right, top-right, top-left.
     pub corners: [[f32; 2]; 4],
     pub uv: [f32; 4],
@@ -126,7 +143,13 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
             .and_then(Json::as_array)
             .map(|l| {
                 l.iter()
-                    .filter_map(|f| Some((f.get("name")?.as_str()?.to_string(), f.get("scale").and_then(Json::as_f64).unwrap_or(1.0) as f32)))
+                    .filter_map(|f| {
+                        Some(Fbo {
+                            name: f.get("name")?.as_str()?.to_string(),
+                            scale: f.get("scale").and_then(Json::as_f64).unwrap_or(1.0) as f32,
+                            float: f.get("format").and_then(Json::as_str).is_some_and(|x| x.ends_with('f')),
+                        })
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -183,12 +206,15 @@ fn local(o: &Object, user: &UserValues) -> Affine {
     [c * sx, s * sx, -s * sy, c * sy, x, y]
 }
 
-pub fn decode_texture(bytes: &[u8]) -> Result<Image, String> {
+/// Decodes a texture; a video texture (an MP4 file in its first mip) gives the frame at `time` seconds.
+pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
     let t = Texture::parse(bytes).map_err(|e| e.to_string())?;
-    if t.is_video() {
-        return Err("video texture".into());
-    }
     let mip = t.images.first().and_then(|m| m.first()).ok_or("no image")?;
+    if t.is_video() {
+        let data = mip.data().map_err(|e| e.to_string())?;
+        let (width, height, rgba) = crate::video::Video::from_bytes(&data)?.frame_at(time as f64)?;
+        return Ok(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0] });
+    }
     let (width, height, rgba) = match t.encoding {
         Encoding::Raw => (mip.width, mip.height, mip.rgba(t.format).map_err(|e| e.to_string())?),
         Encoding::FreeImage(_) => {
@@ -208,13 +234,13 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Image, String> {
 
 const WHITE: &str = "\0white";
 
-fn load(images: &mut Vec<Image>, cache: &mut HashMap<String, Option<usize>>, assets: &Assets, name: &str) -> Option<usize> {
+fn load(images: &mut Vec<Image>, cache: &mut HashMap<String, Option<usize>>, assets: &Assets, name: &str, time: f32) -> Option<usize> {
     *cache.entry(name.to_string()).or_insert_with(|| {
         let img = if name == WHITE {
             Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0] })
         } else {
             match assets.get(&format!("materials/{name}.tex")) {
-                Some(b) => decode_texture(&b),
+                Some(b) => decode_texture(&b, time),
                 None => Err("texture missing".into()),
             }
         };
@@ -226,7 +252,8 @@ fn load(images: &mut Vec<Image>, cache: &mut HashMap<String, Option<usize>>, ass
 }
 
 impl Layers {
-    pub fn build(scene: &Scene, assets: &Assets, user: &UserValues) -> Self {
+    /// Layers of `scene` at `time` seconds (video textures show the frame of that time).
+    pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, time: f32) -> Self {
         let general = |k: &str| scene.general.get(k);
         let (width, height) = general("orthogonalprojection")
             .and_then(|l| {
@@ -283,7 +310,12 @@ impl Layers {
                 Some("normal") | Some("disabled") => Blend::Normal,
                 _ => Blend::Translucent,
             };
+            let mut passthrough = model.get("passthrough").and_then(Json::as_bool).unwrap_or(false);
             let tex_name = match pass.get("textures").and_then(|t| t.get(0)) {
+                Some(Json::String(s)) if s == "_rt_FullFrameBuffer" => {
+                    passthrough = true;
+                    WHITE.to_string()
+                }
                 Some(Json::String(s)) if s.starts_with("_rt_") => {
                     out.skipped.push((o.name.clone(), "uses a render target"));
                     continue;
@@ -291,14 +323,14 @@ impl Layers {
                 Some(Json::String(s)) => s.clone(),
                 _ => WHITE.to_string(),
             };
-            let image = load(&mut out.images, &mut cache, assets, &tex_name);
+            let image = load(&mut out.images, &mut cache, assets, &tex_name, time);
             let Some(image) = image else {
                 out.skipped.push((o.name.clone(), "texture unreadable (video or missing)"));
                 continue;
             };
             let img = &out.images[image];
             let fullscreen = model.get("fullscreen").and_then(Json::as_bool).unwrap_or(false);
-            let (w, h, m) = if fullscreen {
+            let (w, h, m) = if fullscreen || (passthrough && o.size.is_none()) {
                 (width as f32, height as f32, [1.0, 0.0, 0.0, 1.0, width as f32 / 2.0, height as f32 / 2.0])
             } else {
                 let def = [(img.uv[2] - img.uv[0]) * img.width as f32, (img.uv[3] - img.uv[1]) * img.height as f32, 0.0];
@@ -314,7 +346,7 @@ impl Layers {
             if let Some(list) = pass.get("textures").and_then(Json::as_array) {
                 for (slot, t) in list.iter().enumerate().skip(1) {
                     if let Some(name) = t.as_str().filter(|n| !n.starts_with("_rt_"))
-                        && let Some(i) = load(&mut out.images, &mut cache, assets, name)
+                        && let Some(i) = load(&mut out.images, &mut cache, assets, name, time)
                     {
                         textures.push((slot as u32, i));
                     }
@@ -326,6 +358,9 @@ impl Layers {
             let uv = out.images[image].uv;
             out.quads.push(Quad {
                 name: o.name.clone(),
+                id: o.id,
+                passthrough,
+                copy_background: o.other.get("copybackground").and_then(Json::as_bool).unwrap_or(true),
                 corners,
                 uv,
                 color: [r * k, g * k, b * k, a],

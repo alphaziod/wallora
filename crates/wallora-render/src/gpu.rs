@@ -9,10 +9,11 @@ use crate::assets::Assets;
 use crate::layers::{decode_texture, Blend, EffectPass, Layers, Quad};
 use crate::material::{Material, Vertex as MatVertex};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const FLOAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Our own small shader: copies a texture region onto clip-space corners (fallback and buffer copies).
 const SHADER: &str = r#"
@@ -65,6 +66,7 @@ struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: (u32, u32),
+    format: wgpu::TextureFormat,
 }
 
 /// A texture to bind (views are reference-counted handles, cheap to clone).
@@ -102,6 +104,10 @@ impl Gpu {
     }
 
     fn target(&self, w: u32, h: u32) -> Target {
+        self.target_as(w, h, FORMAT)
+    }
+
+    fn target_as(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Target {
         let (w, h) = (w.clamp(1, self.max_texture), h.clamp(1, self.max_texture));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -109,7 +115,7 @@ impl Gpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
@@ -117,7 +123,7 @@ impl Gpu {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Target { texture, view, size: (w, h) }
+        Target { texture, view, size: (w, h), format }
     }
 
     fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
@@ -252,6 +258,30 @@ fn bound_image(gpu: &Gpu, i: &crate::layers::Image) -> Bound {
     Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image }
 }
 
+/// Layer id in `_rt_imageLayerComposite_<id>_a` / `_b`.
+fn composite_id(name: &str) -> Option<i64> {
+    let rest = name.strip_prefix("_rt_imageLayerComposite_")?;
+    let (id, ab) = rest.rsplit_once('_')?;
+    matches!(ab, "a" | "b").then(|| id.parse().ok()).flatten()
+}
+
+/// An effect's render target by the name a pass or the scene uses: with or without `_rt_`, and with
+/// the numeric suffixes scenes append to unique targets (`_rt_KoiOffset_1672_941_2`, `_rt_KoiPainting_12`).
+fn fbo<'t>(fbos: &'t HashMap<String, Target>, name: &str) -> Option<&'t Target> {
+    let mut n = name;
+    loop {
+        for candidate in [n.to_string(), format!("_rt_{n}"), n.trim_start_matches("_rt_").to_string()] {
+            if let Some(t) = fbos.get(&candidate) {
+                return Some(t);
+            }
+        }
+        match n.rsplit_once('_') {
+            Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => n = head,
+            _ => return None,
+        }
+    }
+}
+
 struct Frame<'a> {
     gpu: &'a Gpu,
     layers: &'a Layers,
@@ -262,6 +292,9 @@ struct Frame<'a> {
     images: Vec<Bound>,
     named: HashMap<String, Option<Bound>>,
     materials: HashMap<String, Result<Material, String>>,
+    /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`).
+    composites: HashMap<i64, Bound>,
+    referenced: HashSet<i64>,
     simple_layout: wgpu::BindGroupLayout,
     simple: [wgpu::RenderPipeline; 3],
     report: Report,
@@ -337,6 +370,15 @@ impl<'a> Frame<'a> {
             images: layers.images.iter().map(|i| bound_image(gpu, i)).collect(),
             named: HashMap::new(),
             materials: HashMap::new(),
+            composites: HashMap::new(),
+            referenced: layers
+                .quads
+                .iter()
+                .flat_map(|q| q.effects.iter())
+                .flat_map(|c| c.passes.iter())
+                .flat_map(|p| p.textures.values())
+                .filter_map(|n| composite_id(n))
+                .collect(),
             simple: [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive)],
             simple_layout,
             report: Report::default(),
@@ -349,7 +391,7 @@ impl<'a> Frame<'a> {
             let loaded = self
                 .assets
                 .and_then(|a| a.get(&format!("materials/{name}.tex")))
-                .and_then(|b| decode_texture(&b).ok())
+                .and_then(|b| decode_texture(&b, self.time).ok())
                 .map(|img| bound_image(self.gpu, &img));
             self.named.insert(name.to_string(), loaded);
         }
@@ -406,12 +448,13 @@ impl<'a> Frame<'a> {
         textures: &BTreeMap<u32, Bound>,
         mut engine: HashMap<String, Vec<f32>>,
         verts: &[MatVertex; 6],
+        format: wgpu::TextureFormat,
     ) -> bool {
         let Some(assets) = self.assets else { return false };
         let bound: Vec<u32> = textures.keys().copied().collect();
-        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}");
+        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}|{format:?}");
         if !self.materials.contains_key(&key) {
-            let m = Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, FORMAT);
+            let m = Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format);
             self.materials.insert(key.clone(), m);
         }
         // Unbound slots: the texture named by the shader annotation, else white.
@@ -473,9 +516,10 @@ impl<'a> Frame<'a> {
     }
 
     /// One effect pass; returns whether it was drawn.
-    fn effect_pass(&mut self, p: &EffectPass, fbos: &HashMap<String, Target>, input: &Target, output: &Target) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn effect_pass(&mut self, p: &EffectPass, fbos: &HashMap<String, Target>, input: &Target, output: &Target, layer: i64, scene: &Bound) -> bool {
         let dst = match &p.target {
-            Some(n) => match fbos.get(n) {
+            Some(n) => match fbo(fbos, n) {
                 Some(t) => t,
                 None => return false,
             },
@@ -485,8 +529,14 @@ impl<'a> Frame<'a> {
         for (&slot, name) in &p.textures {
             let b = if name == "previous" {
                 Some(input.bound())
+            } else if name == "_rt_FullFrameBuffer" {
+                Some(scene.clone())
+            } else if let Some(id) = composite_id(name) {
+                if id == layer { Some(input.bound()) } else { self.composites.get(&id).cloned() }
+            } else if let Some(t) = fbo(fbos, name) {
+                (!std::ptr::eq(t, dst)).then(|| t.bound())
             } else if name.starts_with("_rt_") {
-                fbos.get(name).filter(|t| !std::ptr::eq(*t, dst)).map(Target::bound)
+                None
             } else {
                 self.named(name)
             };
@@ -508,33 +558,53 @@ impl<'a> Frame<'a> {
             &textures,
             engine,
             &fullscreen(),
+            dst.format,
         );
         self.gpu.queue.submit([enc.finish()]);
         ok
     }
 
     /// Runs a layer's effects; returns the buffer holding the result.
-    fn run_effects(&mut self, q: &Quad) -> Target {
+    fn run_effects(&mut self, q: &Quad, main: &Target) -> Target {
         let g = self.gpu;
         let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
         let buffers = [g.target(w, h), g.target(w, h)];
         let mut current = 0;
-        let src = self.images[q.image].view.clone();
         let mut enc = g.device.create_command_encoder(&Default::default());
-        self.simple(&mut enc, &src, q.uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
+        // The scene drawn so far, for composition layers and `_rt_FullFrameBuffer`.
+        let scene = g.target(main.size.0, main.size.1);
+        let extent = wgpu::Extent3d { width: main.size.0, height: main.size.1, depth_or_array_layers: 1 };
+        enc.copy_texture_to_texture(main.texture.as_image_copy(), scene.texture.as_image_copy(), extent);
+        if q.passthrough && !q.copy_background {
+            drop(pass(&mut enc, &buffers[0].view, Some(wgpu::Color::TRANSPARENT)));
+        } else if q.passthrough {
+            // The part of the scene under the layer (axis-aligned bounds), y down in texture space.
+            let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+            let xs = q.corners.map(|c| c[0]);
+            let ys = q.corners.map(|c| c[1]);
+            let (x0, x1) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
+            let (y0, y1) = (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max));
+            let uv = [x0 / sw, 1.0 - y1 / sh, x1 / sw, 1.0 - y0 / sh];
+            self.simple(&mut enc, &scene.view, uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
+        } else {
+            let src = self.images[q.image].view.clone();
+            self.simple(&mut enc, &src, q.uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
+        }
         g.queue.submit([enc.finish()]);
+        let scene = scene.bound();
         for chain in &q.effects {
             let fbos: HashMap<String, Target> = chain
                 .fbos
                 .iter()
-                .map(|(n, s)| {
-                    let s = s.max(1.0);
-                    (n.clone(), g.target((w as f32 / s).round() as u32, (h as f32 / s).round() as u32))
+                .map(|f| {
+                    let s = f.scale.max(1.0);
+                    let format = if f.float { FLOAT } else { FORMAT };
+                    (f.name.clone(), g.target_as((w as f32 / s).round() as u32, (h as f32 / s).round() as u32, format))
                 })
                 .collect();
             for p in &chain.passes {
                 let (input, output) = (&buffers[current], &buffers[1 - current]);
-                if self.effect_pass(p, &fbos, input, output) {
+                if self.effect_pass(p, &fbos, input, output, q.id, &scene) {
                     self.report.effect_passes += 1;
                     if p.target.is_none() {
                         current = 1 - current;
@@ -550,7 +620,25 @@ impl<'a> Frame<'a> {
 
     /// Places a layer in the scene.
     fn draw_layer(&mut self, q: &Quad, target: &Target) {
-        let effected = (!q.effects.is_empty() && self.assets.is_some()).then(|| self.run_effects(q));
+        let buffered = self.assets.is_some() && (!q.effects.is_empty() || q.passthrough || self.referenced.contains(&q.id));
+        if q.passthrough && !buffered {
+            return;
+        }
+        let effected = buffered.then(|| self.run_effects(q, target));
+        if let Some(t) = &effected {
+            self.composites.insert(q.id, t.bound());
+        }
+        if q.passthrough {
+            // Put the processed copy back where it was taken.
+            let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+            let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
+            let t = effected.as_ref().expect("buffered");
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, q.color, q.blend, false);
+            self.gpu.queue.submit([enc.finish()]);
+            self.report.material_draws += 1;
+            return;
+        }
         let (src, uv) = match &effected {
             Some(t) => (t.bound(), [0.0, 0.0, 1.0, 1.0]),
             None => (self.images[q.image].clone(), q.uv),
@@ -586,7 +674,7 @@ impl<'a> Frame<'a> {
             textures.insert(4, copy.bound());
             _scene_copy = copy;
         }
-        if self.material(&mut enc, &target.view, false, &q.shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts) {
+        if self.material(&mut enc, &target.view, false, &q.shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts, FORMAT) {
             self.report.material_draws += 1;
         } else {
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
