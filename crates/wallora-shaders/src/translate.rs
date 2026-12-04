@@ -580,11 +580,42 @@ pub fn truncate_stores(text: &str) -> String {
             format!("{}{}= wl_tr{}({});", &c[1], &c[2], k, narrow_operands(c[3].trim(), k, &types))
         })
         .into_owned();
-    Regex::new(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
+    let t = Regex::new(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
         .unwrap()
         .replace_all(&t, |c: &regex::Captures| match types.get(&c[2]) {
             Some(k) if !top_comma(&c[4]) => format!("{}{}{}= wl_tr{}({});", &c[1], &c[2], &c[3], k, c[4].trim()),
             _ => c[0].to_string(),
+        })
+        .into_owned();
+    // HLSL converts to integers on store (`uint f = frequency % 64;`, `int b = step(x, y);`).
+    let t = Regex::new(r"\b(int|uint)(\s+[A-Za-z_]\w*\s*)=([^;{}]+);")
+        .unwrap()
+        .replace_all(&t, |c: &regex::Captures| {
+            if top_comma(&c[3]) {
+                return c[0].to_string();
+            }
+            format!("{}{}= {}({});", &c[1], &c[2], &c[1], c[3].trim())
+        })
+        .into_owned();
+    // Booleans used as numbers (`x *= isLeft;`).
+    let bools: std::collections::HashSet<String> =
+        Regex::new(r"\bbool\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(&t).map(|c| c[1].to_string()).collect();
+    let t = Regex::new(r"([*+-]=\s*)([A-Za-z_]\w*)\s*;")
+        .unwrap()
+        .replace_all(&t, |c: &regex::Captures| if bools.contains(&c[2]) { format!("{}float({});", &c[1], &c[2]) } else { c[0].to_string() })
+        .into_owned();
+    // Compound assignments to integers with a float operand (`int b; b *= 1.0 - x;`): HLSL computes
+    // in float and converts back.
+    let ints: std::collections::HashMap<String, String> = Regex::new(r"\b(int|uint)\s+([A-Za-z_]\w*)\s*[=;,)]")
+        .unwrap()
+        .captures_iter(&t)
+        .map(|c| (c[2].to_string(), c[1].to_string()))
+        .collect();
+    Regex::new(r"(?m)(^|;)(\s*)([A-Za-z_]\w*)\s*([*+/-])=\s*([^;]+);")
+        .unwrap()
+        .replace_all(&t, |c: &regex::Captures| match ints.get(&c[3]) {
+            Some(ty) => format!("{}{}{} = {}(float({}) {} ({}));", &c[1], &c[2], &c[3], ty, &c[3], &c[4], c[5].trim()),
+            None => c[0].to_string(),
         })
         .into_owned()
 }

@@ -188,6 +188,17 @@ impl<'a> Preprocessor<'a> {
                 match self.macros.get(word) {
                     Some(m) if !hide.contains(word) => match m {
                         Macro::Object(body) => {
+                            // An alias of a function-like macro (`#define BlendLighten BlendLightenf`):
+                            // the arguments come from the text after it, so expand the alias in place.
+                            let alias = body.trim();
+                            if let Some(Macro::Function(..)) = self.macros.get(alias)
+                                && !hide.contains(alias)
+                            {
+                                // (`word` is not hidden: the rest of the text may use the alias again.)
+                                let rest = format!("{alias}{}", &text[i..]);
+                                out.push_str(&self.expand(&rest, hide)?);
+                                return Ok(out);
+                            }
                             hide.insert(word.to_string());
                             out.push_str(&self.expand(body, hide)?);
                             hide.remove(word);
@@ -471,6 +482,12 @@ mod tests {
         let inc = |_: &str| None;
         let mut p = Preprocessor::new(&inc);
         p.run(src).unwrap().split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn alias_of_function_macro() {
+        let out = pp("#define Lf(a, b) max(b, a)\n#define L Lf\nfloat x = L(1.0, 2.0) + L(3.0, 4.0);\n");
+        assert!(out.contains("max(2.0, 1.0) + max(4.0, 3.0)"), "{out}");
     }
 
     #[test]
