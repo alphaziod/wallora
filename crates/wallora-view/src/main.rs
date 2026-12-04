@@ -56,6 +56,9 @@ struct Win {
     gnome: Option<wallora_desktop::gnome::Screen>,
     /// Its screen's connector (`--gnome`).
     connector: Option<String>,
+    /// Resized since its last frame: drawn once more even while paused (GNOME resizes the
+    /// windows to their screens after start, often behind maximized windows).
+    stale: bool,
 }
 
 struct Live {
@@ -170,7 +173,7 @@ impl App {
             };
             surface.configure(gpu.device(), &config);
             println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
-            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None, connector });
+            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None, connector, stale: false });
         }
         // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
         let rects: Vec<wallora_desktop::Rect> = wins
@@ -247,7 +250,7 @@ impl App {
         // The first second is always drawn, so a wallpaper started behind maximized windows
         // still has a picture (seen in the overview, or when the windows move).
         let warming_up = (l.drawn as f32) < self.max_fps.max(1.0);
-        if !warming_up && l.playback.as_ref().is_some_and(|p| p.all_paused()) {
+        if !warming_up && !l.wins.iter().any(|w| w.stale) && l.playback.as_ref().is_some_and(|p| p.all_paused()) {
             l.paused_since.get_or_insert(begin);
             l.last = begin;
             return;
@@ -286,9 +289,10 @@ impl App {
         let t_layers = begin.elapsed();
         for (i, w) in l.wins.iter_mut().enumerate() {
             // A paused screen keeps its last image.
-            if !warming_up && l.playback.as_ref().is_some_and(|p| p.paused(i)) {
+            if !warming_up && !w.stale && l.playback.as_ref().is_some_and(|p| p.paused(i)) {
                 continue;
             }
+            w.stale = false;
             if let Some(b) = &spectrum {
                 w.renderer.set_audio(b.uniforms());
             }
@@ -463,6 +467,8 @@ impl ApplicationHandler for App {
                     w.config.width = size.width.max(1);
                     w.config.height = size.height.max(1);
                     w.surface.configure(l.gpu.device(), &w.config);
+                    w.stale = true;
+                    w.window.request_redraw();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => l.cursor = Some((id, [position.x as f32, position.y as f32])),
