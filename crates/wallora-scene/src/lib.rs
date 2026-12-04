@@ -185,7 +185,61 @@ pub struct Object {
     pub other: Map<String, Json>,
 }
 
+impl Scene {
+    /// Replaces every keyframe-animated value by its value at `time` seconds (user bindings resolved
+    /// for those values). Scripts are left to `wallora-script`.
+    pub fn animate(&mut self, user: &UserValues, time: f64) {
+        fn fix(slot: &mut Live, user: &UserValues, time: f64) {
+            if slot.animation.is_some() {
+                *slot = Live { value: slot.animated(user, time), user: None, script: slot.script.clone(), animation: None };
+            }
+        }
+        for l in self.general.values_mut() {
+            fix(l, user, time);
+        }
+        for o in &mut self.objects {
+            for l in o.values_mut().flatten() {
+                fix(l, user, time);
+            }
+            for e in &mut o.effects {
+                for p in &mut e.passes {
+                    for l in p.constantshadervalues.values_mut() {
+                        fix(l, user, time);
+                    }
+                }
+            }
+            if let Some(Json::Object(m)) = o.instanceoverride.as_mut() {
+                for v in m.values_mut() {
+                    if let Ok(mut l) = serde_json::from_value::<Live>(v.clone())
+                        && l.animation.is_some()
+                    {
+                        fix(&mut l, user, time);
+                        *v = l.value;
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Object {
+    /// Every value of the object that can be animated or scripted.
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Option<Live>> {
+        [
+            &mut self.origin,
+            &mut self.angles,
+            &mut self.scale,
+            &mut self.size,
+            &mut self.visible,
+            &mut self.alpha,
+            &mut self.color,
+            &mut self.brightness,
+            &mut self.parallax_depth,
+            &mut self.text,
+        ]
+        .into_iter()
+    }
+
     pub fn kind(&self) -> ObjectKind {
         if self.image.is_some() {
             ObjectKind::Image

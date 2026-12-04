@@ -140,7 +140,7 @@ pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
             }
         }
     } else {
-        for (p, c) in rgba.chunks_exact_mut(4).zip(&cover) {
+        for (p, c) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&cover) {
             p.copy_from_slice(&[255, 255, 255, (c * 255.0) as u8]);
         }
     }

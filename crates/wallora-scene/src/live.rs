@@ -111,6 +111,94 @@ impl Live {
     }
 }
 
+impl Animation {
+    /// Frame shown at `time` seconds, following the loop mode.
+    fn frame(&self, time: f64) -> f64 {
+        let len = self.options.length.max(1.0);
+        let f = time * self.options.fps;
+        match self.options.mode.as_str() {
+            "single" => f.clamp(0.0, len),
+            "mirror" => {
+                let p = f.rem_euclid(2.0 * len);
+                if p > len { 2.0 * len - p } else { p }
+            }
+            _ => f.rem_euclid(len),
+        }
+    }
+
+    /// Value of every channel at `time` (Bézier curves between keys; handles in frames and value units).
+    pub fn sample(&self, time: f64) -> Vec<Option<f64>> {
+        let f = self.frame(time);
+        self.channels.iter().map(|keys| sample_channel(keys, f)).collect()
+    }
+}
+
+fn sample_channel(keys: &[Keyframe], f: f64) -> Option<f64> {
+    let first = keys.first()?;
+    if keys.len() == 1 || f <= first.frame {
+        return Some(first.value);
+    }
+    let last = keys.last()?;
+    if f >= last.frame {
+        return Some(last.value);
+    }
+    let i = keys.windows(2).position(|w| f >= w[0].frame && f <= w[1].frame)?;
+    let (a, b) = (&keys[i], &keys[i + 1]);
+    let span = (b.frame - a.frame).max(1e-9);
+    let handle = |h: &Option<Handle>, sign: f64| match h {
+        Some(h) if h.enabled => (h.x.abs() * sign).clamp(-span, span),
+        _ => sign * span / 3.0,
+    };
+    let p0 = (a.frame, a.value);
+    let p1 = (a.frame + handle(&a.front, 1.0), a.value + a.front.as_ref().filter(|h| h.enabled).map_or(0.0, |h| h.y));
+    let p2 = (b.frame + handle(&b.back, -1.0), b.value + b.back.as_ref().filter(|h| h.enabled).map_or(0.0, |h| h.y));
+    let p3 = (b.frame, b.value);
+    let bez = |t: f64, a: f64, b: f64, c: f64, d: f64| {
+        let u = 1.0 - t;
+        u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+    };
+    // Find t where the curve's frame is f (it increases with t), then read the value.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if bez(mid, p0.0, p1.0, p2.0, p3.0) < f {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(bez((lo + hi) / 2.0, p0.1, p1.1, p2.1, p3.1))
+}
+
+impl Live {
+    /// Resolved value with the keyframe animation applied at `time` (scripts not evaluated).
+    pub fn animated(&self, user: &UserValues, time: f64) -> Json {
+        let base = self.resolve(user);
+        let Some(anim) = &self.animation else { return base };
+        let sampled = anim.sample(time);
+        match &base {
+            Json::String(s) if s.split_whitespace().count() > 1 => {
+                let mut parts: Vec<f64> = s.split_whitespace().map(|x| x.parse().unwrap_or(0.0)).collect();
+                for (i, v) in sampled.iter().enumerate() {
+                    if let (Some(v), Some(p)) = (v, parts.get_mut(i)) {
+                        *p = if anim.relative { *p + v } else { *v };
+                    }
+                }
+                Json::String(parts.iter().map(|x| format!("{x:.5}")).collect::<Vec<_>>().join(" "))
+            }
+            Json::Bool(b) => match sampled.first().copied().flatten() {
+                Some(v) => Json::Bool(if anim.relative { (*b as u8 as f64 + v) > 0.5 } else { v > 0.5 }),
+                None => base.clone(),
+            },
+            other => match (as_f32(other), sampled.first().copied().flatten()) {
+                (Some(b), Some(v)) => serde_json::json!(if anim.relative { b as f64 + v } else { v }),
+                (None, Some(v)) => serde_json::json!(v),
+                _ => base.clone(),
+            },
+        }
+    }
+}
+
 /// Text form used to compare property values with conditions (`true` → "1"… as written in files).
 fn json_text(v: &Json) -> String {
     match v {
@@ -195,4 +283,24 @@ fn parse_animation(a: &Map<String, Json>) -> Result<Animation, serde_json::Error
     }
     let relative = a.get("relative").and_then(as_bool).unwrap_or(false);
     Ok(Animation { options, channels, relative })
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    #[test]
+    fn keyframes_interpolate_and_hold() {
+        let l: Live = serde_json::from_str(
+            r#"{"value": "10 20 0", "animation": {"relative": true, "options": {"fps": 10, "length": 100, "mode": "single"},
+                "c0": [{"frame": 0, "value": 0}, {"frame": 10, "value": 100}]}}"#,
+        )
+        .unwrap();
+        let u = UserValues::new();
+        let x = |t: f64| as_vec3(&l.animated(&u, t)).unwrap()[0];
+        assert!((x(0.0) - 10.0).abs() < 1e-3);
+        assert!((x(0.5) - 60.0).abs() < 1.0, "{}", x(0.5));
+        assert!((x(5.0) - 110.0).abs() < 1e-3, "holds the last key");
+        assert_eq!(as_vec3(&l.animated(&u, 0.5)).unwrap()[1], 20.0);
+    }
 }

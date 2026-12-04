@@ -21,6 +21,8 @@ fn main() {
     let mut scene: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
     let time = opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0);
     let user = project.default_values();
+    // Keyframe animations first (scripts may read the animated values).
+    scene.animate(&user, time as f64);
     // Scripted values are computed first (unless --no-scripts), then the scene is plain values.
     let scripts = if args.iter().any(|a| a == "--no-scripts") {
         None
