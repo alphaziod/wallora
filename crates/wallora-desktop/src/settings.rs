@@ -31,6 +31,25 @@ impl Action {
     }
 }
 
+/// When an application rule applies (Wallpaper Engine's conditions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Condition {
+    Running,
+    Focused,
+    Maximized,
+    Fullscreen,
+    PlayingAudio,
+}
+
+/// Wallpaper Engine's per-application rule (`apprules`: executable, condition, action).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppRule {
+    /// Program name, as Wallpaper Engine's `executable` (`osu!`, `game.exe`).
+    pub executable: String,
+    pub condition: Condition,
+    pub action: Action,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostProcessing {
     Disabled,
@@ -64,6 +83,8 @@ pub struct Settings {
     /// seen (Wayland games through GameMode, xwayland-satellite). None: GNOME's main screen,
     /// else every screen. Key `gamescreen`.
     pub game_screen: Option<usize>,
+    /// Per-application rules.
+    pub apprules: Vec<AppRule>,
 }
 
 impl Settings {
@@ -91,6 +112,7 @@ impl Settings {
             battery: Action::Run,
             audio: Action::Run,
             game_screen: None,
+            apprules: Vec::new(),
         }
     }
 
@@ -142,6 +164,18 @@ impl Settings {
         if let Some(n) = v["gamescreen"].as_u64().filter(|&n| n >= 1) {
             s.game_screen = Some(n as usize - 1);
         }
+        for rule in v["apprules"].as_array().into_iter().flatten() {
+            let condition = match rule["condition"].as_str() {
+                Some("running") => Condition::Running,
+                Some("focused") => Condition::Focused,
+                Some("maximized") => Condition::Maximized,
+                Some("fullscreen") => Condition::Fullscreen,
+                Some("playingaudio") => Condition::PlayingAudio,
+                _ => continue,
+            };
+            let (Some(executable), Some(action)) = (rule["executable"].as_str(), rule["action"].as_str().and_then(Action::parse)) else { continue };
+            s.apprules.push(AppRule { executable: executable.to_string(), condition, action });
+        }
         for (key, field) in [
             ("playbackfocus", &mut s.focus),
             ("playbackmaximized", &mut s.maximized),
@@ -171,5 +205,7 @@ mod tests {
         assert_eq!((s.fps, s.msaa, s.maximized, s.postprocessing), (60.0, 4, Action::Run, PostProcessing::Enabled));
         let g: Value = serde_json::from_str(r#"{"gamescreen":2}"#).unwrap();
         assert_eq!(Settings::from_json(&g).game_screen, Some(1));
+        let a: Value = serde_json::from_str(r#"{"apprules":[{"executable":"osu!","condition":"running","action":"pause"},{"executable":"x","condition":"bad","action":"pause"}]}"#).unwrap();
+        assert_eq!(Settings::from_json(&a).apprules, [AppRule { executable: "osu!".into(), condition: Condition::Running, action: Action::Pause }]);
     }
 }

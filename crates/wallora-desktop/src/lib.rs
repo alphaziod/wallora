@@ -17,7 +17,7 @@
 pub mod gnome;
 pub mod settings;
 
-pub use settings::{Action, PostProcessing, Settings};
+pub use settings::{Action, AppRule, Condition, PostProcessing, Settings};
 
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,13 +96,66 @@ pub struct Seen {
     pub maximized: Vec<bool>,
     /// Another program's window has the focus.
     pub focus_elsewhere: bool,
+    /// Fullscreen, maximized or focused windows, with their program's names.
+    pub apps: Vec<SeenApp>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct SeenApp {
+    /// Process name, executable and X11 class names, lower case.
+    pub names: Vec<String>,
+    pub screen: Option<usize>,
+    pub fullscreen: bool,
+    pub maximized: bool,
+    pub focused: bool,
+}
+
+/// Names a process goes by: its `comm` (15 characters at most), executable and first
+/// argument file names, lower case.
+pub fn process_names(pid: u32) -> Vec<String> {
+    let dir = format!("/proc/{pid}");
+    let mut names = Vec::new();
+    if let Ok(c) = std::fs::read_to_string(format!("{dir}/comm")) {
+        names.push(c.trim().to_lowercase());
+    }
+    if let Ok(e) = std::fs::read_link(format!("{dir}/exe"))
+        && let Some(n) = e.file_name() {
+            names.push(n.to_string_lossy().to_lowercase());
+        }
+    if let Ok(cmd) = std::fs::read(format!("{dir}/cmdline"))
+        && let Some(a) = cmd.split(|&b| b == 0).next().filter(|a| !a.is_empty()) {
+            // Wine shows Windows paths (C:\\game\\game.exe).
+            let a = String::from_utf8_lossy(a);
+            if let Some(n) = a.rsplit(['/', '\\']).next() {
+                names.push(n.to_lowercase());
+            }
+        }
+    names.dedup();
+    names
+}
+
+/// Whether a rule's program name is one of `names` (case ignored, `.exe` optional, `comm`
+/// cut at 15 characters).
+pub fn app_matches(executable: &str, names: &[String]) -> bool {
+    let want = executable.trim().to_lowercase();
+    let bare = want.strip_suffix(".exe").unwrap_or(&want);
+    names.iter().any(|n| {
+        let n = n.strip_suffix(".exe").unwrap_or(n);
+        n == bare || (n.chars().count() == 15 && bare.starts_with(n))
+    })
+}
+
+/// Every running process's names.
+pub fn running_programs() -> Vec<Vec<String>> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    dir.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).map(process_names).collect()
 }
 
 /// Reads X11 window states (EWMH).
 pub struct X11Windows {
     conn: x11rb::rust_connection::RustConnection,
     root: u32,
-    atoms: [u32; 9],
+    atoms: [u32; 11],
 }
 
 const ACTIVE: usize = 0;
@@ -114,6 +167,8 @@ const MAX_H: usize = 5;
 const HIDDEN: usize = 6;
 const TYPE: usize = 7;
 const DESKTOP: usize = 8;
+const PID: usize = 9;
+const CLASS: usize = 10;
 
 impl X11Windows {
     /// The X server of `$DISPLAY`, or the given one (`:12`).
@@ -136,12 +191,25 @@ impl X11Windows {
             "_NET_WM_STATE_HIDDEN",
             "_NET_WM_WINDOW_TYPE",
             "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_PID",
+            "WM_CLASS",
         ];
-        let mut atoms = [0; 9];
+        let mut atoms = [0; 11];
         for (a, n) in atoms.iter_mut().zip(names) {
             *a = conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom;
         }
         Some(Self { conn, root, atoms })
+    }
+
+    /// A window's program names: its process (`_NET_WM_PID`) and its X11 class.
+    fn names(&self, window: u32) -> Vec<String> {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+        let get = |prop: usize, ty: AtomEnum| self.conn.get_property(false, window, self.atoms[prop], ty, 0, 256).ok().and_then(|c| c.reply().ok());
+        let mut names = get(PID, AtomEnum::CARDINAL).and_then(|r| r.value32().and_then(|mut v| v.next())).map(process_names).unwrap_or_default();
+        if let Some(c) = get(CLASS, AtomEnum::STRING) {
+            names.extend(c.value.split(|&b| b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).to_lowercase()));
+        }
+        names
     }
 
     fn atoms_of(&self, window: u32, prop: usize) -> Vec<u32> {
@@ -159,7 +227,7 @@ impl X11Windows {
     pub fn check(&self, screens: &[Rect]) -> Option<Seen> {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
         let n = screens.len().max(1);
-        let mut seen = Seen { fullscreen: vec![false; n], maximized: vec![false; n], focus_elsewhere: false };
+        let mut seen = Seen { fullscreen: vec![false; n], maximized: vec![false; n], ..Default::default() };
         let listed: Option<Vec<u32>> = self.conn.get_property(false, self.root, self.atoms[CLIENTS], AtomEnum::WINDOW, 0, 1024).ok()?.reply().ok()?.value32().map(Iterator::collect);
         // Without a window manager list (xwayland-satellite), the visible top-level windows.
         let windows = match listed.clone() {
@@ -195,6 +263,7 @@ impl X11Windows {
                 seen.fullscreen[i] |= full;
                 seen.maximized[i] |= max;
             }
+            seen.apps.push(SeenApp { names: self.names(w), screen: i, fullscreen: full, maximized: max, focused: false });
         }
         let active = self.conn.get_property(false, self.root, self.atoms[ACTIVE], AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
         // Under GNOME the active window may be mutter's own (a Wayland window has the focus):
@@ -202,6 +271,9 @@ impl X11Windows {
         if let Some(w) = active.value32().and_then(|mut v| v.next()).filter(|&w| w != 0) {
             let listed_here = listed.as_ref().is_none_or(|l| l.contains(&w));
             seen.focus_elsewhere = listed_here && !self.atoms_of(w, TYPE).contains(&self.atoms[DESKTOP]);
+            if seen.focus_elsewhere {
+                seen.apps.push(SeenApp { names: self.names(w), focused: true, ..Default::default() });
+            }
         }
         Some(seen)
     }
@@ -275,8 +347,10 @@ impl Playback {
                 if gamemode_clients().is_some_and(|c| c > 0) {
                     reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
+                let mut seen_apps: Vec<(SeenApp, bool)> = Vec::new();
                 match x11.as_ref().map(|x| x.check(&screens)) {
-                    Some(Some(seen)) => {
+                    Some(Some(mut seen)) => {
+                        seen_apps.extend(seen.apps.drain(..).map(|a| (a, true)));
                         for i in 0..n {
                             if seen.fullscreen[i] {
                                 reasons.push((Some(i), settings.fullscreen, format!("fullscreen window on screen {}", i + 1)));
@@ -308,11 +382,46 @@ impl Playback {
                     // xwayland-satellite does not move its windows where they show (a fullscreen
                     // window stays at its own size at 0,0): their screen is unknown, so the game
                     // screen is used (else every screen).
-                    match c.check(&[]) {
+                    let checked = c.check(&[]).map(|mut s| {
+                        seen_apps.extend(s.apps.drain(..).map(|a| (a, false)));
+                        s
+                    });
+                    match checked {
                         Some(seen) if seen.fullscreen[0] => reasons.push((game_screen, settings.fullscreen, format!("fullscreen X11 window ({d})"))),
                         Some(seen) if seen.maximized[0] => reasons.push((game_screen, settings.maximized, format!("maximized X11 window ({d})"))),
                         Some(_) => {}
                         None => *conn = None,
+                    }
+                }
+                // Wallpaper Engine's per-application rules.
+                if !settings.apprules.is_empty() {
+                    let running = if settings.apprules.iter().any(|r| r.condition == Condition::Running) { running_programs() } else { Vec::new() };
+                    for rule in &settings.apprules {
+                        let exe = &rule.executable;
+                        match rule.condition {
+                            // Wallpaper Engine pauses every screen for "running"; Wallora pauses
+                            // the game screen when it knows it, so the other screens keep playing.
+                            Condition::Running => {
+                                if running.iter().any(|n| app_matches(exe, n)) {
+                                    reasons.push((game_screen, rule.action, format!("{exe} running")));
+                                }
+                            }
+                            Condition::Focused | Condition::Maximized | Condition::Fullscreen => {
+                                for (app, on_wallpaper_server) in seen_apps.iter() {
+                                    let hit = match rule.condition {
+                                        Condition::Focused => app.focused,
+                                        Condition::Maximized => app.maximized,
+                                        _ => app.fullscreen,
+                                    };
+                                    if hit && app_matches(exe, &app.names) {
+                                        let here = if *on_wallpaper_server { app.screen } else { game_screen };
+                                        reasons.push((here, rule.action, format!("{exe} {:?}", rule.condition).to_lowercase()));
+                                    }
+                                }
+                            }
+                            // Needs the sound server's streams: not read yet.
+                            Condition::PlayingAudio => {}
+                        }
                     }
                 }
                 if bus.as_deref().and_then(gnome::screens_asleep) == Some(true) {
@@ -360,6 +469,18 @@ mod tests {
         assert_eq!(decide(2, &[(Some(1), Action::PauseAll)]), [true, true]);
         assert_eq!(decide(2, &[(None, Action::Pause)]), [true, true]);
         assert_eq!(decide(2, &[(Some(0), Action::Run), (None, Action::Mute)]), [false, false]);
+    }
+
+    #[test]
+    fn program_names() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(app_matches("osu!", &n(&["osu!"])));
+        assert!(app_matches("Game.exe", &n(&["game.exe"])));
+        assert!(app_matches("game", &n(&["game.exe"])));
+        assert!(app_matches("ffxiv_dx11.exe", &n(&["ffxiv_dx11.exe"])));
+        assert!(app_matches("averyveryverylongname", &n(&["averyveryverylo"])));
+        assert!(!app_matches("osu", &n(&["osu!"])));
+        assert!(process_names(std::process::id()).iter().any(|s| !s.is_empty()));
     }
 
     #[test]
