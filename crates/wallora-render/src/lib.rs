@@ -7,6 +7,7 @@ pub mod layers;
 pub mod material;
 pub mod particles;
 pub mod puppet;
+pub mod text;
 pub mod video;
 
 pub use assets::Assets;

@@ -259,6 +259,77 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
 
 const WHITE: &str = "\0white";
 
+/// A value kept in `Object::other`, with its user binding resolved.
+fn other(o: &Object, key: &str, user: &UserValues) -> Option<Json> {
+    let v = o.other.get(key)?;
+    Some(serde_json::from_value::<Live>(v.clone()).map(|l| l.resolve(user)).unwrap_or_else(|_| v.clone()))
+}
+
+fn other_f32(o: &Object, key: &str, user: &UserValues, d: f32) -> f32 {
+    other(o, key, user).and_then(|v| v.as_f64().map(|x| x as f32).or_else(|| as_vec3(&v).map(|x| x[0]))).unwrap_or(d)
+}
+
+/// A text layer: rasterised once, then placed like an image (material genericimage4, effects).
+fn text_layer(o: &Object, assets: &Assets, user: &UserValues, images: &mut Vec<Image>, m: Affine) -> Result<Quad, &'static str> {
+    let text = match o.text.as_ref().map(|l| l.resolve(user)) {
+        Some(Json::String(s)) => s,
+        Some(Json::Null) | None => String::new(),
+        Some(v) => v.to_string(),
+    };
+    let font_name = other(o, "font", user).and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let bytes = assets.get(&font_name).map(|b| b.into_owned());
+    let font = crate::text::load_font(bytes, &font_name).ok_or("font unreadable")?;
+    let size = o.size.as_ref().and_then(|l| as_vec3(&l.resolve(user))).or_else(|| other(o, "size", user).and_then(|v| as_vec3(&v))).ok_or("text without size")?;
+    let padding = other_f32(o, "padding", user, 0.0).max(0.0);
+    let shadow = other(o, "dropshadow", user).and_then(|v| v.as_bool()).unwrap_or(false).then(|| {
+        let off = other(o, "dropshadowoffset", user).and_then(|v| as_vec3(&v)).unwrap_or([0.0; 3]);
+        crate::text::Shadow {
+            color: other(o, "dropshadowcolor", user).and_then(|v| as_vec3(&v)).unwrap_or([0.0; 3]),
+            // Scene y goes up, picture y goes down.
+            offset: [off[0], -off[1]],
+            opacity: other_f32(o, "dropshadowopacity", user, 1.0),
+            size: other_f32(o, "dropshadowsize", user, 1.0),
+        }
+    });
+    let layout = crate::text::Layout {
+        text: &text,
+        points: other_f32(o, "pointsize", user, 32.0),
+        size: [size[0], size[1]],
+        padding,
+        halign: crate::text::Align::horizontal(other(o, "horizontalalign", user).as_ref().and_then(Json::as_str).unwrap_or("center")),
+        valign: crate::text::Align::vertical(other(o, "verticalalign", user).as_ref().and_then(Json::as_str).unwrap_or("center")),
+        shadow,
+    };
+    let (w, h, rgba) = crate::text::render(&font, &layout);
+    images.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
+    let image = images.len() - 1;
+    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+    let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];
+    let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
+    let k = o.brightness.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
+    let a = o.alpha.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
+    Ok(Quad {
+        name: o.name.clone(),
+        id: o.id,
+        passthrough: false,
+        copy_background: true,
+        corners,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        color: [r * k, g * k, b * k, a],
+        blend: Blend::Translucent,
+        image,
+        shader: "genericimage4".into(),
+        combos: BTreeMap::new(),
+        textures: Vec::new(),
+        constants: BTreeMap::new(),
+        transform: m,
+        size: [w as f32, h as f32],
+        effects: effects(o, assets, user, &mut Vec::new()),
+        sprites: None,
+        puppet: None,
+    })
+}
+
 /// A particle system as a layer of sprites, simulated up to `time`.
 #[allow(clippy::too_many_arguments)]
 fn particle_layer(
@@ -417,6 +488,16 @@ impl Layers {
                             Ok(q) => out.quads.push(q),
                             Err(why) => out.skipped.push((o.name.clone(), why)),
                         }
+                    }
+                }
+                continue;
+            }
+            if o.kind() == ObjectKind::Text {
+                let (m, visible) = world(o);
+                if visible {
+                    match text_layer(o, assets, user, &mut out.images, m) {
+                        Ok(q) => out.quads.push(q),
+                        Err(why) => out.skipped.push((o.name.clone(), why)),
                     }
                 }
                 continue;
