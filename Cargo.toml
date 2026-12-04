@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+wallora-formats = { path = "crates/wallora-formats" }
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode"] }
+thiserror = "2"

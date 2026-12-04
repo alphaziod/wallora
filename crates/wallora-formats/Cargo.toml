@@ -1,0 +1,9 @@
+[package]
+name = "wallora-formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lz4_flex.workspace = true
+thiserror.workspace = true

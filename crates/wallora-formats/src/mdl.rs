@@ -1,0 +1,488 @@
+//! `.mdl` models (`MDLV0017`, `MDLV0023`): static 3D meshes and skinned 2D "puppets".
+//!
+//! Puppets add sections after the meshes: `MDLS0004` skeleton, optional `MDAT0001` attachment
+//! points, `MDLA0006` animations, then optional `MDLE0002` extra matrices or `MDMP0001` morph shapes.
+
+use crate::reader::Reader;
+use crate::{Error, Result};
+
+const MODEL_STATIC: u32 = 0x0000_000F;
+const MODEL_PUPPET: u32 = 0x0180_0009;
+
+/// Vertex layouts, identified by the vertex flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VertexFormat {
+    /// 48 bytes: position, normal, tangent, uv.
+    Static,
+    /// 80 bytes: position, normal, tangent, 4 bone indices, 4 weights, uv.
+    Skinned,
+    /// 84 bytes: like `Skinned` with a morph slot stored after the position.
+    SkinnedMorph,
+}
+
+impl VertexFormat {
+    fn from_flags(flags: u32) -> Option<Self> {
+        match flags {
+            0x0000_000F => Some(Self::Static),
+            0x0180_000F => Some(Self::Skinned),
+            0x0181_000E => Some(Self::SkinnedMorph),
+            _ => None,
+        }
+    }
+
+    pub fn stride(self) -> usize {
+        match self {
+            Self::Static => 48,
+            Self::Skinned => 80,
+            Self::SkinnedMorph => 84,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    /// 0 = no morph, 1..=N = entry in the morph shapes.
+    pub morph_slot: u32,
+    pub normal: [f32; 3],
+    pub tangent: [f32; 4],
+    pub bones: [u32; 4],
+    pub weights: [f32; 4],
+    pub uv: [f32; 2],
+}
+
+/// A run of triangles drawn with one bone (puppets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoneRange {
+    pub bone: u32,
+    pub first_index: u32,
+    pub index_count: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Mesh {
+    pub material: String,
+    /// Min XYZ then max XYZ (zeros in puppets).
+    pub bounds: [f32; 6],
+    pub format: VertexFormat,
+    pub vertices: Vec<Vertex>,
+    /// Triangle list.
+    pub indices: Vec<u16>,
+    /// Extra per-vertex positions (puppets, role not settled).
+    pub aux_positions: Vec<Vec<[f32; 3]>>,
+    pub bone_ranges: Vec<BoneRange>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<usize>,
+    /// Column-major 4×4 matrix, translation in elements 12..15.
+    pub matrix: [f32; 16],
+    /// Free text, sometimes JSON.
+    pub metadata: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Skeleton {
+    pub bones: Vec<Bone>,
+    /// Extra animation targets (one extra track per target in each animation).
+    pub targets: Vec<(u32, [f32; 16])>,
+    /// Optional per-bone draw order.
+    pub order: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub name: String,
+    pub bone: u16,
+    pub matrix: [f32; 16],
+}
+
+/// One key per frame: translation XYZ, rotation XYZ (radians), scale XYZ.
+pub type Key = [f32; 9];
+
+#[derive(Debug, Clone)]
+pub struct MorphGroup {
+    pub scale: f32,
+    /// One weight per frame for each morph shape.
+    pub channels: Vec<Vec<f32>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Animation {
+    pub id: u32,
+    pub name: String,
+    /// `loop`, `mirror`, `single`…
+    pub mode: String,
+    pub fps: f32,
+    pub frame_count: usize,
+    /// Bone tracks first, then target tracks; each holds `frame_count` keys.
+    pub tracks: Vec<Vec<Key>>,
+    pub morph_groups: Vec<MorphGroup>,
+}
+
+impl Animation {
+    pub fn duration(&self) -> f32 {
+        (self.frame_count.saturating_sub(1)) as f32 / self.fps
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MorphShape {
+    pub id: u32,
+    pub name: String,
+    /// Quantised offsets, one per morph slot (dequantisation formula not settled).
+    pub offsets: Vec<[i16; 3]>,
+    pub scalars: Vec<i16>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Morphs {
+    pub scale: f32,
+    pub shapes: Vec<MorphShape>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub version: u32,
+    pub meshes: Vec<Mesh>,
+    pub skeleton: Option<Skeleton>,
+    pub attachments: Vec<Attachment>,
+    pub animations: Vec<Animation>,
+    pub extra_matrices: Vec<[f32; 16]>,
+    pub morphs: Option<Morphs>,
+}
+
+impl Model {
+    pub fn is_puppet(&self) -> bool {
+        self.skeleton.is_some()
+    }
+
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(data);
+        let version = r.tag("MDLV")?;
+        if version != 17 && version != 23 {
+            return Err(Error::Unsupported { what: "model version", value: format!("MDLV{version:04}") });
+        }
+        let flags = r.u32()?;
+        let puppet = match flags {
+            MODEL_STATIC => false,
+            MODEL_PUPPET => true,
+            _ => return Err(Error::Unsupported { what: "model flags", value: format!("{flags:#010x}") }),
+        };
+        let groups = r.u32()?;
+        let count = r.u32()?;
+        ensure(groups == 1 && count > 0, "unexpected mesh header")?;
+        ensure(!puppet || (version == 23 && count == 1), "unknown puppet profile")?;
+
+        let mut meshes = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            meshes.push(mesh(&mut r, version, puppet)?);
+        }
+
+        let mut model = Model {
+            version,
+            meshes,
+            skeleton: None,
+            attachments: Vec::new(),
+            animations: Vec::new(),
+            extra_matrices: Vec::new(),
+            morphs: None,
+        };
+        if puppet {
+            let skel = r.section("MDLS0004", skeleton)?;
+            let bone_count = skel.bones.len();
+            ensure(bone_count > 0, "empty skeleton")?;
+            for m in &model.meshes {
+                ensure(
+                    m.vertices.iter().all(|v| v.bones.iter().all(|&b| (b as usize) < bone_count)),
+                    "vertex bone index out of range",
+                )?;
+                ensure(m.bone_ranges.iter().all(|b| (b.bone as usize) < bone_count), "bone range out of range")?;
+            }
+            if r.next_is("MDAT0001") {
+                model.attachments = r.section("MDAT0001", |r| attachments(r, bone_count))?;
+            }
+            let targets = skel.targets.len();
+            model.animations = r.section("MDLA0006", |r| animations(r, bone_count, targets))?;
+            if r.next_is("MDLE0002") {
+                model.extra_matrices = r.section("MDLE0002", |r| extra_matrices(r, bone_count))?;
+            }
+            let slots = model.meshes.iter().flat_map(|m| &m.vertices).map(|v| v.morph_slot).max().unwrap_or(0);
+            if r.next_is("MDMP0001") {
+                let morphs = r.section("MDMP0001", |r| morph_shapes(r, slots))?;
+                for a in &model.animations {
+                    for g in &a.morph_groups {
+                        ensure(
+                            g.scale == morphs.scale && g.channels.len() == morphs.shapes.len(),
+                            "animation morph tracks do not match MDMP",
+                        )?;
+                    }
+                }
+                model.morphs = Some(morphs);
+            } else {
+                ensure(
+                    slots == 0 && model.animations.iter().all(|a| a.morph_groups.is_empty()),
+                    "missing MDMP section",
+                )?;
+            }
+            model.skeleton = Some(skel);
+        }
+        r.zeros(1)?;
+        if !r.is_empty() {
+            return Err(Error::Invalid(format!("{} bytes after the end of the model", r.remaining())));
+        }
+        Ok(model)
+    }
+}
+
+fn ensure(cond: bool, msg: &str) -> Result<()> {
+    if cond { Ok(()) } else { Err(Error::Invalid(msg.to_string())) }
+}
+
+fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
+    let material = r.cstr()?.to_string();
+    ensure(!material.is_empty(), "empty material")?;
+    let mesh_flags = r.u32()?;
+    let bounds = r.f32s::<6>()?;
+    let vflags = r.u32()?;
+    let format = VertexFormat::from_flags(vflags)
+        .ok_or_else(|| Error::Unsupported { what: "vertex flags", value: format!("{vflags:#010x}") })?;
+    ensure(
+        (format != VertexFormat::Static) == puppet
+            && mesh_flags == if format == VertexFormat::SkinnedMorph { 0x1000 } else { 0 },
+        "material and vertex flags disagree",
+    )?;
+    let size = r.u32()? as usize;
+    ensure(size > 0 && size.is_multiple_of(format.stride()), "vertex block size does not match the stride")?;
+    let count = size / format.stride();
+    let mut vertices = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut v = Vertex { position: r.f32s()?, ..Default::default() };
+        if format == VertexFormat::SkinnedMorph {
+            let slot = r.f32()?;
+            ensure(slot.is_finite() && slot >= 0.0 && slot.fract() == 0.0, "invalid morph slot")?;
+            v.morph_slot = slot as u32;
+        }
+        v.normal = r.f32s()?;
+        v.tangent = r.f32s()?;
+        if format != VertexFormat::Static {
+            v.bones = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
+            v.weights = r.f32s()?;
+            ensure(
+                v.weights.iter().all(|&w| (0.0..=1.0001).contains(&w)) && (v.weights.iter().sum::<f32>() - 1.0).abs() <= 1e-4,
+                "invalid bone weights",
+            )?;
+        }
+        v.uv = r.f32s()?;
+        ensure(v.uv.iter().all(|x| x.is_finite()), "non-finite uv")?;
+        vertices.push(v);
+    }
+
+    let size = r.u32()? as usize;
+    ensure(size.is_multiple_of(6), "index block is not whole triangles")?;
+    let mut indices = Vec::with_capacity(size / 2);
+    for _ in 0..size / 2 {
+        let i = r.u16()?;
+        ensure((i as usize) < count, "vertex index out of range")?;
+        indices.push(i);
+    }
+
+    let mut aux_positions = Vec::new();
+    let mut bone_ranges = Vec::new();
+    if version == 23 {
+        if r.flag()? {
+            ensure(puppet, "auxiliary positions on a static model")?;
+            for _ in 0..r.u32()? {
+                let size = r.u32()? as usize;
+                ensure(size == 12 * count, "unexpected auxiliary position block size")?;
+                let mut block = Vec::with_capacity(count);
+                for _ in 0..count {
+                    block.push(r.f32s()?);
+                }
+                aux_positions.push(block);
+            }
+        }
+        let has_ranges = r.flag()?;
+        ensure(has_ranges == puppet, "unexpected bone range flag")?;
+        if has_ranges {
+            let size = r.u32()? as usize;
+            ensure(size.is_multiple_of(16), "bad bone range table size")?;
+            let mut covered = 0u32;
+            for _ in 0..size / 16 {
+                let bone = r.u32()?;
+                let reserved = r.u32()?;
+                let first_index = r.u32()?;
+                let index_count = r.u32()?;
+                ensure(
+                    reserved == 0
+                        && first_index == covered
+                        && index_count % 3 == 0
+                        && (first_index + index_count) as usize <= indices.len(),
+                    "invalid bone range",
+                )?;
+                covered += index_count;
+                bone_ranges.push(BoneRange { bone, first_index, index_count });
+            }
+            ensure(covered as usize == indices.len(), "bone ranges do not cover all triangles")?;
+        }
+        r.zeros(4)?;
+    }
+    Ok(Mesh { material, bounds, format, vertices, indices, aux_positions, bone_ranges })
+}
+
+fn skeleton(r: &mut Reader) -> Result<Skeleton> {
+    let count = r.u32()? as usize;
+    let mut bones = Vec::with_capacity(count.min(4096));
+    for i in 0..count {
+        let name = r.cstr()?.to_string();
+        r.u32()?;
+        let parent = r.i32()?;
+        ensure(parent >= -1 && (parent as i64) < i as i64, "invalid bone parent")?;
+        ensure(r.u32()? == 64, "unexpected bone matrix size")?;
+        let matrix = r.f32s()?;
+        let metadata = r.cstr()?.to_string();
+        bones.push(Bone { name, parent: usize::try_from(parent).ok(), matrix, metadata });
+    }
+
+    let mut targets = Vec::new();
+    for _ in 0..r.u16()? {
+        r.cstr()?;
+        let bone = r.u32()?;
+        r.u32()?;
+        ensure((bone as usize) < count, "target bone out of range")?;
+        targets.push((bone, r.f32s()?));
+    }
+
+    r.zeros(5)?;
+    let aux = r.u16()? as usize;
+    ensure(aux == 0 || aux == count, "unexpected auxiliary record count")?;
+    for _ in 0..aux {
+        r.f32()?;
+    }
+    for _ in 0..aux {
+        for _ in 0..r.u16()? {
+            ensure((r.u32()? as usize) < count, "auxiliary bone out of range")?;
+            r.f32s::<3>()?;
+        }
+    }
+
+    let groups = r.u16()?;
+    for _ in 0..groups {
+        r.bytes(12)?;
+    }
+    // Second table seen only together with the first one.
+    if groups > 0 {
+        for _ in 0..r.u16()? {
+            r.u32()?;
+            for _ in 0..r.u16()? {
+                r.bytes(16)?;
+            }
+            for _ in 0..r.u16()? {
+                ensure((r.u32()? as usize) < count, "group bone out of range")?;
+            }
+        }
+    }
+
+    if r.flag()? {
+        for _ in 0..count {
+            r.f32s::<19>()?;
+        }
+    }
+    let order = if r.flag()? {
+        let order: Vec<u32> = (0..count).map(|_| r.u32()).collect::<Result<_>>()?;
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        ensure(sorted.iter().enumerate().all(|(i, &b)| b as usize == i), "invalid bone order")?;
+        Some(order)
+    } else {
+        None
+    };
+    if r.flag()? {
+        for _ in 0..count {
+            r.i32()?;
+        }
+    }
+    Ok(Skeleton { bones, targets, order })
+}
+
+fn attachments(r: &mut Reader, bone_count: usize) -> Result<Vec<Attachment>> {
+    let n = r.u16()?;
+    let mut out = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let bone = r.u16()?;
+        ensure((bone as usize) < bone_count, "attachment bone out of range")?;
+        let name = r.cstr()?.to_string();
+        out.push(Attachment { name, bone, matrix: r.f32s()? });
+    }
+    Ok(out)
+}
+
+fn animations(r: &mut Reader, bone_count: usize, target_count: usize) -> Result<Vec<Animation>> {
+    let n = r.u32()?;
+    let mut out = Vec::with_capacity(n.min(1024) as usize);
+    for _ in 0..n {
+        let id = r.u32()?;
+        r.u32()?;
+        let name = r.cstr()?.to_string();
+        let mode = r.cstr()?.to_string();
+        let fps = r.f32()?;
+        let intervals = r.u32()? as usize;
+        r.u32()?;
+        let tracks_n = r.u32()? as usize;
+        ensure(fps.is_finite() && fps > 0.0, "invalid frame rate")?;
+        ensure(tracks_n == bone_count, "track count does not match the skeleton")?;
+        let frame_count = intervals + 1;
+        let mut tracks = Vec::with_capacity(tracks_n + target_count);
+        for _ in 0..tracks_n + target_count {
+            r.u32()?;
+            ensure(r.u32()? as usize == frame_count * 36, "bad track size")?;
+            let keys: Vec<Key> = (0..frame_count).map(|_| r.f32s()).collect::<Result<_>>()?;
+            tracks.push(keys);
+        }
+        r.zeros(5)?;
+        let mut morph_groups = Vec::new();
+        if r.flag()? {
+            for _ in 0..r.u32()? {
+                let scale = r.f32()?;
+                let channels_n = r.u16()?;
+                let mut channels = Vec::with_capacity(channels_n as usize);
+                for i in 0..channels_n {
+                    let channel = r.u16()?;
+                    let size = r.u32()? as usize;
+                    ensure(channel == i && size == frame_count * 4, "bad morph track")?;
+                    channels.push((0..frame_count).map(|_| r.f32()).collect::<Result<_>>()?);
+                }
+                morph_groups.push(MorphGroup { scale, channels });
+            }
+        }
+        r.zeros(29)?;
+        out.push(Animation { id, name, mode, fps, frame_count, tracks, morph_groups });
+    }
+    Ok(out)
+}
+
+fn extra_matrices(r: &mut Reader, bone_count: usize) -> Result<Vec<[f32; 16]>> {
+    ensure(r.u32()? as usize == bone_count * 64, "bad MDLE size")?;
+    (0..bone_count).map(|_| r.f32s()).collect()
+}
+
+fn morph_shapes(r: &mut Reader, max_slot: u32) -> Result<Morphs> {
+    let shapes_n = r.u16()?;
+    let scale = r.f32()?;
+    let count = r.u32()? as usize;
+    ensure(count == max_slot as usize, "morph entry count does not match the vertex slots")?;
+    let mut shapes = Vec::with_capacity(shapes_n as usize);
+    for _ in 0..shapes_n {
+        let id = r.u32()?;
+        r.u32()?;
+        let name = r.cstr()?.to_string();
+        ensure(r.u32()? as usize == count * 6, "bad MDMP offsets size")?;
+        let offsets = (0..count).map(|_| Ok([r.i16()?, r.i16()?, r.i16()?])).collect::<Result<_>>()?;
+        ensure(r.u32()? as usize == count * 2, "bad MDMP scalars size")?;
+        let scalars = (0..count).map(|_| r.i16()).collect::<Result<_>>()?;
+        shapes.push(MorphShape { id, name, offsets, scalars });
+    }
+    Ok(Morphs { scale, shapes })
+}
