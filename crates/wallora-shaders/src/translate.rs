@@ -458,7 +458,7 @@ pub fn compile(
 ) -> Result<Program, String> {
     match compile_with(vertex, fragment, include, combos, false) {
         // A store of a wider vector (HLSL truncates): retry with explicit truncation.
-        Err(e) if e.contains("InvalidStoreTypes") => compile_with(vertex, fragment, include, combos, true).map_err(|_| e),
+        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") => compile_with(vertex, fragment, include, combos, true).map_err(|_| e),
         r => r,
     }
 }
@@ -475,6 +475,54 @@ pub fn int_loops(text: &str) -> String {
             format!("for (int {} = int({}); {} {} int({});", &c[1], c[2].trim(), &c[3], &c[4], c[5].trim())
         })
         .into_owned()
+}
+
+/// HLSL indexes arrays with floats (`left[i]` for a float `i`); GLSL wants an integer.
+pub fn float_indices(text: &str) -> String {
+    let mut floats = std::collections::HashSet::new();
+    for c in Regex::new(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").unwrap().captures_iter(text) {
+        floats.insert(c[1].to_string());
+    }
+    for c in Regex::new(r"\b(?:vec[234]|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").unwrap().captures_iter(text) {
+        floats.remove(&c[1]);
+    }
+    Regex::new(r"\[\s*([A-Za-z_]\w*)\s*\]")
+        .unwrap()
+        .replace_all(text, |c: &regex::Captures| if floats.contains(&c[1]) { format!("[int({})]", &c[1]) } else { c[0].to_string() })
+        .into_owned()
+}
+
+/// In an expression stored into a `vecN`, HLSL truncates wider vector operands
+/// (`vec2 da = v4 * s2 * 0.001`). Wraps the bare names of wider vectors found outside any
+/// parentheses in `wl_trN(…)` (names inside calls are left: `dot(a4, b4)` must see all of them).
+fn narrow_operands(expr: &str, n: usize, types: &std::collections::HashMap<String, usize>) -> String {
+    let name = Regex::new(r"[A-Za-z_]\w*").unwrap();
+    let mut out = String::with_capacity(expr.len());
+    let (mut depth, mut last) = (0i32, 0usize);
+    let bytes = expr.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.')) {
+            let m = name.find(&expr[i..]).unwrap();
+            let end = i + m.end();
+            let next = expr[end..].trim_start().chars().next();
+            if types.get(m.as_str()).is_some_and(|&k| k > n) && next != Some('.') && next != Some('(') && next != Some('[') {
+                out.push_str(&expr[last..i]);
+                out.push_str(&format!("wl_tr{n}({})", m.as_str()));
+                last = end;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&expr[last..]);
+    out
 }
 
 /// Swizzles on scalars (`l.xxx` for a float `l`), valid in HLSL and recent GLSL but not in naga.
@@ -528,7 +576,8 @@ pub fn truncate_stores(text: &str) -> String {
             if top_comma(&c[3]) {
                 return c[0].to_string();
             }
-            format!("{}{}= wl_tr{}({});", &c[1], &c[2], n(&c[1]), c[3].trim())
+            let k = n(&c[1]);
+            format!("{}{}= wl_tr{}({});", &c[1], &c[2], k, narrow_operands(c[3].trim(), k, &types))
         })
         .into_owned();
     Regex::new(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
@@ -580,6 +629,7 @@ fn compile_with(
         let t = copy_uniform_arrays(&t);
         let t = int_loops(&t);
         let t = scalar_swizzles(&t);
+        let t = float_indices(&t);
         let t = widen_overloads(&t);
         if truncate { truncate_stores(&t) } else { t }
     };
