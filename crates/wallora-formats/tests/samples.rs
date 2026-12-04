@@ -22,6 +22,9 @@ fn check_texture(name: &str, bytes: &[u8]) {
                 assert_eq!(&data[4..8], b"ftyp", "{name}: video texture without MP4 data");
             } else if matches!(t.encoding, Encoding::FreeImage(13)) {
                 assert_eq!(&data[..4], b"\x89PNG", "{name}: PNG texture without PNG data");
+            } else if t.encoding == Encoding::Raw {
+                let px = m.rgba(t.format).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(px.len(), (m.width * m.height * m.depth.unwrap_or(1) * 4) as usize, "{name}: pixel count");
             }
         }
     }

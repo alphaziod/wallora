@@ -18,12 +18,14 @@ pub mod flags {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
     Rgba8,
-    /// Block compression, believed to be BC3/DXT5 (to be confirmed when decoding).
+    /// BC3/DXT5 (code 4, confirmed by decoding).
     Bc3,
-    /// Believed to be BC2/DXT3.
+    /// BC2/DXT3 (code 6, not seen yet).
     Bc2,
-    /// Believed to be BC1/DXT1.
+    /// BC1/DXT1 (code 7, confirmed by decoding).
     Bc1,
+    /// BC7 (code 12, confirmed by decoding).
+    Bc7,
     Rg8,
     R8,
     /// Code seen in real wallpapers, meaning not identified yet.
@@ -39,6 +41,7 @@ impl PixelFormat {
             7 => Self::Bc1,
             8 => Self::Rg8,
             9 => Self::R8,
+            12 => Self::Bc7,
             other => Self::Unknown(other),
         }
     }
@@ -63,7 +66,55 @@ pub struct Mip<'a> {
     raw: &'a [u8],
 }
 
+/// Block decoder used for a pixel format, `None` for uncompressed formats.
+type BlockDecoder = fn(&[u8], usize, usize, &mut [u32]) -> std::result::Result<(), &'static str>;
+
+fn block_decoder(format: PixelFormat) -> Option<BlockDecoder> {
+    match format {
+        PixelFormat::Bc1 => Some(texture2ddecoder::decode_bc1),
+        PixelFormat::Bc2 => Some(texture2ddecoder::decode_bc2),
+        PixelFormat::Bc3 => Some(texture2ddecoder::decode_bc3),
+        PixelFormat::Bc7 => Some(texture2ddecoder::decode_bc7),
+        _ => None,
+    }
+}
+
 impl<'a> Mip<'a> {
+    /// Pixels as RGBA8 (raw formats only; FreeImage images and videos are decoded elsewhere).
+    pub fn rgba(&self, format: PixelFormat) -> Result<Vec<u8>> {
+        let data = self.data()?;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let px = w * h * self.depth.unwrap_or(1) as usize;
+        let need = |n: usize| {
+            if data.len() < n {
+                Err(Error::Invalid(format!("mip data too short: {} < {n}", data.len())))
+            } else {
+                Ok(())
+            }
+        };
+        match format {
+            PixelFormat::Rgba8 => {
+                need(px * 4)?;
+                Ok(data[..px * 4].to_vec())
+            }
+            PixelFormat::Rg8 => {
+                need(px * 2)?;
+                Ok(data[..px * 2].as_chunks::<2>().0.iter().flat_map(|&[r, g]| [r, g, 0, 255]).collect())
+            }
+            PixelFormat::R8 => {
+                need(px)?;
+                Ok(data[..px].iter().flat_map(|&r| [r, r, r, 255]).collect())
+            }
+            f => {
+                let decode = block_decoder(f).ok_or_else(|| Error::Unsupported { what: "pixel format", value: format!("{f:?}") })?;
+                let mut out = vec![0u32; w * h];
+                decode(&data, w, h, &mut out).map_err(|e| Error::Invalid(e.to_string()))?;
+                // The decoder writes BGRA words.
+                Ok(out.iter().flat_map(|p| { let [b, g, r, a] = p.to_le_bytes(); [r, g, b, a] }).collect())
+            }
+        }
+    }
+
     pub fn is_compressed(&self) -> bool {
         self.lz4
     }

@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 lz4_flex.workspace = true
+texture2ddecoder = "0.1.2"
 thiserror.workspace = true

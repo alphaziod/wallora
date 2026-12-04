@@ -1,0 +1,255 @@
+//! Scene description of a wallpaper: `project.json` (metadata + user properties) and
+//! `scene.json` (camera, global settings, objects/layers, effects).
+
+pub mod live;
+
+pub use live::{Live, UserBinding, UserValues};
+use serde::Deserialize;
+use serde_json::{Map, Value as Json};
+use std::collections::BTreeMap;
+
+/// `null` is accepted wherever an empty list or map is expected (seen in real files).
+fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Parses JSON as written by the original editor: UTF-8 with an optional BOM.
+pub fn from_slice<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
+}
+
+// ---------- project.json ----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Project {
+    #[serde(default)]
+    pub title: String,
+    /// `scene`, `video`, `web`, … (case varies between files).
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    /// Main file: `scene.json`, a video, `index.html`…
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub tags: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub general: ProjectGeneral,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProjectGeneral {
+    #[serde(default, deserialize_with = "nullable")]
+    pub properties: BTreeMap<String, Property>,
+}
+
+/// A setting shown to the user.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Property {
+    /// `bool`, `slider`, `color`, `combo`, `text`, `textinput`, `group`, …
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub value: Json,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub order: Option<i64>,
+    /// Expression that hides the property depending on others.
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub options: Vec<PropertyOption>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PropertyOption {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: Json,
+}
+
+impl Project {
+    /// Default values of all user properties.
+    pub fn default_values(&self) -> UserValues {
+        self.general.properties.iter().map(|(k, p)| (k.clone(), p.value.clone())).collect()
+    }
+
+    /// Properties in display order.
+    pub fn ordered_properties(&self) -> Vec<(&str, &Property)> {
+        let mut v: Vec<_> = self.general.properties.iter().map(|(k, p)| (k.as_str(), p)).collect();
+        v.sort_by_key(|(_, p)| p.order.unwrap_or(i64::MAX));
+        v
+    }
+}
+
+// ---------- scene.json ----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Scene {
+    #[serde(default)]
+    pub version: Option<i64>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub camera: Camera,
+    /// Global settings (clear colour, bloom, parallax, camera shake…), all live values.
+    #[serde(default, deserialize_with = "nullable")]
+    pub general: BTreeMap<String, Live>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub objects: Vec<Object>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Camera {
+    #[serde(default)]
+    pub center: Option<String>,
+    #[serde(default)]
+    pub eye: Option<String>,
+    #[serde(default)]
+    pub up: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    Image,
+    Particle,
+    Model,
+    Text,
+    Sound,
+    Light,
+    /// No content of its own: parent of other objects.
+    Group,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Object {
+    /// Missing in some editor-made scenes (then 0).
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub parent: Option<i64>,
+    #[serde(default)]
+    pub origin: Option<Live>,
+    #[serde(default)]
+    pub angles: Option<Live>,
+    #[serde(default)]
+    pub scale: Option<Live>,
+    #[serde(default)]
+    pub size: Option<Live>,
+    #[serde(default)]
+    pub visible: Option<Live>,
+    #[serde(default)]
+    pub alpha: Option<Live>,
+    #[serde(default)]
+    pub color: Option<Live>,
+    #[serde(default)]
+    pub brightness: Option<Live>,
+    #[serde(default, rename = "parallaxDepth")]
+    pub parallax_depth: Option<Live>,
+    /// Path of the image model (`models/x.json`).
+    #[serde(default)]
+    pub image: Option<String>,
+    /// Path of the particle system (`particles/x.json`).
+    #[serde(default)]
+    pub particle: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub text: Option<Live>,
+    #[serde(default)]
+    pub sound: Option<Json>,
+    #[serde(default)]
+    pub light: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub effects: Vec<Effect>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub animationlayers: Vec<AnimationLayer>,
+    /// Multipliers applied to a particle system.
+    #[serde(default)]
+    pub instanceoverride: Option<Json>,
+    /// Everything not modelled above, kept as written.
+    #[serde(flatten)]
+    pub other: Map<String, Json>,
+}
+
+impl Object {
+    pub fn kind(&self) -> ObjectKind {
+        if self.image.is_some() {
+            ObjectKind::Image
+        } else if self.particle.is_some() {
+            ObjectKind::Particle
+        } else if self.model.is_some() {
+            ObjectKind::Model
+        } else if self.text.is_some() {
+            ObjectKind::Text
+        } else if self.sound.is_some() {
+            ObjectKind::Sound
+        } else if self.light.is_some() {
+            ObjectKind::Light
+        } else {
+            ObjectKind::Group
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Effect {
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub name: String,
+    /// `effects/<name>/effect.json`.
+    pub file: String,
+    #[serde(default)]
+    pub visible: Option<Live>,
+    /// Per-pass overrides, in pass order.
+    #[serde(default, deserialize_with = "nullable")]
+    pub passes: Vec<PassOverride>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PassOverride {
+    #[serde(default)]
+    pub id: Option<i64>,
+    /// Shader uniform values by material name.
+    #[serde(default, deserialize_with = "nullable")]
+    pub constantshadervalues: BTreeMap<String, Live>,
+    /// Texture slots (`null` = keep the material's texture).
+    #[serde(default, deserialize_with = "nullable")]
+    pub textures: Vec<Option<String>>,
+    /// Shader variant switches.
+    #[serde(default, deserialize_with = "nullable")]
+    pub combos: BTreeMap<String, i64>,
+}
+
+/// Puppet animation played on an image layer.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnimationLayer {
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub name: String,
+    /// Animation id inside the `.mdl`.
+    pub animation: u32,
+    #[serde(default)]
+    pub additive: bool,
+    #[serde(default)]
+    pub blend: Option<f64>,
+    #[serde(default)]
+    pub rate: Option<f64>,
+    #[serde(default)]
+    pub visible: Option<Live>,
+}

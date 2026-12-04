@@ -1,0 +1,11 @@
+//! Offscreen rendering of wallpapers. First stage: image layers only (no effects, particles,
+//! puppets, text or scripts yet), drawn on the GPU into a PNG.
+
+pub mod assets;
+pub mod gpu;
+pub mod layers;
+pub mod material;
+
+pub use assets::Assets;
+pub use gpu::Gpu;
+pub use layers::Layers;
