@@ -229,7 +229,10 @@ impl App {
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
         // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
-        if l.playback.as_ref().is_some_and(|p| p.all_paused()) {
+        // The first second is always drawn, so a wallpaper started behind maximized windows
+        // still has a picture (seen in the overview, or when the windows move).
+        let warming_up = (l.drawn as f32) < self.max_fps.max(1.0);
+        if !warming_up && l.playback.as_ref().is_some_and(|p| p.all_paused()) {
             l.paused_since.get_or_insert(begin);
             l.last = begin;
             return;
@@ -266,7 +269,7 @@ impl App {
         let layers = Layers::build_with(&scene, wp.assets, &wp.user, time, &mut l.cache);
         for (i, w) in l.wins.iter_mut().enumerate() {
             // A paused screen keeps its last image.
-            if l.playback.as_ref().is_some_and(|p| p.paused(i)) {
+            if !warming_up && l.playback.as_ref().is_some_and(|p| p.paused(i)) {
                 continue;
             }
             if let Some(b) = &spectrum {
