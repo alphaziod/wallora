@@ -236,8 +236,8 @@ impl System {
         p.life *= self.life_mul;
         p.size *= self.size_mul;
         p.alpha *= self.alpha_mul;
-        for k in 0..3 {
-            p.vel[k] *= self.speed_mul;
+        for v in &mut p.vel {
+            *v *= self.speed_mul;
         }
         if let Some(c) = self.color_override {
             p.color = c;
@@ -349,8 +349,8 @@ impl System {
                     let m = num(op.get("maxspeed"), 100.0);
                     let l = (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2]).sqrt();
                     if l > m {
-                        for k in 0..3 {
-                            p.vel[k] *= m / l;
+                        for v in &mut p.vel {
+                            *v *= m / l;
                         }
                     }
                 }
