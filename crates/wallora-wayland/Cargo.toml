@@ -1,0 +1,16 @@
+[package]
+name = "wallora-wayland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pollster = "1.0.3"
+raw-window-handle = "0.6"
+smithay-client-toolkit = "0.21.1"
+wallora-audio = { version = "0.1.0", path = "../wallora-audio" }
+wallora-render = { version = "0.1.0", path = "../wallora-render" }
+wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
+wallora-script = { version = "0.1.0", path = "../wallora-script" }
+wayland-client = { version = "0.31.15", features = ["system"] }
+wgpu = "30.0.2"

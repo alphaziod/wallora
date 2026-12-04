@@ -1,0 +1,401 @@
+//! wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio]
+//!
+//! Shows a scene wallpaper as the desktop background on Wayland compositors with the layer-shell
+//! protocol (niri, Sway, Hyprland, KDE Plasma…): one background surface per screen, all playing
+//! the same scene. The pointer reaches the wallpaper where no window covers it.
+
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop,
+        },
+        calloop_wayland_source::WaylandSource,
+        protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    },
+    registry::{ProvidesRegistryState, RegistryState, SimpleGlobal},
+    registry_handlers,
+    seat::{
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        Capability, SeatHandler, SeatState,
+    },
+    shell::{
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        WaylandSurface,
+    },
+};
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+use wallora_render::{Assets, Cache, Gpu, Layers, Renderer};
+use wallora_scene::{from_slice, Project, Scene, UserValues};
+use wayland_client::{
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
+    Connection, Proxy, QueueHandle,
+};
+
+/// One screen: its background surface and what draws into it.
+struct Screen {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    viewport: Option<WpViewport>,
+    surface: wgpu::Surface<'static>,
+    config: Option<wgpu::SurfaceConfiguration>,
+    renderer: Renderer<'static>,
+    /// Size in logical pixels (from the compositor).
+    logical: (u32, u32),
+}
+
+struct State {
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    output_state: OutputState,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    viewporter: Option<SimpleGlobal<WpViewporter, 1>>,
+    display: NonNull<std::ffi::c_void>,
+    instance: &'static wgpu::Instance,
+    gpu: Option<&'static Gpu>,
+    screens: Vec<Screen>,
+    pointer: Option<wl_pointer::WlPointer>,
+    /// Pointer over a background surface: (surface id, logical x, y).
+    cursor: Option<(u32, f32, f32)>,
+    left: bool,
+    right: bool,
+
+    assets: &'static Assets,
+    base: Scene,
+    user: UserValues,
+    scene_size: (u32, u32),
+    cache: Cache,
+    host: Option<wallora_script::Host>,
+    audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
+    start: Instant,
+    last: Instant,
+    frames: u32,
+    counted_since: Instant,
+}
+
+impl State {
+    fn add_screen(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let wl_surface = self.compositor.create_surface(qh);
+        let layer = self.layer_shell.create_layer_surface(qh, wl_surface, Layer::Background, Some("wallora"), Some(&output));
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.set_size(0, 0);
+        layer.commit();
+        let viewport = self.viewporter.as_ref().and_then(|v| v.get().ok()).map(|v| v.get_viewport(layer.wl_surface(), qh, ()));
+        let raw_window = RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::new(layer.wl_surface().id().as_ptr() as *mut _).expect("surface")));
+        let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(self.display));
+        // The layer surface lives as long as this Screen, which drops the wgpu surface first.
+        let surface = match unsafe { self.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(raw_display), raw_window_handle: raw_window }) } {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("no GPU surface for a screen: {e}");
+                return;
+            }
+        };
+        let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).expect("GPU"))));
+        println!("screen added ({})", gpu.adapter_name);
+        self.screens.push(Screen { output, layer, viewport, surface, config: None, renderer: Renderer::new(gpu, Some(self.assets)), logical: (0, 0) });
+    }
+
+    /// Buffer size in real pixels: the output's current mode, turned like the screen, when it
+    /// matches the logical shape; otherwise the logical size.
+    fn pixel_size(&self, s: &Screen) -> (u32, u32) {
+        let info = self.output_state.info(&s.output);
+        let mode = info.as_ref().and_then(|i| i.modes.iter().find(|m| m.current).map(|m| m.dimensions));
+        let turned = info.as_ref().is_some_and(|i| {
+            matches!(i.transform, wl_output::Transform::_90 | wl_output::Transform::_270 | wl_output::Transform::Flipped90 | wl_output::Transform::Flipped270)
+        });
+        match mode {
+            Some((w, h)) if w > 0 && h > 0 => {
+                let (w, h) = if turned { (h as u32, w as u32) } else { (w as u32, h as u32) };
+                // Same proportions as the logical size (rounding aside): use the real pixels.
+                let (lw, lh) = (s.logical.0.max(1) as f32, s.logical.1.max(1) as f32);
+                if ((w as f32 / h as f32) - lw / lh).abs() < 0.02 { (w, h) } else { s.logical }
+            }
+            _ => s.logical,
+        }
+    }
+
+    fn draw(&mut self) {
+        let Some(gpu) = self.gpu else { return };
+        if self.screens.iter().all(|s| s.config.is_none()) {
+            return;
+        }
+        let begin = Instant::now();
+        let time = (begin - self.start).as_secs_f32();
+        let dt = (begin - self.last).as_secs_f32().clamp(1e-3, 0.1);
+        self.last = begin;
+
+        let mut scene = self.base.clone();
+        scene.animate(&self.user, time as f64);
+        let spectrum = self.audio.as_mut().map(|(capture, analyzer)| {
+            analyzer.push(&capture.take());
+            analyzer.bands(dt)
+        });
+        // The pointer, in scene coordinates, from the screen it is over.
+        let pointer = self.cursor.and_then(|(id, x, y)| {
+            let s = self.screens.iter().find(|s| s.layer.wl_surface().id().protocol_id() == id)?;
+            Some(cover_point(self.scene_size, s.logical, [x, y]))
+        });
+        self.cache.pointer = pointer;
+        if let Some(h) = self.host.as_mut() {
+            if let Some(b) = &spectrum {
+                let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
+                h.set_audio(&spectra);
+            }
+            let [nx, ny] = pointer.unwrap_or([0.5, 0.5]);
+            let (w, hh) = (self.scene_size.0 as f32, self.scene_size.1 as f32);
+            h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], self.left, self.right);
+            for e in h.step(&mut scene, dt).errors.iter().take(3) {
+                eprintln!("script error: {}", e.chars().take(160).collect::<String>());
+            }
+        }
+        let layers = Layers::build_with(&scene, self.assets, &self.user, time, &mut self.cache);
+        for s in &mut self.screens {
+            let Some(config) = s.config.as_ref() else { continue };
+            if let Some(b) = &spectrum {
+                s.renderer.set_audio(b.uniforms());
+            }
+            s.renderer.set_pointer(pointer);
+            let (ww, wh) = (config.width as f32, config.height as f32);
+            let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
+            let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
+            let th = ((layers.height as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
+            s.renderer.render(&layers, tw, th, time);
+            let frame = match s.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                _ => {
+                    s.surface.configure(gpu.device(), config);
+                    continue;
+                }
+            };
+            let view = frame.texture.create_view(&Default::default());
+            s.renderer.present(&view, config.format, (config.width, config.height));
+            gpu.queue().present(frame);
+        }
+        self.frames += 1;
+        if self.counted_since.elapsed() >= Duration::from_secs(10) {
+            println!("{:.0} fps", self.frames as f64 / self.counted_since.elapsed().as_secs_f64());
+            self.frames = 0;
+            self.counted_since = Instant::now();
+        }
+    }
+}
+
+/// A point on a screen (logical pixels) as a point of the scene, 0..1 from the top left, through
+/// the cover crop (the scene fills the screen, keeping its proportions).
+fn cover_point(scene: (u32, u32), screen: (u32, u32), p: [f32; 2]) -> [f32; 2] {
+    let (ww, wh) = (screen.0.max(1) as f32, screen.1.max(1) as f32);
+    let (sw, sh) = (scene.0.max(1) as f32, scene.1.max(1) as f32);
+    let (cw, ch) = if sw / sh > ww / wh { ((sh * ww / wh) / sw, 1.0) } else { (1.0, (sw * wh / ww) / sh) };
+    [(1.0 - cw) / 2.0 + p[0] / ww * cw, (1.0 - ch) / 2.0 + p[1] / wh * ch]
+}
+
+impl LayerShellHandler for State {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.screens.retain(|s| &s.layer != layer);
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _serial: u32) {
+        let Some(gpu) = self.gpu else { return };
+        let Some(i) = self.screens.iter().position(|s| &s.layer == layer) else { return };
+        self.screens[i].logical = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+        let (w, h) = self.pixel_size(&self.screens[i]);
+        let s = &mut self.screens[i];
+        if let Some(v) = &s.viewport {
+            v.set_destination(s.logical.0 as i32, s.logical.1 as i32);
+        }
+        let caps = s.surface.get_capabilities(gpu.adapter());
+        let Some(format) = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()) else { return };
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: w,
+            height: h,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        s.surface.configure(gpu.device(), &config);
+        println!("screen {}×{} (logical {}×{})", w, h, s.logical.0, s.logical.1);
+        s.config = Some(config);
+    }
+}
+
+impl CompositorHandler for State {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for State {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.add_screen(qh, output);
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.screens.retain(|s| s.output != output);
+    }
+}
+
+impl SeatHandler for State {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Pointer {
+            if let Some(p) = self.pointer.take() {
+                p.release();
+            }
+            self.cursor = None;
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for State {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        for e in events {
+            let id = e.surface.id().protocol_id();
+            match e.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => self.cursor = Some((id, e.position.0 as f32, e.position.1 as f32)),
+                PointerEventKind::Leave { .. } => {
+                    self.cursor = None;
+                    self.left = false;
+                    self.right = false;
+                }
+                // Linux input codes: BTN_LEFT 0x110, BTN_RIGHT 0x111.
+                PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
+                    let down = matches!(e.kind, PointerEventKind::Press { .. });
+                    match button {
+                        0x110 => self.left = down,
+                        0x111 => self.right = down,
+                        _ => {}
+                    }
+                }
+                PointerEventKind::Axis { .. } => {}
+            }
+        }
+    }
+}
+
+delegate_registry!(State);
+
+impl ProvidesRegistryState for State {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+smithay_client_toolkit::delegate_dispatch2!(State);
+wayland_client::delegate_noop!(State: ignore WpViewporter);
+wayland_client::delegate_noop!(State: ignore WpViewport);
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {
+        eprintln!("usage: wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio]");
+        std::process::exit(2);
+    };
+    let dir = PathBuf::from(dir);
+    let assets: &'static Assets = Box::leak(Box::new(Assets::open(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
+    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
+    let base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
+    let user = project.default_values();
+    let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
+    let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let scene_size = (dim("width").max(1), dim("height").max(1));
+    let fps: f32 = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(30.0);
+    let opts = wallora_script::Options { width: scene_size.0, height: scene_size.1, ..Default::default() };
+    let host = wallora_script::Host::new(&base, &user, &opts).unwrap_or_else(|e| {
+        eprintln!("scripts not started: {e}");
+        None
+    });
+    let audio = if args.iter().any(|a| a == "--no-audio") {
+        None
+    } else {
+        let c = match opt("--audio") {
+            Some(f) => wallora_audio::Capture::file(std::path::Path::new(&f)),
+            None => wallora_audio::Capture::system(),
+        };
+        c.map_err(|e| eprintln!("no sound: {e}")).ok().map(|c| (c, wallora_audio::Analyzer::new()))
+    };
+
+    let conn = Connection::connect_to_env().expect("no Wayland compositor");
+    let (globals, event_queue) = registry_queue_init(&conn).expect("Wayland registry");
+    let qh = event_queue.handle();
+    let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())));
+    let now = Instant::now();
+    let mut state = State {
+        registry_state: RegistryState::new(&globals),
+        seat_state: SeatState::new(&globals, &qh),
+        output_state: OutputState::new(&globals, &qh),
+        compositor: CompositorState::bind(&globals, &qh).expect("wl_compositor not available"),
+        layer_shell: LayerShell::bind(&globals, &qh).expect("this compositor has no layer-shell (GNOME needs the Wallora extension)"),
+        viewporter: SimpleGlobal::bind(&globals, &qh).ok(),
+        display: NonNull::new(conn.backend().display_ptr() as *mut _).expect("display"),
+        instance,
+        gpu: None,
+        screens: Vec::new(),
+        pointer: None,
+        cursor: None,
+        left: false,
+        right: false,
+        assets,
+        base,
+        user,
+        scene_size,
+        cache: Cache::live(),
+        host,
+        audio,
+        start: now,
+        last: now,
+        frames: 0,
+        counted_since: now,
+    };
+    println!("{} — {} fps", project.title, fps);
+
+    let mut event_loop: EventLoop<State> = EventLoop::try_new().expect("event loop");
+    WaylandSource::new(conn, event_queue).insert(event_loop.handle()).expect("Wayland source");
+    let period = Duration::from_secs_f32(1.0 / fps.max(1.0));
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(period), move |_, _, state: &mut State| {
+            state.draw();
+            TimeoutAction::ToDuration(period)
+        })
+        .expect("timer");
+    loop {
+        if let Err(e) = event_loop.dispatch(None, &mut state) {
+            eprintln!("{e}");
+            break;
+        }
+        if state.screens.is_empty() && state.gpu.is_some() {
+            break;
+        }
+    }
+}
