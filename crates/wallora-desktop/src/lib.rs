@@ -351,12 +351,15 @@ impl Playback {
             let mut last_why = String::new();
             loop {
                 let mut reasons: Vec<(Option<usize>, Action, String)> = Vec::new();
-                if gamemode_clients().is_some_and(|c| c > 0) {
-                    reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
-                }
                 let mut seen_apps: Vec<(SeenApp, bool)> = Vec::new();
                 // GNOME with the Wallora extension: every window, on its screen.
                 let shell = if connectors.is_empty() { None } else { bus.as_deref().and_then(|b| gnome::shell_windows(b, &gnome_screens)) };
+                // GameMode only says a game runs, not whether it shows: used only when the windows
+                // themselves cannot be seen. With the extension, a game minimized or left with
+                // Alt+Tab no longer keeps the wallpaper paused.
+                if shell.is_none() && gamemode_clients().is_some_and(|c| c > 0) {
+                    reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
+                }
                 if told_extension != Some(shell.is_some()) && !connectors.is_empty() {
                     println!("{}", if shell.is_some() { "windows seen through the Wallora GNOME extension" } else { "Wallora GNOME extension not answering: X11 windows only" });
                     told_extension = Some(shell.is_some());

@@ -130,6 +130,7 @@ fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widge
             scale.set_value_pos(gtk::PositionType::Left);
             scale.set_width_request(150);
             scale.set_valign(gtk::Align::Center);
+            no_wheel(&scale);
             scale.connect_value_changed(move |s| {
                 let v = s.value();
                 set(&st, &key, if integer { Json::from(v.round() as i64) } else { Json::from((v * 1000.0).round() / 1000.0) });
@@ -182,6 +183,26 @@ fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widge
         _ => return None,
     };
     Some(widget)
+}
+
+/// The mouse wheel never changes a slider: it scrolls the panel, as over any other row.
+/// Only a click or a drag on the slider changes the value.
+fn no_wheel(scale: &gtk::Scale) {
+    let c = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    c.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let s = scale.clone();
+    c.connect_scroll(move |_, dx, dy| {
+        if let Some(sw) = s.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
+            for (adj, d) in [(sw.vadjustment(), dy), (sw.hadjustment(), dx)] {
+                if d != 0.0 {
+                    let step = (adj.page_size() / 8.0).max(24.0);
+                    adj.set_value((adj.value() + d * step).clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
+                }
+            }
+        }
+        glib::Propagation::Stop
+    });
+    scale.add_controller(c);
 }
 
 fn truthy(v: &Json) -> bool {

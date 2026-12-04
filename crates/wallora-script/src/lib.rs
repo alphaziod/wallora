@@ -135,7 +135,13 @@ fn collect(scene: &Scene, user: &UserValues, opts: &Options) -> (Vec<Target>, Op
                     "properties": script_properties(&s.properties, user), "source": s.source}));
             }
         }
-        let effects: Vec<Json> = o.effects.iter().map(|e| json!({"name": e.name})).collect();
+        let effects: Vec<Json> = o.effects.iter().map(|e| {
+            let passes: Vec<_> = e.passes.iter().map(|p| {
+                p.constantshadervalues.iter().map(|(k, l)| (k.clone(), l.resolve(user))).collect::<serde_json::Map<_, _>>()
+            }).collect();
+            let visible = e.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true);
+            json!({"name": e.name, "visible": visible, "passes": passes})
+        }).collect();
         layers.push(json!({"id": o.id, "name": o.name, "fields": fields, "effects": effects}));
         for (ei, e) in o.effects.iter().enumerate() {
             for (pi, p) in e.passes.iter().enumerate() {
@@ -171,6 +177,20 @@ fn write_back(scene: &mut Scene, targets: &[Target], out: &Json, outcome: &mut O
         for (k, v) in l["fields"].as_object().into_iter().flatten() {
             if let Some(slot) = field_mut(o, k) {
                 set(slot, v.clone());
+            }
+        }
+        for change in l["effects"].as_array().into_iter().flatten() {
+            let Some(index) = change["index"].as_u64().and_then(|i| usize::try_from(i).ok()) else { continue };
+            let Some(effect) = o.effects.get_mut(index) else { continue };
+            if let Some(visible) = change["visible"].as_bool() {
+                set(&mut effect.visible, json!(visible));
+            }
+            for pass in change["passes"].as_array().into_iter().flatten() {
+                let Some(index) = pass["index"].as_u64().and_then(|i| usize::try_from(i).ok()) else { continue };
+                let Some(values) = pass["values"].as_object() else { continue };
+                effect.scripted_materials.entry(index).or_default().extend(
+                    values.iter().map(|(key, value)| (key.clone(), value.clone())),
+                );
             }
         }
     }
@@ -360,6 +380,49 @@ mod tests {
             assert!(out.errors.is_empty(), "{:?}", out.errors);
         }
         assert_eq!(last.objects[0].origin.as_ref().unwrap().value, json!("25 20 0"));
+    }
+
+    #[test]
+    fn scripts_update_effects_across_live_frames() {
+        let base: Scene = serde_json::from_value(json!({"objects": [
+            {"id": 1, "name": "pond", "effects": [
+                {"name": "water", "file": "water.json", "visible": false, "passes": [
+                    {}, {"constantshadervalues": {"strength": 2}}
+                ]}
+            ]},
+            {"id": 2, "brightness": 1, "visible": {"value": true, "script": r#"
+                const fx = thisScene.getLayer('pond').getEffect('water');
+                const light = fx.getMaterial(1);
+                let frame = 0;
+                export function update(value) {
+                    if (frame++ === 0) {
+                        thisLayer.alpha = fx.getMaterialCount();
+                        light.strength = light.strength + 1;
+                        fx.getMaterial(2).setValue('tint', new Vec3(1, 0.5, 0));
+                    }
+                    fx.visible = frame === 1;
+                    thisLayer.brightness = fx.getMaterial(1).strength;
+                    return value;
+                }
+            "#}}
+        ]})).unwrap();
+        let user = UserValues::new();
+        let mut host = Host::new(&base, &user, &Options::default()).unwrap().unwrap();
+        for expected_visibility in [true, false] {
+            let mut scene = base.clone();
+            let out = host.step(&mut scene, 0.1);
+            assert!(out.errors.is_empty(), "{:?}", out.errors);
+            let effect = &scene.objects[0].effects[0];
+            assert_eq!(effect.visible.as_ref().unwrap().bool(&user), Some(expected_visibility));
+            assert_eq!(effect.scripted_materials[&1]["strength"], json!(3));
+            assert_eq!(effect.scripted_materials[&2]["tint"], json!("1 0.5 0"));
+            assert_eq!(scene.objects[1].alpha.as_ref().unwrap().value, json!(2));
+            assert_eq!(scene.objects[1].brightness.as_ref().unwrap().value, json!(3));
+        }
+        let mut still = base.clone();
+        let out = apply(&mut still, &user, &Options::default());
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(still.objects[0].effects[0].scripted_materials[&1]["strength"], json!(3));
     }
 
     #[test]

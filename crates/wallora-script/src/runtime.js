@@ -224,6 +224,56 @@ function __toJson(v) {
 }
 
 const __layers = [];
+
+function __makeEffect(desc) {
+	const materials = new Map();
+	let visible = desc.visible;
+	let visibilityWritten = false;
+	return {
+		name: desc.name,
+		get visible() { return visible; },
+		set visible(value) { visible = !!value; visibilityWritten = true; },
+		getMaterialCount: () => Math.max(1, desc.passes.length),
+		getMaterial(index) {
+			if (!Number.isSafeInteger(index) || index < 0) return __noopObject();
+			if (!materials.has(index)) {
+				const initial = desc.passes[index] || {};
+				const properties = Object.create(null);
+				for (const [k, v] of Object.entries(initial)) properties[k] = __toJs(k, v);
+				const written = new Set();
+				const material = new Proxy(properties, {
+					set(target, key, value) {
+						if (typeof key === 'string') written.add(key);
+						return Reflect.set(target, key, value);
+					},
+				});
+				Object.defineProperties(properties, {
+					getValue: { value: (key) => material[key] },
+					setValue: { value: (key, value) => { material[key] = value; } },
+				});
+				materials.set(index, { initial, material, written });
+			}
+			return materials.get(index).material;
+		},
+		__changes() {
+			const changes = {};
+			if (visibilityWritten) changes.visible = visible;
+			const passes = [];
+			for (const [index, { initial, material, written }] of materials) {
+				const values = Object.create(null);
+				for (const [key, value] of Object.entries(material)) {
+					const json = Array.isArray(value) && value.every(Number.isFinite) ? value : __toJson(value);
+					if (json == null || (typeof json === 'number' && !Number.isFinite(json))) continue;
+					if (written.has(key) || JSON.stringify(json) !== JSON.stringify(initial[key])) values[key] = json;
+				}
+				if (Object.keys(values).length) passes.push({ index, values });
+			}
+			if (passes.length) changes.passes = passes;
+			return Object.keys(changes).length ? changes : null;
+		},
+	};
+}
+
 function __makeLayer(desc) {
 	const layer = {
 		name: desc.name, id: desc.id, debug: false, solid: true, horizontalalign: 'center', verticalalign: 'center',
@@ -233,10 +283,7 @@ function __makeLayer(desc) {
 	for (const k of ['origin', 'scale', 'angles']) if (!(layer[k] instanceof Vec3)) layer[k] = k === 'scale' ? new Vec3(1, 1, 1) : new Vec3(0, 0, 0);
 	if (layer.visible === undefined) layer.visible = true;
 	if (layer.alpha === undefined) layer.alpha = 1;
-	const effects = (desc.effects || []).map((e) => ({
-		name: e.name, visible: e.visible !== false,
-		getMaterial: () => ({ setValue() {}, getValue() {} }), getMaterialCount: () => 1,
-	}));
+	const effects = (desc.effects || []).map(__makeEffect);
 	Object.assign(layer, {
 		getEffect: (i) => (typeof i === 'number' ? effects[i] : effects.find(e => e.name === i)) || __noopObject(),
 		getEffectCount: () => effects.length,
@@ -249,6 +296,7 @@ function __makeLayer(desc) {
 		applyData() {},
 		setText(t) { layer.text = t; },
 	});
+	layer.__effects = effects;
 	layer.__initial = {};
 	for (const k of ['origin', 'scale', 'angles', 'alpha', 'visible', 'color', 'text', 'brightness', 'size']) {
 		if (layer[k] !== undefined) layer.__initial[k] = __toJson(layer[k]);
@@ -385,7 +433,12 @@ function __walloraStep(dt, collect, audio, pointer) {
 			if (v !== undefined && JSON.stringify(v) !== JSON.stringify(v0)) changed[k] = v;
 		}
 		if (l.visible !== undefined && l.__initial.visible === undefined) changed.visible = !!l.visible;
-		if (Object.keys(changed).length) out.layers.push({ id: l.id, fields: changed });
+		const effects = [];
+		l.__effects.forEach((effect, index) => {
+			const change = effect.__changes();
+			if (change) effects.push({ index, ...change });
+		});
+		if (Object.keys(changed).length || effects.length) out.layers.push({ id: l.id, fields: changed, effects });
 	}
 	return JSON.stringify(out);
 }

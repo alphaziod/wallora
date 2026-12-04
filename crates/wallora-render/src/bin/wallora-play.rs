@@ -22,7 +22,16 @@ fn main() {
     let assets = Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper");
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
     let base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
-    let user = project.default_values();
+    let mut user = project.default_values();
+    // WALLORA_VALUES=file.json: the user's own settings (as saved by the app) over the defaults.
+    if let Some(saved) = std::env::var_os("WALLORA_VALUES").and_then(|p| std::fs::read(p).ok())
+        && let Ok(serde_json::Value::Object(m)) = serde_json::from_slice::<serde_json::Value>(&saved) {
+            for (k, v) in m {
+                if user.contains_key(&k) {
+                    user.insert(k, v);
+                }
+            }
+        }
     let seconds: f32 = opt("--seconds").and_then(|t| t.parse().ok()).unwrap_or(5.0);
     let fps: f32 = opt("--fps").and_then(|t| t.parse().ok()).unwrap_or(30.0);
     let dt = 1.0 / fps;

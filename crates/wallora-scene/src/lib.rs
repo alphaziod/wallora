@@ -272,6 +272,9 @@ pub struct Effect {
     /// Per-pass overrides, in pass order.
     #[serde(default, deserialize_with = "nullable")]
     pub passes: Vec<PassOverride>,
+    /// SceneScript writes by pass index, including passes with no serialized overrides.
+    #[serde(skip)]
+    pub scripted_materials: BTreeMap<usize, BTreeMap<String, Json>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

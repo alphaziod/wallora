@@ -45,6 +45,8 @@ pub struct EffectPass {
 #[derive(Debug, Clone)]
 pub struct EffectChain {
     pub file: String,
+    /// Index in the layer's effect list, including effects currently hidden.
+    pub index: usize,
     /// Extra render targets: name and size divisor.
     pub fbos: Vec<Fbo>,
     pub passes: Vec<EffectPass>,
@@ -57,6 +59,7 @@ pub struct Fbo {
     pub name: String,
     pub scale: f32,
     pub float: bool,
+    pub unique: bool,
 }
 
 pub struct Quad {
@@ -139,7 +142,7 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
     let mut out = Vec::new();
     // Debugging aid: WALLORA_SKIP_EFFECTS=name1,name2 leaves out effects whose file contains a name.
     let skip = std::env::var("WALLORA_SKIP_EFFECTS").unwrap_or_default();
-    for e in &o.effects {
+    for (index, e) in o.effects.iter().enumerate() {
         if !e.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true) {
             continue;
         }
@@ -160,6 +163,7 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
                             name: f.get("name")?.as_str()?.to_string(),
                             scale: f.get("scale").and_then(Json::as_f64).unwrap_or(1.0) as f32,
                             float: f.get("format").and_then(Json::as_str).is_some_and(|x| x.ends_with('f')),
+                            unique: f.get("unique").and_then(Json::as_bool).unwrap_or(false),
                         })
                     })
                     .collect()
@@ -196,6 +200,9 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
                 combos.extend(over.combos.clone());
                 constants.extend(over.constantshadervalues.iter().map(|(k, l)| (k.clone(), l.resolve(user))));
             }
+            if let Some(scripted) = e.scripted_materials.get(&i) {
+                constants.extend(scripted.clone());
+            }
             passes.push(EffectPass {
                 shader: mp.get("shader").and_then(Json::as_str).unwrap_or_default().to_string(),
                 blend: blend_of(mp),
@@ -205,7 +212,7 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
                 target: p.get("target").and_then(Json::as_str).map(str::to_string),
             });
         }
-        out.push(EffectChain { file: e.file.clone(), fbos, passes });
+        out.push(EffectChain { file: e.file.clone(), index, fbos, passes });
     }
     out
 }

@@ -4,7 +4,7 @@
 
 use image::{imageops::FilterType, RgbaImage};
 use std::path::PathBuf;
-use wallora_render::{Assets, Gpu, Layers};
+use wallora_render::{Assets, Gpu, Layers, Renderer};
 use wallora_scene::{from_slice, Project, Scene};
 
 fn main() {
@@ -18,27 +18,51 @@ fn main() {
     let dir = PathBuf::from(dir);
     let assets = Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper");
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
-    let mut scene: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
+    let scene_data = assets.get("scene.json").expect("scene.json");
+    let mut scene: Scene = from_slice(&scene_data).expect("scene.json");
     let time = opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0);
-    let user = project.default_values();
+    let mut user = project.default_values();
+    // WALLORA_VALUES=file.json: the user's own settings (as saved by the app) over the defaults.
+    if let Some(saved) = std::env::var_os("WALLORA_VALUES").and_then(|p| std::fs::read(p).ok())
+        && let Ok(serde_json::Value::Object(m)) = serde_json::from_slice::<serde_json::Value>(&saved) {
+            for (k, v) in m {
+                if user.contains_key(&k) {
+                    user.insert(k, v);
+                }
+            }
+        }
     // Keyframe animations first (scripts may read the animated values).
     scene.animate(&user, time as f64);
     // Scripted values are computed first (unless --no-scripts), then the scene is plain values.
-    let scripts = if args.iter().any(|a| a == "--no-scripts") {
-        None
-    } else {
-        let size = scene.general.get("orthogonalprojection").map(|l| l.value.clone());
-        let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let opts = wallora_script::Options { time, width: dim("width").max(1), height: dim("height").max(1), ..Default::default() };
-        Some(wallora_script::apply(&mut scene, &user, &opts))
-    };
+    let run_scripts = !args.iter().any(|a| a == "--no-scripts");
+    let size = scene.general.get("orthogonalprojection").map(|l| l.value.clone());
+    let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let opts = wallora_script::Options { time, width: dim("width").max(1), height: dim("height").max(1), ..Default::default() };
+    let scripts = run_scripts.then(|| wallora_script::apply(&mut scene, &user, &opts));
     let layers = Layers::build(&scene, &assets, &user, time);
 
     let gpu = Gpu::new().expect("GPU");
     let width = opt("--width").and_then(|w| w.parse().ok()).unwrap_or(layers.width).min(gpu.max_texture);
     let height = ((layers.height as u64 * width as u64) / layers.width as u64) as u32;
     let simple = args.iter().any(|a| a == "--simple");
-    let (px, report) = gpu.render(&layers, width, height, (!simple).then_some(&assets), time);
+    let needs_initial_frame = time > 0.0 && !simple && layers.quads.iter()
+        .flat_map(|q| &q.effects)
+        .flat_map(|effect| &effect.fbos)
+        .any(|fbo| fbo.unique);
+    let (px, report) = if needs_initial_frame {
+        // Seed cached effects that only draw when dirty. For the full history, use wallora-play.
+        let mut initial: Scene = from_slice(&scene_data).expect("scene.json");
+        initial.animate(&user, 0.0);
+        if run_scripts {
+            wallora_script::apply(&mut initial, &user, &wallora_script::Options { time: 0.0, ..opts });
+        }
+        let mut renderer = Renderer::new(&gpu, Some(&assets));
+        renderer.render(&Layers::build(&initial, &assets, &user, 0.0), width, height, 0.0);
+        let report = renderer.render(&layers, width, height, time).1.clone();
+        (gpu.read_target(&renderer), report)
+    } else {
+        gpu.render(&layers, width, height, (!simple).then_some(&assets), time)
+    };
     let img = RgbaImage::from_raw(width, height, px).unwrap();
     img.save(out).expect("save PNG");
     println!("{} — {}×{} on {}, {} layers drawn, {} skipped", project.title, width, height, gpu.adapter_name, layers.quads.len(), layers.skipped.len());

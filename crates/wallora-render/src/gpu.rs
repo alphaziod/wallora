@@ -41,7 +41,7 @@ struct Vertex {
 }
 
 /// What a render did.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Report {
     /// Layers drawn with the engine's own shader.
     pub material_draws: usize,
@@ -73,11 +73,13 @@ pub struct Gpu {
 }
 
 /// A render target that can also be sampled.
+#[derive(Clone)]
 struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: (u32, u32),
     format: wgpu::TextureFormat,
+    keep_contents: bool,
 }
 
 /// A texture to bind (views are reference-counted handles, cheap to clone).
@@ -152,7 +154,7 @@ impl Gpu {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Target { texture, view, size: (w, h), format }
+        Target { texture, view, size: (w, h), format, keep_contents: false }
     }
 
     fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
@@ -340,6 +342,8 @@ struct Frame<'a> {
     images: Vec<Bound>,
     named: HashMap<String, Option<Bound>>,
     materials: HashMap<String, Result<Material, String>>,
+    /// Unique effect targets belong to one layer and effect for the life of this renderer.
+    effect_targets: HashMap<(i64, usize, String), Target>,
     /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`).
     composites: HashMap<i64, Bound>,
     /// Posed puppets drawn flat, by layer id.
@@ -426,6 +430,7 @@ impl<'a> Frame<'a> {
             height: 1,
             named: HashMap::new(),
             materials: HashMap::new(),
+            effect_targets: HashMap::new(),
             composites: HashMap::new(),
             puppets: HashMap::new(),
             referenced: HashSet::new(),
@@ -636,7 +641,7 @@ impl<'a> Frame<'a> {
         let ok = self.material(
             &mut enc,
             &dst.view,
-            p.blend == Blend::Normal,
+            p.blend == Blend::Normal && !dst.keep_contents,
             &p.shader,
             &p.combos,
             p.blend,
@@ -685,7 +690,18 @@ impl<'a> Frame<'a> {
                 .map(|f| {
                     let s = f.scale.max(1.0);
                     let format = if f.float { FLOAT } else { FORMAT };
-                    (f.name.clone(), g.target_as((w as f32 / s).round() as u32, (h as f32 / s).round() as u32, format))
+                    let size = [(w as f32 / s).round() as u32, (h as f32 / s).round() as u32]
+                        .map(|n| n.clamp(1, g.max_texture));
+                    if !f.unique {
+                        return (f.name.clone(), g.target_as(size[0], size[1], format));
+                    }
+                    let target = self.effect_targets.entry((q.id, chain.index, f.name.clone()))
+                        .or_insert_with(|| g.target_as(size[0], size[1], format));
+                    if target.size != (size[0], size[1]) || target.format != format {
+                        *target = g.target_as(size[0], size[1], format);
+                    }
+                    target.keep_contents = true;
+                    (f.name.clone(), target.clone())
                 })
                 .collect();
             for p in &chain.passes {
