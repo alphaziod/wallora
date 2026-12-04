@@ -81,7 +81,7 @@ struct State {
     frames: u32,
     counted_since: Instant,
     /// Pauses while a game runs (GameMode); None with --no-pause.
-    games: Option<wallora_desktop::GameWatch>,
+    playback: Option<wallora_desktop::Playback>,
     paused_since: Option<Instant>,
 }
 
@@ -136,7 +136,7 @@ impl State {
         }
         let begin = Instant::now();
         // While a game runs nothing is drawn, and the wallpaper's time stands still.
-        if self.games.as_ref().is_some_and(|g| g.paused()) {
+        if self.playback.as_ref().is_some_and(|p| p.all_paused()) {
             self.paused_since.get_or_insert(begin);
             self.last = begin;
             return;
@@ -342,7 +342,8 @@ fn main() {
     let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
     let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let scene_size = (dim("width").max(1), dim("height").max(1));
-    let fps: f32 = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(30.0);
+    let settings = wallora_desktop::Settings::load();
+    let fps: f32 = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(settings.fps);
     let opts = wallora_script::Options { width: scene_size.0, height: scene_size.1, ..Default::default() };
     let host = wallora_script::Host::new(&base, &user, &opts).unwrap_or_else(|e| {
         eprintln!("scripts not started: {e}");
@@ -389,7 +390,7 @@ fn main() {
         last: now,
         frames: 0,
         counted_since: now,
-        games: (!args.iter().any(|a| a == "--no-pause")).then(wallora_desktop::GameWatch::start),
+        playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new())),
         paused_since: None,
     };
     println!("{} — {} fps", project.title, fps);

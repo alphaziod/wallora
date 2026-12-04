@@ -2191,6 +2191,7 @@ dependencies = [
 name = "wallora-desktop"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "x11rb 0.14.0",
 ]
 

@@ -1,0 +1,37 @@
+# À vérifier — compatibilité Linux
+
+Liste vivante : chaque problème étrange ou chaque différence entre systèmes y entre dès qu'on la voit.
+État : 🔴 à corriger · 🟡 contourné / à tester ailleurs · 🟢 réglé (garder pour mémoire).
+
+## Bureaux et serveurs d'affichage
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟡 | GNOME | Pas de layer-shell : le fond est une fenêtre X11 « bureau » sur le Xwayland de mutter. | Si Xwayland est coupé ou démarré à la demande, le fond ne peut pas s'afficher : à tester sur un GNOME standard (Fedora, Ubuntu). |
+| 🟢 | GNOME | Échelle fractionnaire : Xwayland voit les écrans ×2 (Samsung 2560×1440 à 125 % → 4096×2304). Rendu 2,6× trop gros. | Réglé : vraie taille lue via mutter (`GetCurrentState`), rendu à cette taille puis étiré. GPU 19 → 15 % à 30 i/s. |
+| 🟡 | GNOME | La fenêtre Xwayland reste à 4096×2304 : mutter la recompose quand même à chaque image (coût restant). | Piste : moins d'images quand rien ne bouge ; ou fenêtre plus petite étirée par mutter (à tester). |
+| 🔴 | GNOME | Les fenêtres Wayland sont invisibles pour les autres programmes : une fenêtre Wayland agrandie ne met pas le fond en pause. `org.gnome.Shell.Introspect.GetWindows` refusé (AccessDenied). | Petite extension GNOME, ou mutter qui ralentit les fenêtres cachées. |
+| 🟢 | GNOME en conteneur (arch3) | Le Xwayland de mutter n'écoute que sur la socket abstraite `@/tmp/.X11-unix/X0` ; x11rb ne l'essaie pas. | `connect_abstract()` dans wallora-desktop. |
+| 🟡 | GNOME | Fichier d'autorisation `.mutter-Xwaylandauth.*` : emplacement variable selon la distribution (`$XDG_RUNTIME_DIR` ou sous-dossier). | Le lanceur cherche les deux ; vérifier ailleurs. |
+| 🟡 | niri | Fond par layer-shell, testé dans un niri imbriqué seulement. | Tester dans la vraie session niri, avec l'écran tourné. |
+| 🟡 | KDE Plasma, Hyprland, Sway | layer-shell supporté, jamais testé. | Tester chacun (VM). |
+| 🟡 | Openbox / X11 pur | Fenêtre « bureau » X11 : dépend du gestionnaire de fenêtres et du compositeur (picom). | Tester Openbox + picom, Xfce, i3. |
+| 🟡 | Tous | Écran branché/débranché pendant que le fond tourne : les fenêtres ne sont créées qu'au démarrage. | Suivre les changements d'écrans. |
+
+## Pause et détection
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟡 | xwayland-satellite (niri, arch3) | Les fenêtres X11 gardent leur taille et la position 0,0 même en plein écran : impossible de savoir sur quel écran est le jeu. | Pause de tous les écrans (au lieu de l'écran du jeu seul, comme WE). |
+| 🟢 | Tous | Batterie d'une souris sans fil (G903, `scope=Device`) prise pour celle d'un portable. | Réglé : les batteries d'appareils sont ignorées. |
+| 🟢 | GNOME | `_NET_ACTIVE_WINDOW` pointe une fenêtre interne de mutter quand une appli Wayland a le focus. | Réglé : seules les fenêtres de la liste des programmes comptent. |
+| 🟡 | Tous | Jeux Wayland natifs (osu! par ex.) : pas vus comme plein écran. Détectés seulement via GameMode. | Lancer avec `gamemoderun`, ou extension par bureau. |
+| 🟡 | Sans systemd (Void, Alpine, Gentoo OpenRC) | `busctl` absent : GameMode et l'état des écrans GNOME ne sont pas lus (sans erreur visible). | Client D-Bus intégré (zbus) si besoin. |
+| 🟡 | Portables | Batterie lue dans `/sys/class/power_supply`. | Tester sur un portable. |
+
+## Rendu, GPU, médias
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟡 | Tous | Vulkan obligatoire (wgpu). Vieux GPU, NVIDIA propriétaire, portables à deux GPU : jamais testés. | Tester ; repli OpenGL de wgpu si besoin. |
+| 🟡 | Tous | Programmes externes appelés : `ffmpeg`/`ffprobe` (vidéos, son d'un fichier), `parec` (son système, PulseAudio/PipeWire-pulse), `fc-match` (polices des textes), `busctl` (GameMode, GNOME). Absents = fonction coupée. | Les déclarer dans les paquets ; message clair quand l'un manque. |
+| 🟡 | GNOME HDR | HDR actif sur le Samsung : couleurs du fond (surface SDR) à vérifier, risque de délavé. | Comparer HDR on/off. |
+| 🟡 | Tous | Son des fonds réactifs : capture du son système via PipeWire/PulseAudio. | Tester sans PipeWire. |
+| 🟡 | Flatpak | Lecture de `/proc/<gnome-shell>/environ` impossible dans le bac à sable. | Prévoir une permission ou une autre voie. |

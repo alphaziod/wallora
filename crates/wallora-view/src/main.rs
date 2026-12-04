@@ -1,5 +1,8 @@
 //! wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop] [--no-pause]
 //!
+//! Settings (fps, playback rules) come from `~/.config/wallora/config.json`, with Wallpaper
+//! Engine's keys and presets; `--fps` overrides the file.
+//!
 //! Plays a scene wallpaper live.
 //! - Without `--desktop`: in one window (testing tool). F: fullscreen on/off. Escape: quit.
 //! - With `--desktop`: as the desktop background under X11 desktops and GNOME (through
@@ -7,7 +10,9 @@
 //!   managers keep under every window and out of the task bar and Alt+Tab.
 //!
 //! Audio-reactive wallpapers hear the sound the computer plays (or the given file).
-//! Drawing pauses while a game runs under GameMode (unless --no-pause).
+//! Drawing follows Wallpaper Engine's playback rules (pause while a game or a maximized window
+//! covers a screen, while the screens sleep…), unless --no-pause.
+//! Under GNOME with fractional scaling each screen is drawn at its true pixel size.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +40,8 @@ struct Win {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer<'static>,
+    /// The screen's true pixels when Xwayland shows it larger (GNOME fractional scaling).
+    native: Option<(u32, u32)>,
 }
 
 struct Live {
@@ -52,8 +59,8 @@ struct Live {
     cursor: Option<(WindowId, [f32; 2])>,
     left: bool,
     right: bool,
-    /// Pauses while a game runs (GameMode); None with --no-pause.
-    games: Option<wallora_desktop::GameWatch>,
+    /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
+    playback: Option<wallora_desktop::Playback>,
     paused_since: Option<Instant>,
 }
 
@@ -70,6 +77,7 @@ struct App {
     wp: Wallpaper,
     max_fps: f32,
     desktop: bool,
+    settings: wallora_desktop::Settings,
     pause_for_games: bool,
     /// None: no sound; Some(None): the system sound; Some(Some(file)).
     audio: Option<Option<PathBuf>>,
@@ -124,7 +132,23 @@ impl App {
             };
             surface.configure(gpu.device(), &config);
             println!("window {}×{} at {:?}", config.width, config.height, window.outer_position().ok());
-            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)) });
+            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None });
+        }
+        // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
+        let rects: Vec<wallora_desktop::Rect> = wins
+            .iter()
+            .map(|w| {
+                let p = w.window.outer_position().unwrap_or_default();
+                wallora_desktop::Rect { x: p.x, y: p.y, w: w.config.width, h: w.config.height }
+            })
+            .collect();
+        if let Some(screens) = (self.desktop && std::env::var_os("WALLORA_X11_SIZE").is_none()).then(wallora_desktop::gnome::bus).flatten().and_then(|b| wallora_desktop::gnome::screens(&b)) {
+            for (w, r) in wins.iter_mut().zip(&rects) {
+                w.native = wallora_desktop::gnome::native_size(&screens, (r.x, r.y), (r.w, r.h)).filter(|&n| n != (r.w, r.h));
+                if let Some((nw, nh)) = w.native {
+                    println!("window {}×{}: drawn at the screen's true {nw}×{nh}", r.w, r.h);
+                }
+            }
         }
         let opts = wallora_script::Options { width: self.wp.size.0, height: self.wp.size.1, ..Default::default() };
         let host = wallora_script::Host::new(&self.wp.base, &self.wp.user, &opts).unwrap_or_else(|e| {
@@ -154,7 +178,7 @@ impl App {
             cursor: None,
             left: false,
             right: false,
-            games: self.pause_for_games.then(wallora_desktop::GameWatch::start),
+            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop { rects } else { Vec::new() })),
             paused_since: None,
         })
     }
@@ -163,8 +187,8 @@ impl App {
         let wp = &self.wp;
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
-        // While a game runs nothing is drawn, and the wallpaper's time stands still.
-        if l.games.as_ref().is_some_and(|g| g.paused()) {
+        // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
+        if l.playback.as_ref().is_some_and(|p| p.all_paused()) {
             l.paused_since.get_or_insert(begin);
             l.last = begin;
             return;
@@ -199,13 +223,18 @@ impl App {
             }
         }
         let layers = Layers::build_with(&scene, wp.assets, &wp.user, time, &mut l.cache);
-        for w in &mut l.wins {
+        for (i, w) in l.wins.iter_mut().enumerate() {
+            // A paused screen keeps its last image.
+            if l.playback.as_ref().is_some_and(|p| p.paused(i)) {
+                continue;
+            }
             if let Some(b) = &spectrum {
                 w.renderer.set_audio(b.uniforms());
             }
             w.renderer.set_pointer(pointer);
-            // Render at a size that covers the window with the scene's proportions.
-            let (ww, wh) = (w.config.width as f32, w.config.height as f32);
+            // Render at a size that covers the screen with the scene's proportions, in the
+            // screen's true pixels; `present` stretches it to the window.
+            let (ww, wh) = w.native.map_or((w.config.width as f32, w.config.height as f32), |(a, b)| (a as f32, b as f32));
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
@@ -316,7 +345,11 @@ fn main() {
     let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let wp = Wallpaper { title: project.title.clone(), assets, base, user, size: (dim("width").max(1), dim("height").max(1)) };
     let desktop = args.iter().any(|a| a == "--desktop");
-    let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { 30.0 } else { 60.0 });
+    let settings = wallora_desktop::Settings::load();
+    let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { settings.fps } else { 60.0 });
+    if desktop {
+        println!("quality: {} preset, {max_fps} fps", settings.preset);
+    }
     let mut builder = EventLoop::builder();
     // The desktop window type exists only under X11 (Xwayland under GNOME).
     #[cfg(target_os = "linux")]
@@ -327,6 +360,6 @@ fn main() {
     let el = builder.build().expect("event loop");
     let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
     let pause_for_games = !args.iter().any(|a| a == "--no-pause");
-    let mut app = App { wp, max_fps, desktop, pause_for_games, audio, live: None };
+    let mut app = App { wp, max_fps, desktop, settings, pause_for_games, audio, live: None };
     el.run_app(&mut app).expect("run");
 }

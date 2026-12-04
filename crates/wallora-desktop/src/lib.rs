@@ -1,21 +1,28 @@
-//! Desktop integration: when the wallpaper should stop drawing.
+//! Desktop integration: when the wallpaper should stop drawing, with Wallpaper Engine's
+//! playback rules (see [`Settings`]).
 //!
-//! The wallpaper pauses, so it takes no GPU time from a game, while:
-//! - a game runs through Feral GameMode (`gamemoderun %command%` in Steam, Lutris, Heroic…);
-//! - the focused X11 window is fullscreen and covers a whole screen (most Proton and Wine
-//!   games, under X11 desktops and under GNOME through Xwayland).
+//! Checked every second on a separate thread:
+//! - a game runs through Feral GameMode (`gamemoderun %command%` in Steam, Lutris, Heroic…):
+//!   the "fullscreen" rule, on every screen (GameMode does not say which);
+//! - an X11 window is fullscreen or maximized on a screen (most Proton and Wine games, under
+//!   X11 desktops and under GNOME through Xwayland): the "fullscreen" / "maximized" rules, on
+//!   that screen;
+//! - another X11 window has the focus: the "focus" rule;
+//! - GNOME has put the screens to sleep: the "sleep" rule;
+//! - the computer runs on battery: the "battery" rule.
 //!
-//! Both are checked every two seconds on a separate thread.
+//! Wayland windows cannot be seen by other programs, so a maximized Wayland window does not
+//! pause the wallpaper (fullscreen Wayland games do, through GameMode).
+
+pub mod gnome;
+pub mod settings;
+
+pub use settings::{Action, PostProcessing, Settings};
 
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-/// Watches GameMode; `paused()` is true while at least one game uses it.
-pub struct GameWatch {
-    paused: Arc<AtomicBool>,
-}
 
 /// Number of programs GameMode is serving now (None: GameMode not reachable).
 pub fn gamemode_clients() -> Option<u32> {
@@ -33,47 +40,179 @@ fn parse_client_count(s: &str) -> Option<u32> {
     it.next()?.parse::<i64>().ok().map(|n| n.max(0) as u32)
 }
 
-/// Reads whether the focused X11 window is fullscreen (EWMH `_NET_WM_STATE_FULLSCREEN`).
-pub struct X11Fullscreen {
-    conn: x11rb::rust_connection::RustConnection,
-    root: u32,
-    active: u32,
-    state: u32,
-    fullscreen: u32,
+/// True when the computer has a battery and no mains power. Batteries of devices (wireless
+/// mice, gamepads: `scope` = `Device`) are not the computer's.
+pub fn on_battery() -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };
+    let (mut battery, mut mains) = (false, false);
+    for e in dir.flatten() {
+        let read = |f: &str| std::fs::read_to_string(e.path().join(f)).unwrap_or_default().trim().to_string();
+        match read("type").as_str() {
+            "Battery" if read("scope") != "Device" => battery = true,
+            "Mains" | "USB" if read("online") == "1" => mains = true,
+            _ => {}
+        }
+    }
+    battery && !mains
 }
 
-impl X11Fullscreen {
-    pub fn connect() -> Option<Self> {
+/// X servers of xwayland-satellite (X11 programs under niri, or under GNOME in some setups):
+/// their windows are not on the wallpaper's X server. Their numbers, as `:12`.
+pub fn satellite_displays() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return out };
+    for e in dir.flatten() {
+        let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+        if !comm.trim().starts_with("xwayland-satel") {
+            continue;
+        }
+        let cmd = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
+        if let Some(d) = cmd.split(|&b| b == 0).filter_map(|a| std::str::from_utf8(a).ok()).find(|a| a.starts_with(':')) {
+            out.push(d.to_string());
+        }
+    }
+    out
+}
+
+/// A screen, in the coordinates of the X server the wallpaper runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Rect {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w as i32 && y < self.y + self.h as i32
+    }
+}
+
+/// What the X11 windows show, per screen.
+#[derive(Debug, Default, PartialEq)]
+pub struct Seen {
+    pub fullscreen: Vec<bool>,
+    pub maximized: Vec<bool>,
+    /// Another program's window has the focus.
+    pub focus_elsewhere: bool,
+}
+
+/// Reads X11 window states (EWMH).
+pub struct X11Windows {
+    conn: x11rb::rust_connection::RustConnection,
+    root: u32,
+    atoms: [u32; 9],
+}
+
+const ACTIVE: usize = 0;
+const CLIENTS: usize = 1;
+const STATE: usize = 2;
+const FULLSCREEN: usize = 3;
+const MAX_V: usize = 4;
+const MAX_H: usize = 5;
+const HIDDEN: usize = 6;
+const TYPE: usize = 7;
+const DESKTOP: usize = 8;
+
+impl X11Windows {
+    /// The X server of `$DISPLAY`, or the given one (`:12`).
+    pub fn connect(display: Option<&str>) -> Option<Self> {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::ConnectionExt;
-        std::env::var_os("DISPLAY")?;
-        let (conn, screen) = x11rb::connect(None).ok().or_else(connect_abstract)?;
+        let display = match display {
+            Some(d) => d.to_string(),
+            None => std::env::var("DISPLAY").ok()?,
+        };
+        let (conn, screen) = x11rb::connect(Some(&display)).ok().or_else(|| connect_abstract(&display))?;
         let root = conn.setup().roots.get(screen)?.root;
-        let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok().map(|r| r.atom);
-        let active = atom("_NET_ACTIVE_WINDOW")?;
-        let state = atom("_NET_WM_STATE")?;
-        let fullscreen = atom("_NET_WM_STATE_FULLSCREEN")?;
-        Some(Self { conn, root, active, state, fullscreen })
+        let names = [
+            "_NET_ACTIVE_WINDOW",
+            "_NET_CLIENT_LIST",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_STATE_HIDDEN",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_DESKTOP",
+        ];
+        let mut atoms = [0; 9];
+        for (a, n) in atoms.iter_mut().zip(names) {
+            *a = conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom;
+        }
+        Some(Self { conn, root, atoms })
     }
 
-    /// None when the X server went away.
-    pub fn check(&self) -> Option<bool> {
+    fn atoms_of(&self, window: u32, prop: usize) -> Vec<u32> {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
-        let reply = self.conn.get_property(false, self.root, self.active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
-        let Some(window) = reply.value32().and_then(|mut v| v.next()).filter(|&w| w != 0) else { return Some(false) };
-        // The window may have closed since: then it is simply not fullscreen.
-        let Some(states) = self.conn.get_property(false, window, self.state, AtomEnum::ATOM, 0, 32).ok().and_then(|c| c.reply().ok()) else { return Some(false) };
-        Some(states.value32().is_some_and(|mut v| v.any(|a| a == self.fullscreen)))
+        self.conn
+            .get_property(false, window, self.atoms[prop], AtomEnum::ATOM, 0, 64)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(Iterator::collect))
+            .unwrap_or_default()
+    }
+
+    /// Which screens show a fullscreen or maximized window. With no screens given, the whole
+    /// X screen counts as one. None when the X server went away.
+    pub fn check(&self, screens: &[Rect]) -> Option<Seen> {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+        let n = screens.len().max(1);
+        let mut seen = Seen { fullscreen: vec![false; n], maximized: vec![false; n], focus_elsewhere: false };
+        let listed: Option<Vec<u32>> = self.conn.get_property(false, self.root, self.atoms[CLIENTS], AtomEnum::WINDOW, 0, 1024).ok()?.reply().ok()?.value32().map(Iterator::collect);
+        // Without a window manager list (xwayland-satellite), the visible top-level windows.
+        let windows = match listed.clone() {
+            Some(w) => w,
+            None => {
+                use x11rb::protocol::xproto::MapState;
+                let tree = self.conn.query_tree(self.root).ok()?.reply().ok()?;
+                tree.children.into_iter().filter(|&w| self.conn.get_window_attributes(w).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)).collect()
+            }
+        };
+        for w in windows {
+            // Windows may close while being read: then they are skipped.
+            if self.atoms_of(w, TYPE).contains(&self.atoms[DESKTOP]) {
+                continue;
+            }
+            let states = self.atoms_of(w, STATE);
+            if states.contains(&self.atoms[HIDDEN]) {
+                continue;
+            }
+            let full = states.contains(&self.atoms[FULLSCREEN]);
+            let max = states.contains(&self.atoms[MAX_V]) && states.contains(&self.atoms[MAX_H]);
+            if !full && !max {
+                continue;
+            }
+            let Some(g) = self.conn.get_geometry(w).ok().and_then(|c| c.reply().ok()) else { continue };
+            let Some(t) = self.conn.translate_coordinates(w, self.root, 0, 0).ok().and_then(|c| c.reply().ok()) else { continue };
+            let (cx, cy) = (t.dst_x as i32 + g.width as i32 / 2, t.dst_y as i32 + g.height as i32 / 2);
+            if std::env::var_os("WALLORA_DEBUG_WINDOWS").is_some() {
+                eprintln!("window {w:#x}: {}×{} at ({}, {}), fullscreen {full}, maximized {max}", g.width, g.height, t.dst_x, t.dst_y);
+            }
+            let i = if screens.is_empty() { Some(0) } else { screens.iter().position(|s| s.contains(cx, cy)) };
+            if let Some(i) = i {
+                seen.fullscreen[i] |= full;
+                seen.maximized[i] |= max;
+            }
+        }
+        let active = self.conn.get_property(false, self.root, self.atoms[ACTIVE], AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+        // Under GNOME the active window may be mutter's own (a Wayland window has the focus):
+        // only listed program windows count.
+        if let Some(w) = active.value32().and_then(|mut v| v.next()).filter(|&w| w != 0) {
+            let listed_here = listed.as_ref().is_none_or(|l| l.contains(&w));
+            seen.focus_elsewhere = listed_here && !self.atoms_of(w, TYPE).contains(&self.atoms[DESKTOP]);
+        }
+        Some(seen)
     }
 }
 
 /// Xwayland under GNOME (inside a container) may listen only on the Linux abstract socket
 /// `@/tmp/.X11-unix/X<n>`, which x11rb does not try by itself.
 #[cfg(target_os = "linux")]
-fn connect_abstract() -> Option<(x11rb::rust_connection::RustConnection, usize)> {
+fn connect_abstract(display: &str) -> Option<(x11rb::rust_connection::RustConnection, usize)> {
     use std::os::linux::net::SocketAddrExt;
     use x11rb::rust_connection::{DefaultStream, RustConnection};
-    let display = std::env::var("DISPLAY").ok()?;
     let rest = display.strip_prefix(':')?;
     let (number, screen) = rest.split_once('.').unwrap_or((rest, "0"));
     let number: u16 = number.parse().ok()?;
@@ -86,45 +225,134 @@ fn connect_abstract() -> Option<(x11rb::rust_connection::RustConnection, usize)>
 }
 
 #[cfg(not(target_os = "linux"))]
-fn connect_abstract() -> Option<(x11rb::rust_connection::RustConnection, usize)> {
+fn connect_abstract(_display: &str) -> Option<(x11rb::rust_connection::RustConnection, usize)> {
     None
 }
 
-impl GameWatch {
-    pub fn start() -> Self {
-        let paused = Arc::new(AtomicBool::new(false));
-        let flag = paused.clone();
+/// Applies the playback rules; `paused(screen)` says whether a screen should stop drawing.
+pub struct Playback {
+    paused: Arc<Mutex<Vec<bool>>>,
+    any: Arc<AtomicBool>,
+}
+
+/// Paused screens for the rules that apply now. `here`: the screen the reason is on (None:
+/// unknown or all of them).
+fn decide(n: usize, reasons: &[(Option<usize>, Action)]) -> Vec<bool> {
+    let mut paused = vec![false; n];
+    for &(here, action) in reasons {
+        match (action, here) {
+            (Action::Pause, Some(i)) if i < n => paused[i] = true,
+            (Action::Pause | Action::PauseAll | Action::Stop, _) => paused.iter_mut().for_each(|p| *p = true),
+            _ => {}
+        }
+    }
+    paused
+}
+
+impl Playback {
+    /// `screens`: the wallpaper's screens, in the X server's coordinates (empty: one screen).
+    pub fn start(settings: Settings, screens: Vec<Rect>) -> Self {
+        let n = screens.len().max(1);
+        let paused = Arc::new(Mutex::new(vec![false; n]));
+        let any = Arc::new(AtomicBool::new(false));
+        let (out, out_any) = (paused.clone(), any.clone());
         std::thread::spawn(move || {
-            let mut x11 = X11Fullscreen::connect();
+            let mut x11 = X11Windows::connect(None);
+            let mut satellites: Vec<(String, Option<X11Windows>)> = Vec::new();
+            let mut tick = 0u32;
+            let bus = gnome::bus();
+            let mut last_why = String::new();
             loop {
-                let gamemode = gamemode_clients().is_some_and(|n| n > 0);
-                let fullscreen = match x11.as_ref().map(X11Fullscreen::check) {
-                    Some(Some(f)) => f,
-                    Some(None) => {
-                        x11 = None;
-                        false
-                    }
-                    None => false,
-                };
-                let game = gamemode || fullscreen;
-                if flag.swap(game, Ordering::Relaxed) != game {
-                    let why = if gamemode { "GameMode" } else { "fullscreen window" };
-                    println!("{}", if game { format!("game running ({why}): wallpaper paused") } else { "game over: wallpaper playing".into() });
+                let mut reasons: Vec<(Option<usize>, Action, String)> = Vec::new();
+                if gamemode_clients().is_some_and(|c| c > 0) {
+                    reasons.push((None, settings.fullscreen, "game (GameMode)".into()));
                 }
-                std::thread::sleep(Duration::from_secs(2));
+                match x11.as_ref().map(|x| x.check(&screens)) {
+                    Some(Some(seen)) => {
+                        for i in 0..n {
+                            if seen.fullscreen[i] {
+                                reasons.push((Some(i), settings.fullscreen, format!("fullscreen window on screen {}", i + 1)));
+                            } else if seen.maximized[i] {
+                                reasons.push((Some(i), settings.maximized, format!("maximized window on screen {}", i + 1)));
+                            }
+                        }
+                        if seen.focus_elsewhere {
+                            reasons.push((None, settings.focus, "another window focused".into()));
+                        }
+                    }
+                    Some(None) => x11 = None,
+                    None => {}
+                }
+                // Satellites come and go with the session: looked up again every 30 s.
+                if tick.is_multiple_of(30) {
+                    let now = satellite_displays();
+                    satellites.retain(|(d, _)| now.contains(d));
+                    for d in now {
+                        if !satellites.iter().any(|(e, _)| *e == d) {
+                            let c = X11Windows::connect(Some(&d));
+                            satellites.push((d, c));
+                        }
+                    }
+                }
+                tick = tick.wrapping_add(1);
+                for (d, conn) in &mut satellites {
+                    let Some(c) = conn.as_ref() else { continue };
+                    // xwayland-satellite does not move its windows where they show (a fullscreen
+                    // window stays at its own size at 0,0): their screen is unknown, so the rule
+                    // applies to every screen.
+                    match c.check(&[]) {
+                        Some(seen) if seen.fullscreen[0] => reasons.push((None, settings.fullscreen, format!("fullscreen X11 window ({d})"))),
+                        Some(seen) if seen.maximized[0] => reasons.push((None, settings.maximized, format!("maximized X11 window ({d})"))),
+                        Some(_) => {}
+                        None => *conn = None,
+                    }
+                }
+                if bus.as_deref().and_then(gnome::screens_asleep) == Some(true) {
+                    reasons.push((None, settings.sleep, "screens asleep".into()));
+                }
+                if on_battery() {
+                    reasons.push((None, settings.battery, "on battery".into()));
+                }
+                let now = decide(n, &reasons.iter().map(|(h, a, _)| (*h, *a)).collect::<Vec<_>>());
+                let why = reasons.iter().filter(|r| !matches!(r.1, Action::Run | Action::Mute)).map(|r| r.2.as_str()).collect::<Vec<_>>().join(", ");
+                if why != last_why {
+                    let screens_paused: Vec<String> = now.iter().enumerate().filter(|p| *p.1).map(|p| (p.0 + 1).to_string()).collect();
+                    if screens_paused.is_empty() {
+                        println!("wallpaper playing");
+                    } else {
+                        println!("paused on screen {} ({why})", screens_paused.join(", "));
+                    }
+                    last_why = why;
+                }
+                out_any.store(now.iter().any(|&p| p), Ordering::Relaxed);
+                *out.lock().unwrap() = now;
+                std::thread::sleep(Duration::from_secs(1));
             }
         });
-        Self { paused }
+        Self { paused, any }
     }
 
-    pub fn paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+    pub fn paused(&self, screen: usize) -> bool {
+        self.paused.lock().unwrap().get(screen).copied().unwrap_or(false)
+    }
+
+    /// Every screen paused.
+    pub fn all_paused(&self) -> bool {
+        self.any.load(Ordering::Relaxed) && self.paused.lock().unwrap().iter().all(|&p| p)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_pause_the_right_screens() {
+        assert_eq!(decide(2, &[(Some(1), Action::Pause)]), [false, true]);
+        assert_eq!(decide(2, &[(Some(1), Action::PauseAll)]), [true, true]);
+        assert_eq!(decide(2, &[(None, Action::Pause)]), [true, true]);
+        assert_eq!(decide(2, &[(Some(0), Action::Run), (None, Action::Mute)]), [false, false]);
+    }
 
     #[test]
     fn reads_busctl_output() {
