@@ -521,11 +521,10 @@ fn narrow_operands(expr: &str, n: usize, types: &std::collections::HashMap<Strin
                     depth += 1;
                 }
             }
-            b')' | b']' => {
-                if opened.pop().unwrap_or(true) {
+            b')' | b']'
+                if opened.pop().unwrap_or(true) => {
                     depth -= 1;
                 }
-            }
             _ => {}
         }
         if depth == 0 && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.')) {
