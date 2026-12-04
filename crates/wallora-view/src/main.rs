@@ -8,6 +8,9 @@
 //! - With `--desktop`: as the desktop background under X11 desktops and GNOME (through
 //!   Xwayland): one borderless window per screen, of the X11 "desktop" type, which window
 //!   managers keep under every window and out of the task bar and Alt+Tab.
+//! - With `--gnome`: native Wayland under GNOME, with the Wallora GNOME extension: one window
+//!   per screen titled `@wallora@<connector>`, which the extension hides and shows as the
+//!   desktop background (overview included).
 //!
 //! Audio-reactive wallpapers hear the sound the computer plays (or the given file).
 //! Drawing follows Wallpaper Engine's playback rules (pause while a game or a maximized window
@@ -44,6 +47,8 @@ struct Win {
     native: Option<(u32, u32)>,
     /// The GNOME screen the window covers.
     gnome: Option<wallora_desktop::gnome::Screen>,
+    /// Its screen's connector (`--gnome`).
+    connector: Option<String>,
 }
 
 struct Live {
@@ -83,6 +88,8 @@ struct App {
     wp: Wallpaper,
     max_fps: f32,
     desktop: bool,
+    /// Native Wayland windows shown by the Wallora GNOME extension (implies `desktop`).
+    gnome_ext: bool,
     settings: wallora_desktop::Settings,
     pause_for_games: bool,
     /// None: no sound; Some(None): the system sound; Some(Some(file)).
@@ -95,6 +102,18 @@ impl App {
         let base = Window::default_attributes().with_title(format!("Wallora — {}", self.wp.title));
         if !self.desktop {
             return vec![base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))];
+        }
+        if self.gnome_ext {
+            // Sized to the screen; the extension places them, keeps them minimized and shows
+            // their content as the background.
+            return el
+                .available_monitors()
+                .filter_map(|m| {
+                    let name = m.name()?;
+                    let size = m.size().to_logical::<f64>(m.scale_factor());
+                    Some(base.clone().with_title(format!("@wallora@{name}")).with_decorations(false).with_inner_size(size))
+                })
+                .collect();
         }
         #[cfg(target_os = "linux")]
         use winit::platform::x11::{WindowAttributesExtX11, WindowType};
@@ -109,20 +128,21 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
-        if self.desktop {
+        if self.desktop && !self.gnome_ext {
             gnome_cursor(el);
         }
         let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())))));
         let mut made = Vec::new();
         for attrs in self.window_attributes(el) {
+            let connector = attrs.title.strip_prefix("@wallora@").map(str::to_string);
             let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
             let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-            made.push((window, surface));
+            made.push((window, surface, connector));
         }
         let first = made.first().ok_or("no screen")?;
         let gpu: &'static Gpu = Box::leak(Box::new(Gpu::with_instance(instance, Some(&first.1))?));
         let mut wins = Vec::new();
-        for (window, surface) in made {
+        for (window, surface, connector) in made {
             let caps = surface.get_capabilities(gpu.adapter());
             let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()).ok_or("no surface format")?;
             // Several windows must not wait for the screen one after the other.
@@ -141,7 +161,7 @@ impl App {
             };
             surface.configure(gpu.device(), &config);
             println!("window {}×{} at {:?}", config.width, config.height, window.outer_position().ok());
-            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None });
+            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None, connector });
         }
         // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
         let rects: Vec<wallora_desktop::Rect> = wins
@@ -151,10 +171,10 @@ impl App {
                 wallora_desktop::Rect { x: p.x, y: p.y, w: w.config.width, h: w.config.height }
             })
             .collect();
-        if let Some(screens) = (self.desktop && std::env::var_os("WALLORA_X11_SIZE").is_none()).then(wallora_desktop::gnome::bus).flatten().and_then(|b| wallora_desktop::gnome::screens(&b)) {
+        if let Some(screens) = (self.desktop && !self.gnome_ext && std::env::var_os("WALLORA_X11_SIZE").is_none()).then(wallora_desktop::gnome::bus).flatten().and_then(|b| wallora_desktop::gnome::screens(&b)) {
             for (w, r) in wins.iter_mut().zip(&rects) {
-                w.gnome = wallora_desktop::gnome::screen_of(&screens, (r.x, r.y), (r.w, r.h));
-                w.native = w.gnome.map(|s| s.native).filter(|&n| n != (r.w, r.h));
+                w.gnome = wallora_desktop::gnome::screen_of(&screens, (r.x, r.y), (r.w, r.h)).cloned();
+                w.native = w.gnome.as_ref().map(|s| s.native).filter(|&n| n != (r.w, r.h));
                 if let Some((nw, nh)) = w.native {
                     println!("window {}×{}: drawn at the screen's true {nw}×{nh}", r.w, r.h);
                 }
@@ -173,6 +193,7 @@ impl App {
             };
             c.map_err(|e| eprintln!("no sound: {e}")).ok().map(|c| (c, wallora_audio::Analyzer::new()))
         });
+        let connectors: Vec<String> = if self.gnome_ext { wins.iter().filter_map(|w| w.connector.clone()).collect() } else { Vec::new() };
         let now = Instant::now();
         Ok(Live {
             wins,
@@ -188,7 +209,7 @@ impl App {
             cursor: None,
             left: false,
             right: false,
-            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop { rects } else { Vec::new() })),
+            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors)),
             paused_since: None,
             drawn: 0,
             picture_set: false,
@@ -266,9 +287,9 @@ impl App {
         l.drawn += 1;
         // GNOME shows its own desktop picture in the overview (Super key), where desktop
         // windows are hidden: it gets a still of the wallpaper, once it has settled.
-        if self.desktop && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
+        if self.desktop && !self.gnome_ext && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
             l.picture_set = true;
-            let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome?))).collect();
+            let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?))).collect();
             if shots.len() == l.wins.len() {
                 std::thread::spawn(move || gnome_picture(shots));
             }
@@ -436,6 +457,11 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    // For launchers: exit status 0 when the Wallora GNOME extension answers.
+    if std::env::args().any(|a| a == "--has-gnome-extension") {
+        let ok = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::shell_windows(&b, &[])).is_some();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if std::env::args().any(|a| a == "--restore-background") {
         println!("{}", if restore_background() { "GNOME desktop picture restored" } else { "nothing to restore" });
         return;
@@ -443,7 +469,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {
-        eprintln!("usage: wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop]");
+        eprintln!("usage: wallora-view WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--desktop | --gnome]");
         std::process::exit(2);
     };
     let dir = PathBuf::from(dir);
@@ -454,7 +480,8 @@ fn main() {
     let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
     let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let wp = Wallpaper { title: project.title.clone(), assets, base, user, size: (dim("width").max(1), dim("height").max(1)) };
-    let desktop = args.iter().any(|a| a == "--desktop");
+    let gnome_ext = args.iter().any(|a| a == "--gnome");
+    let desktop = gnome_ext || args.iter().any(|a| a == "--desktop");
     let settings = wallora_desktop::Settings::load();
     let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { settings.fps } else { 60.0 });
     if desktop {
@@ -463,13 +490,16 @@ fn main() {
     let mut builder = EventLoop::builder();
     // The desktop window type exists only under X11 (Xwayland under GNOME).
     #[cfg(target_os = "linux")]
-    if desktop {
+    if gnome_ext {
+        use winit::platform::wayland::EventLoopBuilderExtWayland;
+        builder.with_wayland();
+    } else if desktop {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
     }
     let el = builder.build().expect("event loop");
     let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
     let pause_for_games = !args.iter().any(|a| a == "--no-pause");
-    let mut app = App { wp, max_fps, desktop, settings, pause_for_games, audio, live: None };
+    let mut app = App { wp, max_fps, desktop, gnome_ext, settings, pause_for_games, audio, live: None };
     el.run_app(&mut app).expect("run");
 }

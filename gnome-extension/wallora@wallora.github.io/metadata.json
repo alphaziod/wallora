@@ -1,0 +1,8 @@
+{
+  "uuid": "wallora@wallora.github.io",
+  "name": "Wallora",
+  "description": "Shows Wallora's animated wallpaper as GNOME's desktop background, in the overview too, and tells Wallora which screens are covered by a maximized or fullscreen window so it can pause.",
+  "shell-version": ["48", "49", "50", "51"],
+  "url": "https://github.com/alphaziod/wallora",
+  "version-name": "0.1"
+}

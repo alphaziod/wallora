@@ -390,7 +390,7 @@ fn main() {
         last: now,
         frames: 0,
         counted_since: now,
-        playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new())),
+        playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new(), Vec::new())),
         paused_since: None,
     };
     println!("{} — {} fps", project.title, fps);

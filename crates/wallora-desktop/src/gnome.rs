@@ -76,6 +76,49 @@ pub fn background(root: &Path) -> Option<Background> {
     Some(Background { uri: get("picture-uri")?, uri_dark: get("picture-uri-dark")?, options: get("picture-options")? })
 }
 
+/// A window as the Wallora GNOME extension reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellWindow {
+    /// Connector of the screen it is on.
+    pub connector: Option<String>,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub focused: bool,
+    pub pid: u32,
+    /// X11 class / Wayland app id, lower case.
+    pub names: Vec<String>,
+}
+
+/// The windows on the active workspace, from the Wallora GNOME extension
+/// (`org.wallora.Shell.GetState`). None when the extension is not running.
+pub fn shell_windows(bus: &str, screens: &[Screen]) -> Option<Vec<ShellWindow>> {
+    let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
+    let state: Value = serde_json::from_str(v["data"].get(0)?.as_str()?).ok()?;
+    parse_shell_state(&state, screens)
+}
+
+fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<Vec<ShellWindow>> {
+    // Monitor index → connector, through the logical geometry both sides give.
+    let connector_of = |index: u64| -> Option<String> {
+        let m = state["monitors"].as_array()?.iter().find(|m| m["index"].as_u64() == Some(index))?;
+        let g = [m["x"].as_f64()?, m["y"].as_f64()?, m["width"].as_f64()?, m["height"].as_f64()?];
+        screens.iter().find(|s| s.logical.iter().zip(g).all(|(a, b)| (a - b).abs() <= 1.0)).map(|s| s.connector.clone())
+    };
+    let mut out = Vec::new();
+    for w in state["windows"].as_array()? {
+        let names = ["wmclass", "app"].iter().filter_map(|k| w[*k].as_str()).filter(|s| !s.is_empty()).map(str::to_lowercase).collect();
+        out.push(ShellWindow {
+            connector: w["monitor"].as_u64().and_then(connector_of),
+            maximized: w["maximized"].as_bool().unwrap_or(false),
+            fullscreen: w["fullscreen"].as_bool().unwrap_or(false),
+            focused: w["focused"].as_bool().unwrap_or(false),
+            pid: w["pid"].as_u64().unwrap_or(0) as u32,
+            names,
+        });
+    }
+    Some(out)
+}
+
 /// GNOME's pointer theme and size (`org.gnome.desktop.interface`).
 pub fn cursor(root: &Path) -> Option<(String, u32)> {
     let get = |key: &str| -> Option<String> {
@@ -115,7 +158,7 @@ fn busctl(bus: &str, args: &[&str]) -> Option<Value> {
 }
 
 /// A screen as GNOME lays it out.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     /// Position and size in logical pixels.
     pub logical: [f64; 4],
@@ -123,6 +166,8 @@ pub struct Screen {
     pub native: (u32, u32),
     /// GNOME's main screen (where games open by default).
     pub primary: bool,
+    /// Connector name (`DP-1`), as Wayland outputs are named.
+    pub connector: String,
 }
 
 pub fn screens(bus: &str) -> Option<Vec<Screen>> {
@@ -143,10 +188,11 @@ fn parse_state(data: &Value) -> Option<Vec<Screen>> {
     let mut out = Vec::new();
     for lm in logical {
         let (x, y, scale, transform, primary) = (lm[0].as_f64()?, lm[1].as_f64()?, lm[2].as_f64()?, lm[3].as_u64()?, lm[4].as_bool().unwrap_or(false));
-        let (w, h) = mode_of(lm[5][0][0].as_str()?)?;
+        let connector = lm[5][0][0].as_str()?.to_string();
+        let (w, h) = mode_of(&connector)?;
         let native = if transform % 2 == 1 { (h, w) } else { (w, h) };
         let s = if physical { 1.0 } else { scale };
-        out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native, primary });
+        out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native, primary, connector });
     }
     Some(out)
 }
@@ -159,14 +205,14 @@ pub fn screens_asleep(bus: &str) -> Option<bool> {
 
 /// The GNOME screen an X11 window covers (`pos`, `size` in X11 pixels), when Xwayland shows
 /// it at a whole multiple of its logical size.
-pub fn screen_of(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Option<Screen> {
+pub fn screen_of(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Option<&Screen> {
     for k in 1..=4 {
         let k = k as f64;
         for s in screens {
             let [x, y, w, h] = s.logical;
             let near = |a: f64, b: f64| (a * k - b).abs() <= 2.0;
             if near(x, pos.0 as f64) && near(y, pos.1 as f64) && near(w, size.0 as f64) && near(h, size.1 as f64) {
-                return Some(*s);
+                return Some(s);
             }
         }
     }
@@ -195,7 +241,7 @@ mod tests {
         )
         .unwrap();
         let s = parse_state(&data).unwrap();
-        assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440), primary: true });
+        assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440), primary: true, connector: "DP-1".into() });
         assert!(!s[1].primary);
         assert_eq!(s[1].native, (1080, 1920));
         // Xwayland at scale 2, as measured: windows 4096×2304 at (0,720) and 2160×3840 at (4096,0).
@@ -203,5 +249,13 @@ mod tests {
         assert_eq!(native_size(&s, (4096, 0), (2160, 3840)), Some((1080, 1920)));
         assert_eq!(native_size(&s, (5, 5), (100, 100)), None);
         assert_eq!(xwayland_scale(&s, (4096, 0), (2160, 3840)), Some(2));
+        // What the extension's GetState gives.
+        let state: Value = serde_json::from_str(
+            r#"{"monitors":[{"index":0,"x":0,"y":360,"width":2048,"height":1152,"scale":1.25},{"index":1,"x":2048,"y":0,"width":1080,"height":1920,"scale":1}],
+               "windows":[{"monitor":1,"maximized":true,"fullscreen":false,"focused":true,"pid":42,"wmclass":"Steam","app":""}],"overview":false}"#,
+        )
+        .unwrap();
+        let w = parse_shell_state(&state, &s).unwrap();
+        assert_eq!(w, [ShellWindow { connector: Some("DP-2".into()), maximized: true, focused: true, pid: 42, names: vec!["steam".into()], ..Default::default() }]);
     }
 }

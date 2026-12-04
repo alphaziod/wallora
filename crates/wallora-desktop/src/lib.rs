@@ -323,8 +323,10 @@ fn decide(n: usize, reasons: &[(Option<usize>, Action)]) -> Vec<bool> {
 
 impl Playback {
     /// `screens`: the wallpaper's screens, in the X server's coordinates (empty: one screen).
-    pub fn start(settings: Settings, screens: Vec<Rect>) -> Self {
-        let n = screens.len().max(1);
+    /// `connectors`: under GNOME with the Wallora extension, the screens by connector name;
+    /// the extension then reports every window (Wayland ones too) instead of X11.
+    pub fn start(settings: Settings, screens: Vec<Rect>, connectors: Vec<String>) -> Self {
+        let n = screens.len().max(connectors.len()).max(1);
         let paused = Arc::new(Mutex::new(vec![false; n]));
         let any = Arc::new(AtomicBool::new(false));
         let (out, out_any) = (paused.clone(), any.clone());
@@ -334,10 +336,15 @@ impl Playback {
             let mut tick = 0u32;
             let bus = gnome::bus();
             // Where games of unknown screen are: the user's choice, else GNOME's main screen.
+            let gnome_screens = bus.as_deref().and_then(gnome::screens).unwrap_or_default();
             let game_screen = settings.game_screen.filter(|&i| i < n).or_else(|| {
-                let g = bus.as_deref().and_then(gnome::screens)?;
-                screens.iter().position(|r| gnome::screen_of(&g, (r.x, r.y), (r.w, r.h)).is_some_and(|s| s.primary))
+                if !connectors.is_empty() {
+                    let main = gnome_screens.iter().find(|s| s.primary)?;
+                    return connectors.iter().position(|c| *c == main.connector);
+                }
+                screens.iter().position(|r| gnome::screen_of(&gnome_screens, (r.x, r.y), (r.w, r.h)).is_some_and(|s| s.primary))
             });
+            let mut told_extension = None;
             if let Some(i) = game_screen.filter(|_| n > 1) {
                 println!("games are taken to be on screen {}", i + 1);
             }
@@ -348,7 +355,29 @@ impl Playback {
                     reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
                 let mut seen_apps: Vec<(SeenApp, bool)> = Vec::new();
-                match x11.as_ref().map(|x| x.check(&screens)) {
+                // GNOME with the Wallora extension: every window, on its screen.
+                let shell = if connectors.is_empty() { None } else { bus.as_deref().and_then(|b| gnome::shell_windows(b, &gnome_screens)) };
+                if told_extension != Some(shell.is_some()) && !connectors.is_empty() {
+                    println!("{}", if shell.is_some() { "windows seen through the Wallora GNOME extension" } else { "Wallora GNOME extension not answering: X11 windows only" });
+                    told_extension = Some(shell.is_some());
+                }
+                if let Some(windows) = &shell {
+                    for w in windows {
+                        let i = w.connector.as_ref().and_then(|c| connectors.iter().position(|x| x == c));
+                        if w.fullscreen {
+                            reasons.push((i, settings.fullscreen, format!("fullscreen window on screen {}", i.map_or(0, |i| i + 1))));
+                        } else if w.maximized {
+                            reasons.push((i, settings.maximized, format!("maximized window on screen {}", i.map_or(0, |i| i + 1))));
+                        }
+                        if w.focused {
+                            reasons.push((None, settings.focus, "another window focused".into()));
+                        }
+                        let mut names = process_names(w.pid);
+                        names.extend(w.names.iter().cloned());
+                        seen_apps.push((SeenApp { names, screen: i, fullscreen: w.fullscreen, maximized: w.maximized, focused: w.focused }, true));
+                    }
+                }
+                match x11.as_ref().filter(|_| shell.is_none()).map(|x| x.check(&screens)) {
                     Some(Some(mut seen)) => {
                         seen_apps.extend(seen.apps.drain(..).map(|a| (a, true)));
                         for i in 0..n {
@@ -377,7 +406,7 @@ impl Playback {
                     }
                 }
                 tick = tick.wrapping_add(1);
-                for (d, conn) in &mut satellites {
+                for (d, conn) in satellites.iter_mut().filter(|_| shell.is_none()) {
                     let Some(c) = conn.as_ref() else { continue };
                     // xwayland-satellite does not move its windows where they show (a fullscreen
                     // window stays at its own size at 0,0): their screen is unknown, so the game
