@@ -248,49 +248,9 @@ impl System {
 
     /// Particles alive at `time` seconds (plus the system's `starttime`), simulated at `fps`.
     pub(crate) fn simulate(&self, time: f32, fps: f32, seed: u64) -> Vec<Particle> {
-        let mut rng = Rng::new(seed);
-        let mut alive: Vec<Particle> = Vec::new();
-        let total = (self.starttime + time).max(0.0);
-        let dt = 1.0 / fps;
-        let steps = ((total / dt).round() as usize).min(30 * 600);
-        let mut acc = vec![0.0f32; self.emitters.len()];
-        for (ei, e) in self.emitters.iter().enumerate() {
-            let instant = match e {
-                Emitter::Sphere { instant, .. } | Emitter::Box { instant, .. } => *instant,
-            };
-            for _ in 0..(instant as usize) {
-                if alive.len() < self.maxcount {
-                    let p = self.spawn(&mut rng, e);
-                    alive.push(p);
-                }
-            }
-            acc[ei] = 0.0;
-        }
-        let mut t = 0.0;
-        for _ in 0..steps {
-            t += dt;
-            for (ei, e) in self.emitters.iter().enumerate() {
-                let (rate, instant) = match e {
-                    Emitter::Sphere { rate, instant, .. } | Emitter::Box { rate, instant, .. } => (*rate, *instant),
-                };
-                if instant > 0.0 && rate <= 0.0 {
-                    continue;
-                }
-                acc[ei] += rate * self.rate_mul * dt;
-                while acc[ei] >= 1.0 {
-                    acc[ei] -= 1.0;
-                    if alive.len() < self.maxcount {
-                        let p = self.spawn(&mut rng, e);
-                        alive.push(p);
-                    }
-                }
-            }
-            for p in &mut alive {
-                self.step(p, dt, t);
-            }
-            alive.retain(|p| p.age < p.life);
-        }
-        alive
+        let mut run = Run::new(self, seed);
+        run.advance(self, (self.starttime + time).max(0.0), fps);
+        run.alive
     }
 
     fn step(&self, p: &mut Particle, dt: f32, t: f32) {
@@ -436,6 +396,11 @@ impl System {
     /// Sprites at `time`, placed by the object transform `m` (scene pixels, y up) with uniform scale `s`.
     pub fn sprites(&self, time: f32, seed: u64, m: &[f32; 6], s: f32, frames: &[[f32; 4]], frame_times: &[f32]) -> Vec<Sprite> {
         let particles = self.simulate(time, 30.0, seed);
+        self.sprites_of(&particles, time, m, s, frames, frame_times)
+    }
+
+    /// Sprites of particles already simulated (see [`Run`]).
+    pub(crate) fn sprites_of(&self, particles: &[Particle], time: f32, m: &[f32; 6], s: f32, frames: &[[f32; 4]], frame_times: &[f32]) -> Vec<Sprite> {
         let mode = self.def.get("animationmode").and_then(Json::as_str).unwrap_or("");
         let mult = num(self.def.get("sequencemultiplier"), 1.0);
         let renderer = components(&self.def, "renderer").next();
@@ -444,7 +409,7 @@ impl System {
         let total: f32 = frame_times.iter().sum::<f32>().max(1e-4);
         let t_all = self.starttime + time;
         let mut out = Vec::with_capacity(particles.len());
-        for p in &particles {
+        for p in particles {
             let (size, color, alpha) = self.look(p, t_all);
             if alpha <= 0.0 || size <= 0.0 {
                 continue;
@@ -493,6 +458,77 @@ impl System {
             out.push(Sprite { corners, uv, color: [color[0], color[1], color[2], alpha.clamp(0.0, 1.0)] });
         }
         out
+    }
+}
+
+/// A simulation kept between frames: advanced, never restarted (unless time goes backwards).
+pub struct Run {
+    rng: Rng,
+    seed: u64,
+    pub(crate) alive: Vec<Particle>,
+    acc: Vec<f32>,
+    /// Seconds simulated, `starttime` included.
+    t: f32,
+    started: bool,
+}
+
+impl Run {
+    pub fn new(system: &System, seed: u64) -> Self {
+        Self { rng: Rng::new(seed), seed, alive: Vec::new(), acc: vec![0.0; system.emitters.len()], t: 0.0, started: false }
+    }
+
+    /// Simulates up to `total` seconds (`starttime` included) in steps of 1/`fps`.
+    pub fn advance(&mut self, system: &System, total: f32, fps: f32) {
+        if total + 1e-4 < self.t {
+            *self = Run::new(system, self.seed);
+        }
+        // The first call warms the system up (`starttime` can be long); later calls only catch up
+        // with playback, and a long stall is skipped rather than simulated.
+        let first = !self.started;
+        if !self.started {
+            self.started = true;
+            for e in &system.emitters {
+                let instant = match e {
+                    Emitter::Sphere { instant, .. } | Emitter::Box { instant, .. } => *instant,
+                };
+                for _ in 0..(instant as usize) {
+                    if self.alive.len() < system.maxcount {
+                        let p = system.spawn(&mut self.rng, e);
+                        self.alive.push(p);
+                    }
+                }
+            }
+        }
+        let dt = 1.0 / fps;
+        let mut budget = if first { (600.0 * fps) as usize } else { (10.0 * fps) as usize };
+        while self.t + dt <= total + 1e-4 && budget > 0 {
+            budget -= 1;
+            self.t += dt;
+            for (ei, e) in system.emitters.iter().enumerate() {
+                let (rate, instant) = match e {
+                    Emitter::Sphere { rate, instant, .. } | Emitter::Box { rate, instant, .. } => (*rate, *instant),
+                };
+                if instant > 0.0 && rate <= 0.0 {
+                    continue;
+                }
+                self.acc[ei] += rate * system.rate_mul * dt;
+                while self.acc[ei] >= 1.0 {
+                    self.acc[ei] -= 1.0;
+                    if self.alive.len() < system.maxcount {
+                        let p = system.spawn(&mut self.rng, e);
+                        self.alive.push(p);
+                    }
+                }
+            }
+            let t = self.t;
+            for p in &mut self.alive {
+                system.step(p, dt, t);
+            }
+            self.alive.retain(|p| p.age < p.life);
+        }
+        if budget == 0 {
+            self.t = total;
+        }
     }
 }
 

@@ -11,5 +11,5 @@ pub mod text;
 pub mod video;
 
 pub use assets::Assets;
-pub use gpu::Gpu;
-pub use layers::Layers;
+pub use gpu::{Gpu, Renderer};
+pub use layers::{Cache, Layers};

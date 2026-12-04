@@ -77,3 +77,104 @@ fn probe_duration(path: &Path) -> Option<f64> {
         .ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
+
+/// A video decoded continuously by one `ffmpeg` process (looping), for live playback.
+pub struct Stream {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    fps: f64,
+    frames: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    child: Option<std::process::Child>,
+    /// Index of the last frame handed out.
+    shown: Option<u64>,
+}
+
+impl Stream {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let v = Video::from_bytes(bytes)?;
+        Self::open(v.path)
+    }
+
+    pub fn open(path: PathBuf) -> Result<Self, String> {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "csv=p=0"])
+            .arg(&path)
+            .output()
+            .map_err(|e| format!("ffprobe not available: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let f: Vec<&str> = text.trim().split(',').collect();
+        let (width, height) = (f.first().and_then(|x| x.parse().ok()).ok_or("no video stream")?, f.get(1).and_then(|x| x.parse().ok()).ok_or("no video stream")?);
+        let fps = f
+            .get(2)
+            .and_then(|r| {
+                let (a, b) = r.split_once('/')?;
+                Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?.max(1.0))
+            })
+            .filter(|x| x.is_finite() && *x > 0.0)
+            .unwrap_or(30.0);
+        Ok(Self { path, width, height, fps, frames: None, child: None, shown: None })
+    }
+
+    fn start(&mut self) {
+        self.stop();
+        let child = Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-stream_loop", "-1", "-i"])
+            .arg(&self.path)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { return };
+        let Some(mut out) = child.stdout.take() else { return };
+        let size = self.width as usize * self.height as usize * 4;
+        let (tx, rx) = std::sync::mpsc::sync_channel(3);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            loop {
+                let mut buf = vec![0u8; size];
+                if out.read_exact(&mut buf).is_err() || tx.send(buf).is_err() {
+                    break;
+                }
+            }
+        });
+        self.frames = Some(rx);
+        self.child = Some(child);
+        self.shown = None;
+    }
+
+    fn stop(&mut self) {
+        self.frames = None;
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    /// The frame for `time` seconds if it differs from the last one returned.
+    pub fn frame_at(&mut self, time: f64) -> Option<(u32, u32, Vec<u8>)> {
+        let want = (time.max(0.0) * self.fps).floor() as u64;
+        if self.frames.is_none() || self.shown.is_some_and(|s| want < s) {
+            self.start();
+        }
+        let rx = self.frames.as_ref()?;
+        let mut latest = None;
+        let mut next = self.shown.map_or(0, |s| s + 1);
+        // Frames between the last one shown and the wanted one are read and dropped.
+        while next <= want {
+            match rx.recv() {
+                Ok(f) => latest = Some(f),
+                Err(_) => break,
+            }
+            self.shown = Some(next);
+            next += 1;
+        }
+        latest.map(|rgba| (self.width, self.height, rgba))
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

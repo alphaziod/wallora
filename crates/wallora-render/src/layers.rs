@@ -3,6 +3,7 @@
 use crate::assets::Assets;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use wallora_formats::tex::{Encoding, Texture};
 use wallora_scene::{live::as_vec3, Live, Object, ObjectKind, Scene, UserValues};
 
@@ -94,7 +95,7 @@ pub struct Layers {
     pub width: u32,
     pub height: u32,
     pub clear: [f32; 3],
-    pub images: Vec<Image>,
+    pub images: Vec<Arc<Image>>,
     pub quads: Vec<Quad>,
     /// Objects not drawn yet, with the reason (for reports).
     pub skipped: Vec<(String, &'static str)>,
@@ -270,15 +271,13 @@ fn other_f32(o: &Object, key: &str, user: &UserValues, d: f32) -> f32 {
 }
 
 /// A text layer: rasterised once, then placed like an image (material genericimage4, effects).
-fn text_layer(o: &Object, assets: &Assets, user: &UserValues, images: &mut Vec<Image>, m: Affine) -> Result<Quad, &'static str> {
+fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache, m: Affine) -> Result<Quad, &'static str> {
     let text = match o.text.as_ref().map(|l| l.resolve(user)) {
         Some(Json::String(s)) => s,
         Some(Json::Null) | None => String::new(),
         Some(v) => v.to_string(),
     };
     let font_name = other(o, "font", user).and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-    let bytes = assets.get(&font_name).map(|b| b.into_owned());
-    let font = crate::text::load_font(bytes, &font_name).ok_or("font unreadable")?;
     let size = o.size.as_ref().and_then(|l| as_vec3(&l.resolve(user))).or_else(|| other(o, "size", user).and_then(|v| as_vec3(&v))).ok_or("text without size")?;
     let padding = other_f32(o, "padding", user, 0.0).max(0.0);
     let shadow = other(o, "dropshadow", user).and_then(|v| v.as_bool()).unwrap_or(false).then(|| {
@@ -300,9 +299,26 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, images: &mut Vec<I
         valign: crate::text::Align::vertical(other(o, "verticalalign", user).as_ref().and_then(Json::as_str).unwrap_or("center")),
         shadow,
     };
-    let (w, h, rgba) = crate::text::render(&font, &layout);
-    images.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
-    let image = images.len() - 1;
+    // Rasterised once per distinct text (a clock changes once a minute).
+    let key = format!(
+        "{font_name}|{text}|{}|{size:?}|{padding}|{:?}|{:?}|{}",
+        layout.points,
+        layout.halign,
+        layout.valign,
+        layout.shadow.as_ref().map(|s| format!("{:?}{:?}{}{}", s.color, s.offset, s.opacity, s.size)).unwrap_or_default()
+    );
+    let image = match cache.texts.get(&key) {
+        Some(&i) => i,
+        None => {
+            let bytes = assets.get(&font_name).map(|b| b.into_owned());
+            let font = crate::text::load_font(bytes, &font_name).ok_or("font unreadable")?;
+            let (w, h, rgba) = crate::text::render(&font, &layout);
+            let i = cache.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
+            cache.texts.insert(key, i);
+            i
+        }
+    };
+    let (w, h) = (cache.images[image].width, cache.images[image].height);
     let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
     let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];
     let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
@@ -338,8 +354,7 @@ fn particle_layer(
     def: Json,
     overrides: Option<&Json>,
     assets: &Assets,
-    images: &mut Vec<Image>,
-    cache: &mut HashMap<String, Option<usize>>,
+    cache: &mut Cache,
     m: Affine,
     time: f32,
 ) -> Result<Quad, &'static str> {
@@ -362,25 +377,31 @@ fn particle_layer(
         .and_then(|v| v.as_f64().or_else(|| v.get("value").and_then(Json::as_f64)))
         .unwrap_or(1.0) as f32;
     let tex = pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).unwrap_or(WHITE).to_string();
-    let mut image = load(images, cache, assets, &tex, time).ok_or("particle texture unreadable")?;
+    let mut image = load(cache, assets, &tex, time).ok_or("particle texture unreadable")?;
     // Our sprite shader does not convert one- and two-channel textures: do what the engine's
     // ConvertTexture0Format does (R8 → white with alpha = r; RG88 → grey r with alpha = g).
-    if matches!(images[image].format, 8 | 9) {
-        let src = &images[image];
+    let converted_name = format!("{tex}\0converted");
+    if let Some(&Some(i)) = cache.names.get(&converted_name) {
+        image = i;
+    } else if matches!(cache.images[image].format, 8 | 9) {
+        let src = cache.images[image].clone();
         let rgba: Vec<u8> = src
             .rgba
             .as_chunks::<4>().0.iter()
             .flat_map(|p| if src.format == 9 { [255, 255, 255, p[0]] } else { [p[0], p[0], p[0], p[1]] })
             .collect();
         let converted = Image { rgba, format: 0, frames: src.frames.clone(), ..*src };
-        images.push(converted);
-        image = images.len() - 1;
+        image = cache.push(converted);
+        cache.names.insert(converted_name, Some(image));
     }
-    let img = &images[image];
+    let img = cache.images[image].clone();
     let frames: Vec<[f32; 4]> = img.frames.iter().map(|f| f.0).collect();
     let times: Vec<f32> = img.frames.iter().map(|f| f.1).collect();
     let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
-    let mut sprites = system.sprites(time, (o.id as u64) << 8 ^ index as u64 ^ 0x5eed, &m, scale, &frames, &times);
+    let seed = (o.id as u64) << 8 ^ index as u64 ^ 0x5eed;
+    let run = cache.runs.entry((o.id, index)).or_insert_with(|| crate::particles::Run::new(&system, seed));
+    run.advance(&system, (system.starttime + time).max(0.0), 30.0);
+    let mut sprites = system.sprites_of(&run.alive, time, &m, scale, &frames, &times);
     for sp in &mut sprites {
         for c in &mut sp.color[..3] {
             *c *= overbright;
@@ -409,26 +430,93 @@ fn particle_layer(
     })
 }
 
-fn load(images: &mut Vec<Image>, cache: &mut HashMap<String, Option<usize>>, assets: &Assets, name: &str, time: f32) -> Option<usize> {
-    *cache.entry(name.to_string()).or_insert_with(|| {
-        let img = if name == WHITE {
-            Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 })
-        } else {
-            match assets.get(&format!("materials/{name}.tex")) {
-                Some(b) => decode_texture(&b, time),
-                None => Err("texture missing".into()),
+/// What `Layers::build` keeps between frames for live playback: decoded pictures, video streams,
+/// particle simulations, rasterised texts, parsed models. A fresh cache gives a still render.
+#[derive(Default)]
+pub struct Cache {
+    images: Vec<Arc<Image>>,
+    names: HashMap<String, Option<usize>>,
+    /// Live playback: videos are streamed instead of decoded at one time.
+    pub live: bool,
+    videos: HashMap<usize, crate::video::Stream>,
+    runs: HashMap<(i64, usize), crate::particles::Run>,
+    texts: HashMap<String, usize>,
+    models: HashMap<String, Option<Arc<wallora_formats::mdl::Model>>>,
+}
+
+impl Cache {
+    pub fn live() -> Self {
+        Self { live: true, ..Default::default() }
+    }
+
+    fn push(&mut self, img: Image) -> usize {
+        self.images.push(Arc::new(img));
+        self.images.len() - 1
+    }
+
+    /// Moves every streamed video to the frame of `time`.
+    fn tick(&mut self, time: f32) {
+        for (&i, v) in &mut self.videos {
+            if let Some((width, height, rgba)) = v.frame_at(time as f64) {
+                self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
             }
-        };
-        img.ok().map(|i| {
-            images.push(i);
-            images.len() - 1
-        })
-    })
+        }
+    }
+
+    fn model(&mut self, assets: &Assets, path: &str) -> Option<Arc<wallora_formats::mdl::Model>> {
+        self.models
+            .entry(path.to_string())
+            .or_insert_with(|| assets.get(path).and_then(|b| wallora_formats::mdl::Model::parse(&b).ok()).map(Arc::new))
+            .clone()
+    }
+}
+
+fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usize> {
+    if let Some(&i) = cache.names.get(name) {
+        return i;
+    }
+    let img = if name == WHITE {
+        Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 })
+    } else {
+        match assets.get(&format!("materials/{name}.tex")) {
+            Some(b) if cache.live && Texture::parse(&b).is_ok_and(|t| t.is_video()) => {
+                // Streamed: a placeholder now, frames from `tick`.
+                let stream = Texture::parse(&b)
+                    .ok()
+                    .and_then(|t| t.images.first()?.first()?.data().ok().map(|d| d.into_owned()))
+                    .and_then(|d| crate::video::Stream::from_bytes(&d).ok());
+                match stream {
+                    Some(mut st) => {
+                        let first = st.frame_at(time as f64);
+                        let i = cache.push(match first {
+                            Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
+                            None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
+                        });
+                        cache.videos.insert(i, st);
+                        cache.names.insert(name.to_string(), Some(i));
+                        return Some(i);
+                    }
+                    None => Err("video unreadable".to_string()),
+                }
+            }
+            Some(b) => decode_texture(&b, time),
+            None => Err("texture missing".into()),
+        }
+    };
+    let i = img.ok().map(|i| cache.push(i));
+    cache.names.insert(name.to_string(), i);
+    i
 }
 
 impl Layers {
     /// Layers of `scene` at `time` seconds (video textures show the frame of that time).
     pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, time: f32) -> Self {
+        Self::build_with(scene, assets, user, time, &mut Cache::default())
+    }
+
+    /// Same, keeping what can be kept in `cache` (live playback: call once per frame).
+    pub fn build_with(scene: &Scene, assets: &Assets, user: &UserValues, time: f32, cache: &mut Cache) -> Self {
+        cache.tick(time);
         let general = |k: &str| scene.general.get(k);
         let (width, height) = general("orthogonalprojection")
             .and_then(|l| {
@@ -438,7 +526,6 @@ impl Layers {
             .unwrap_or((1920, 1080));
         let clear = general("clearcolor").and_then(|l| l.vec3(user)).unwrap_or([0.0; 3]);
         let mut out = Layers { width, height, clear, images: vec![], quads: vec![], skipped: vec![] };
-        let mut cache: HashMap<String, Option<usize>> = HashMap::new();
 
         let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
         let world = |o: &Object| {
@@ -484,7 +571,7 @@ impl Layers {
                         out.skipped.push((o.name.clone(), "particle file missing"));
                     }
                     for (k, def) in systems.into_iter().enumerate() {
-                        match particle_layer(o, k, def, overrides.as_ref(), assets, &mut out.images, &mut cache, m, time) {
+                        match particle_layer(o, k, def, overrides.as_ref(), assets, cache, m, time) {
                             Ok(q) => out.quads.push(q),
                             Err(why) => out.skipped.push((o.name.clone(), why)),
                         }
@@ -495,7 +582,7 @@ impl Layers {
             if o.kind() == ObjectKind::Text {
                 let (m, visible) = world(o);
                 if visible {
-                    match text_layer(o, assets, user, &mut out.images, m) {
+                    match text_layer(o, assets, user, cache, m) {
                         Ok(q) => out.quads.push(q),
                         Err(why) => out.skipped.push((o.name.clone(), why)),
                     }
@@ -545,12 +632,12 @@ impl Layers {
                 Some(Json::String(s)) => s.clone(),
                 _ => WHITE.to_string(),
             };
-            let image = load(&mut out.images, &mut cache, assets, &tex_name, time);
+            let image = load(cache, assets, &tex_name, time);
             let Some(image) = image else {
                 out.skipped.push((o.name.clone(), "texture unreadable (video or missing)"));
                 continue;
             };
-            let img = &out.images[image];
+            let img = &cache.images[image];
             let fullscreen = model.get("fullscreen").and_then(Json::as_bool).unwrap_or(false);
             let (w, h, m) = if fullscreen || (passthrough && o.size.is_none()) {
                 (width as f32, height as f32, [1.0, 0.0, 0.0, 1.0, width as f32 / 2.0, height as f32 / 2.0])
@@ -568,7 +655,7 @@ impl Layers {
             if let Some(list) = pass.get("textures").and_then(Json::as_array) {
                 for (slot, t) in list.iter().enumerate().skip(1) {
                     if let Some(name) = t.as_str().filter(|n| !n.starts_with("_rt_"))
-                        && let Some(i) = load(&mut out.images, &mut cache, assets, name, time)
+                        && let Some(i) = load(cache, assets, name, time)
                     {
                         textures.push((slot as u32, i));
                     }
@@ -577,11 +664,10 @@ impl Layers {
             let obj = |k: &str| -> BTreeMap<String, Json> {
                 pass.get(k).and_then(Json::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default()
             };
-            let uv = out.images[image].uv;
+            let uv = cache.images[image].uv;
             let puppet = model.get("puppet").and_then(Json::as_str).and_then(|p| {
-                let bytes = assets.get(p)?;
-                let mdl = wallora_formats::mdl::Model::parse(&bytes).ok()?;
-                let img = &out.images[image];
+                let mdl = cache.model(assets, p)?;
+                let img = &cache.images[image];
                 crate::puppet::pose(&mdl, &o.animationlayers, user, time, [img.uv[2], img.uv[3]]).map(std::sync::Arc::new)
             });
             out.quads.push(Quad {
@@ -599,7 +685,7 @@ impl Layers {
                     let mut c: BTreeMap<String, i64> = obj("combos").into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
                     // Texture formats the shader converts itself (RG88, R8…), as the engine sets them.
                     for (slot, idx) in std::iter::once((0u32, image)).chain(textures.iter().copied()) {
-                        let f = out.images[idx].format;
+                        let f = cache.images[idx].format;
                         if f != 0 {
                             c.entry(format!("TEX{slot}FORMAT")).or_insert(f as i64);
                         }
@@ -619,6 +705,7 @@ impl Layers {
                 puppet,
             });
         }
+        out.images = cache.images.clone();
         out
     }
 }

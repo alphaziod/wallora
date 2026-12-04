@@ -10,6 +10,7 @@ use crate::layers::{decode_texture, Blend, EffectPass, Layers, Quad};
 use crate::material::{Material, Vertex as MatVertex};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -155,7 +156,8 @@ impl Gpu {
     /// Draws the layers at `width`×`height` at time `time` (seconds) and returns tightly packed RGBA8
     /// pixels (top row first). With `assets`, layers use their material shaders and effects.
     pub fn render(&self, layers: &Layers, width: u32, height: u32, assets: Option<&Assets>, time: f32) -> (Vec<u8>, Report) {
-        let mut f = Frame::new(self, layers, assets, time);
+        let mut f = Frame::new(self, assets);
+        f.begin(layers, time);
         let target = self.target(width, height);
         let [r, g, b] = layers.clear.map(f64::from);
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -165,6 +167,10 @@ impl Gpu {
             f.draw_layer(q, &target);
         }
         (self.read(&target), f.report)
+    }
+
+    pub fn read_target(&self, r: &Renderer) -> Vec<u8> {
+        self.read(r.target.as_ref().expect("nothing rendered yet"))
     }
 
     fn read(&self, t: &Target) -> Vec<u8> {
@@ -294,7 +300,12 @@ fn fbo<'t>(fbos: &'t HashMap<String, Target>, name: &str) -> Option<&'t Target> 
 
 struct Frame<'a> {
     gpu: &'a Gpu,
-    layers: &'a Layers,
+    /// Scene size in pixels (the layers' coordinate space).
+    width: u32,
+    height: u32,
+    /// Pictures already on the GPU, by address of the shared picture, with the last frame used.
+    uploads: HashMap<usize, (Arc<crate::layers::Image>, Bound, u64)>,
+    frame_no: u64,
     assets: Option<&'a Assets>,
     time: f32,
     sampler: wgpu::Sampler,
@@ -313,7 +324,7 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn new(gpu: &'a Gpu, layers: &'a Layers, assets: Option<&'a Assets>, time: f32) -> Self {
+    fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
         let d = &gpu.device;
         let simple_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -368,9 +379,8 @@ impl<'a> Frame<'a> {
         };
         Self {
             gpu,
-            layers,
             assets,
-            time,
+            time: 0.0,
             sampler: d.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -379,23 +389,52 @@ impl<'a> Frame<'a> {
                 ..Default::default()
             }),
             white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1) },
-            images: layers.images.iter().map(|i| bound_image(gpu, i)).collect(),
+            images: Vec::new(),
+            uploads: HashMap::new(),
+            frame_no: 0,
+            width: 1,
+            height: 1,
             named: HashMap::new(),
             materials: HashMap::new(),
             composites: HashMap::new(),
             puppets: HashMap::new(),
-            referenced: layers
-                .quads
-                .iter()
-                .flat_map(|q| q.effects.iter())
-                .flat_map(|c| c.passes.iter())
-                .flat_map(|p| p.textures.values())
-                .filter_map(|n| composite_id(n))
-                .collect(),
+            referenced: HashSet::new(),
             simple: [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive), pipeline(Blend::Refract)],
             simple_layout,
             report: Report::default(),
         }
+    }
+
+    /// Prepares a frame of `layers` at `time`: uploads new pictures, forgets those no longer used.
+    fn begin(&mut self, layers: &Layers, time: f32) {
+        self.frame_no += 1;
+        self.time = time;
+        self.width = layers.width;
+        self.height = layers.height;
+        self.composites.clear();
+        self.puppets.clear();
+        self.report = Report::default();
+        self.referenced = layers
+            .quads
+            .iter()
+            .flat_map(|q| q.effects.iter())
+            .flat_map(|c| c.passes.iter())
+            .flat_map(|p| p.textures.values())
+            .filter_map(|n| composite_id(n))
+            .collect();
+        let n = self.frame_no;
+        let gpu = self.gpu;
+        self.images = layers
+            .images
+            .iter()
+            .map(|img| {
+                let key = Arc::as_ptr(img) as usize;
+                let e = self.uploads.entry(key).or_insert_with(|| (img.clone(), bound_image(gpu, img), n));
+                e.2 = n;
+                e.1.clone()
+            })
+            .collect();
+        self.uploads.retain(|_, e| e.2 == n);
     }
 
     /// A texture by name (`materials/<name>.tex`), loaded once.
@@ -412,7 +451,7 @@ impl<'a> Frame<'a> {
     }
 
     fn engine(&self) -> HashMap<String, Vec<f32>> {
-        let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+        let (sw, sh) = (self.width as f32, self.height as f32);
         let mut e = HashMap::new();
         e.insert("g_Time".into(), vec![self.time]);
         e.insert("g_Frametime".into(), vec![1.0 / 60.0]);
@@ -592,7 +631,7 @@ impl<'a> Frame<'a> {
             drop(pass(&mut enc, &buffers[0].view, Some(wgpu::Color::TRANSPARENT)));
         } else if q.passthrough {
             // The part of the scene under the layer (axis-aligned bounds), y down in texture space.
-            let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+            let (sw, sh) = (self.width as f32, self.height as f32);
             let xs = q.corners.map(|c| c[0]);
             let ys = q.corners.map(|c| c[1]);
             let (x0, x1) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
@@ -636,7 +675,7 @@ impl<'a> Frame<'a> {
         if sprites.is_empty() {
             return;
         }
-        let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+        let (sw, sh) = (self.width as f32, self.height as f32);
         let mut verts = Vec::with_capacity(sprites.len() * 6);
         for sp in sprites {
             let [u0, v0, u1, v1] = sp.uv;
@@ -725,7 +764,7 @@ impl<'a> Frame<'a> {
         }
         if q.passthrough {
             // Put the processed copy back where it was taken.
-            let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+            let (sw, sh) = (self.width as f32, self.height as f32);
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
             let t = effected.as_ref().expect("buffered");
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -738,7 +777,7 @@ impl<'a> Frame<'a> {
             Some(t) => (t.bound(), [0.0, 0.0, 1.0, 1.0]),
             None => self.layer_image(q),
         };
-        let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+        let (sw, sh) = (self.width as f32, self.height as f32);
         let [a, b, c, d, tx, ty] = q.transform;
         let model = [a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0];
         let proj = [2.0 / sw, 0.0, 0.0, 0.0, 0.0, 2.0 / sh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0];
@@ -777,5 +816,36 @@ impl<'a> Frame<'a> {
             self.report.fallback_draws += 1;
         }
         self.gpu.queue.submit([enc.finish()]);
+    }
+}
+
+
+/// Renders frame after frame, keeping pipelines, compiled materials and uploaded pictures.
+pub struct Renderer<'a> {
+    frame: Frame<'a>,
+    target: Option<Target>,
+}
+
+impl<'a> Renderer<'a> {
+    pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
+        Self { frame: Frame::new(gpu, assets), target: None }
+    }
+
+    /// Draws `layers` at `time` into an RGBA8 picture of `width` × `height`; returns its view.
+    pub fn render(&mut self, layers: &Layers, width: u32, height: u32, time: f32) -> (&wgpu::TextureView, &Report) {
+        let gpu = self.frame.gpu;
+        if self.target.as_ref().is_none_or(|t| t.size != (width, height)) {
+            self.target = Some(gpu.target(width, height));
+        }
+        let target = self.target.as_ref().expect("target");
+        self.frame.begin(layers, time);
+        let [r, g, b] = layers.clear.map(f64::from);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
+        gpu.queue.submit([enc.finish()]);
+        for q in &layers.quads {
+            self.frame.draw_layer(q, target);
+        }
+        (&target.view, &self.frame.report)
     }
 }

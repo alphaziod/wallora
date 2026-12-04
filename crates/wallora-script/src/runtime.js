@@ -277,7 +277,10 @@ const __modules = { WEMath, WEVector, WEColor };
 
 // input: {width, height, time, fps, user: {...}, layers: [{id, name, fields, effects}],
 //         scripts: [{layer, field, value, properties, source, effect?, pass?}]}
-function __walloraRun(json) {
+let __state = null;
+
+// Sets up every script (compile, init, user properties). Returns the errors so far as JSON.
+function __walloraInit(json) {
 	const inp = JSON.parse(json);
 	engine.screenResolution = new Vec2(inp.width, inp.height);
 	engine.canvasSize = new Vec2(inp.width, inp.height);
@@ -301,37 +304,46 @@ function __walloraRun(json) {
 			errors.push(`script ${index} (${layer.name}.${sc.field}): ${e && e.message || e}`);
 		}
 	});
-	const call = (r, name, ...args) => {
-		if (r.failed || typeof r.ex[name] !== 'function') return undefined;
-		globalThis.thisLayer = r.layer; globalThis.thisObject = r.layer;
-		try { return r.ex[name](...args); } catch (e) {
-			r.failed = true;
-			errors.push(`script ${r.index} (${r.layer.name}.${r.sc.field}) ${name}: ${e && e.message || e}`);
-			return undefined;
-		}
-	};
-	const store = (r, v) => {
-		if (v === undefined) return;
-		r.value = v;
-		if (r.sc.effect === undefined && r.sc.field) r.layer[r.sc.field] = v;
-	};
-	for (const r of runs) store(r, call(r, 'init', r.value));
-	for (const r of runs) call(r, 'applyUserProperties', engine.userProperties);
-	const frames = Math.max(1, Math.min(inp.maxFrames || 900, Math.round((inp.time || 0) * (inp.fps || 30)) + 1));
-	const dt = 1 / (inp.fps || 30);
-	for (let f = 0; f < frames; f++) {
-		engine.frametime = dt;
-		engine.runtime = f * dt;
-		for (const t of __timers.slice()) {
-			if (t.at <= engine.runtime) {
-				try { t.f(); } catch (e) { errors.push(`timer: ${e && e.message || e}`); }
-				if (t.every) t.at += t.every; else engine.clearTimeout(t.id);
-			}
-		}
-		for (const r of runs) store(r, call(r, 'update', r.value));
+	__state = { runs, errors, time: 0, frames: 0 };
+	for (const r of runs) __keep(r, __call(r, 'init', r.value));
+	for (const r of runs) __call(r, 'applyUserProperties', engine.userProperties);
+	return JSON.stringify({ errors });
+}
+
+function __call(r, name, ...args) {
+	if (r.failed || typeof r.ex[name] !== 'function') return undefined;
+	globalThis.thisLayer = r.layer; globalThis.thisObject = r.layer;
+	try { return r.ex[name](...args); } catch (e) {
+		r.failed = true;
+		__state.errors.push(`script ${r.index} (${r.layer.name}.${r.sc.field}) ${name}: ${e && e.message || e}`);
+		return undefined;
 	}
-	const out = { values: [], layers: [], log: __log, errors, frames };
-	for (const r of runs) out.values.push({ index: r.index, value: __toJson(r.value) });
+}
+
+function __keep(r, v) {
+	if (v === undefined) return;
+	r.value = v;
+	if (r.sc.effect === undefined && r.sc.field) r.layer[r.sc.field] = v;
+}
+
+// One frame of `dt` seconds. With `collect`, returns the results as JSON (errors since the last
+// collect, every script's value, layer fields changed since the start).
+function __walloraStep(dt, collect) {
+	const st = __state;
+	engine.frametime = dt;
+	engine.runtime = st.time;
+	for (const t of __timers.slice()) {
+		if (t.at <= engine.runtime) {
+			try { t.f(); } catch (e) { st.errors.push(`timer: ${e && e.message || e}`); }
+			if (t.every) t.at += t.every; else engine.clearTimeout(t.id);
+		}
+	}
+	for (const r of st.runs) __keep(r, __call(r, 'update', r.value));
+	st.time += dt;
+	st.frames += 1;
+	if (!collect) return '';
+	const out = { values: [], layers: [], log: __log.splice(0), errors: st.errors.splice(0), frames: st.frames };
+	for (const r of st.runs) out.values.push({ index: r.index, value: __toJson(r.value) });
 	for (const l of __layers) {
 		if (l.__created) continue;
 		const changed = {};
@@ -344,4 +356,17 @@ function __walloraRun(json) {
 	}
 	return JSON.stringify(out);
 }
+
+// Whole run in one call: init, then frames up to `time`.
+function __walloraRun(json) {
+	const inp = JSON.parse(json);
+	__walloraInit(json);
+	const frames = Math.max(1, Math.min(inp.maxFrames || 900, Math.round((inp.time || 0) * (inp.fps || 30)) + 1));
+	const dt = 1 / (inp.fps || 30);
+	let out = '';
+	for (let f = 0; f < frames; f++) out = __walloraStep(dt, f === frames - 1);
+	return out;
+}
+globalThis.__walloraInit = __walloraInit;
+globalThis.__walloraStep = __walloraStep;
 globalThis.__walloraRun = __walloraRun;

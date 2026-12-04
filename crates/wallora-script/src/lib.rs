@@ -110,8 +110,8 @@ fn script_properties(p: &Json, user: &UserValues) -> Json {
     }
 }
 
-/// Runs every script of `scene` and replaces scripted values by their results.
-pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
+/// The scripts of a scene: where each result goes, and the runtime's input.
+fn collect(scene: &Scene, user: &UserValues, opts: &Options) -> (Vec<Target>, Option<Json>) {
     let mut targets = Vec::new();
     let mut scripts = Vec::new();
     let mut layers = Vec::new();
@@ -149,29 +149,21 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
             }
         }
     }
-    let mut outcome = Outcome { scripts: scripts.len(), ..Default::default() };
     if scripts.is_empty() {
-        return outcome;
+        return (targets, None);
     }
     let input = json!({
         "width": opts.width, "height": opts.height, "time": opts.time, "fps": opts.fps,
         "user": user, "layers": layers, "scripts": scripts,
     });
-    let result = match run(&input.to_string(), opts.timeout) {
-        Ok(r) => r,
-        Err(e) => {
-            outcome.errors.push(e);
-            return outcome;
-        }
-    };
-    let Ok(out) = serde_json::from_str::<Json>(&result) else {
-        outcome.errors.push("script runtime returned no result".into());
-        return outcome;
-    };
-    outcome.frames = out["frames"].as_u64().unwrap_or(0) as u32;
-    outcome.log = out["log"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    outcome.errors.extend(out["errors"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
+    (targets, Some(input))
+}
 
+/// Writes the runtime's results into `scene`.
+fn write_back(scene: &mut Scene, targets: &[Target], out: &Json, outcome: &mut Outcome) {
+    outcome.frames = out["frames"].as_u64().unwrap_or(0) as u32;
+    outcome.log.extend(out["log"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
+    outcome.errors.extend(out["errors"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
     // Layer properties changed by any script (its own value, or another layer through thisScene).
     for l in out["layers"].as_array().into_iter().flatten() {
         let Some(id) = l["id"].as_i64() else { continue };
@@ -182,7 +174,7 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
             }
         }
     }
-    // Each script's own final value.
+    // Each script's own value.
     for v in out["values"].as_array().into_iter().flatten() {
         let (Some(i), Some(value)) = (v["index"].as_u64(), v.get("value")) else { continue };
         if value.is_null() {
@@ -210,27 +202,106 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
             None => {}
         }
     }
-    // Scripts whose run failed keep their resolved value but no longer count as scripted.
+}
+
+/// Runs every script of `scene` from the start up to `opts.time` and replaces scripted values by
+/// their results. Scripts that fail keep their value.
+pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
+    let (targets, input) = collect(scene, user, opts);
+    let mut outcome = Outcome { scripts: targets.len(), ..Default::default() };
+    let Some(input) = input else { return outcome };
+    let result = match run(&input.to_string(), opts.timeout) {
+        Ok(r) => r,
+        Err(e) => {
+            outcome.errors.push(e);
+            return outcome;
+        }
+    };
+    match serde_json::from_str::<Json>(&result) {
+        Ok(out) => write_back(scene, &targets, &out, &mut outcome),
+        Err(_) => outcome.errors.push("script runtime returned no result".into()),
+    }
     outcome
 }
 
-fn run(input: &str, timeout: Duration) -> Result<String, String> {
+fn new_runtime(deadline: std::sync::Arc<std::sync::Mutex<Instant>>) -> Result<(Runtime, Context), String> {
     let rt = Runtime::new().map_err(|e| e.to_string())?;
     rt.set_memory_limit(512 << 20);
     rt.set_max_stack_size(8 << 20);
-    let deadline = Instant::now() + timeout;
-    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+    rt.set_interrupt_handler(Some(Box::new(move || deadline.lock().map(|d| Instant::now() > *d).unwrap_or(false))));
     let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+    Ok((rt, ctx))
+}
+
+fn eval<T: for<'js> rquickjs::FromJs<'js>>(ctx: &Context, code: &str, input: Option<&str>) -> Result<T, String> {
     ctx.with(|ctx| {
         let err = |e: rquickjs::Error| {
             let detail = ctx.catch();
             let msg = detail.as_exception().map(|x| x.message().unwrap_or_default()).unwrap_or_default();
             format!("{e} {msg}")
         };
-        ctx.eval::<(), _>(RUNTIME_JS).map_err(err)?;
-        ctx.globals().set("__input", input).map_err(err)?;
-        ctx.eval::<String, _>("__walloraRun(__input)").map_err(err)
+        if let Some(i) = input {
+            ctx.globals().set("__input", i).map_err(err)?;
+        }
+        ctx.eval::<T, _>(code).map_err(err)
     })
+}
+
+fn run(input: &str, timeout: Duration) -> Result<String, String> {
+    let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now() + timeout));
+    let (_rt, ctx) = new_runtime(deadline)?;
+    eval::<()>(&ctx, RUNTIME_JS, None)?;
+    eval::<String>(&ctx, "__walloraRun(__input)", Some(input))
+}
+
+/// Scripts kept running between frames (for live playback): set up once, then stepped.
+pub struct Host {
+    _rt: Runtime,
+    ctx: Context,
+    targets: Vec<Target>,
+    deadline: std::sync::Arc<std::sync::Mutex<Instant>>,
+    /// Per-frame time limit.
+    pub budget: Duration,
+    /// Errors from the setup, reported with the first step.
+    pending: Vec<String>,
+    pub scripts: usize,
+}
+
+impl Host {
+    /// None when the scene has no script.
+    pub fn new(scene: &Scene, user: &UserValues, opts: &Options) -> Result<Option<Self>, String> {
+        let (targets, input) = collect(scene, user, opts);
+        let Some(input) = input else { return Ok(None) };
+        let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now() + opts.timeout));
+        let (rt, ctx) = new_runtime(deadline.clone())?;
+        eval::<()>(&ctx, RUNTIME_JS, None)?;
+        let init: String = eval(&ctx, "__walloraInit(__input)", Some(&input.to_string()))?;
+        let pending = serde_json::from_str::<Json>(&init)
+            .ok()
+            .and_then(|j| j["errors"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending }))
+    }
+
+    /// Runs one frame of `dt` seconds and writes the results into `scene` (a fresh copy of the
+    /// scene each frame: results are absolute values).
+    pub fn step(&mut self, scene: &mut Scene, dt: f32) -> Outcome {
+        let mut outcome = Outcome { scripts: self.scripts, errors: std::mem::take(&mut self.pending), ..Default::default() };
+        if let Ok(mut d) = self.deadline.lock() {
+            *d = Instant::now() + self.budget;
+        }
+        match eval::<String>(&self.ctx, &format!("__walloraStep({dt}, true)"), None) {
+            Ok(r) => match serde_json::from_str::<Json>(&r) {
+                Ok(out) => write_back(scene, &self.targets, &out, &mut outcome),
+                Err(_) => outcome.errors.push("script runtime returned no result".into()),
+            },
+            Err(e) => outcome.errors.push(e),
+        }
+        outcome
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +323,20 @@ mod tests {
         assert_eq!(origin.value, json!("25 20 0"));
         assert_eq!(scene.objects[1].visible.as_ref().unwrap().value, json!(true));
         assert_eq!(scene.objects[0].alpha.as_ref().unwrap().value, json!(0.5));
+    }
+
+    #[test]
+    fn host_steps_like_a_full_run() {
+        let src = r#"{"objects": [{"id": 1, "name": "a", "origin": {"value": "10 20 0", "script": "export function update(value) { value.x += 5; return value; }"}}]}"#;
+        let base: Scene = serde_json::from_str(src).unwrap();
+        let mut host = Host::new(&base, &UserValues::new(), &Options::default()).unwrap().unwrap();
+        let mut last = base.clone();
+        for _ in 0..3 {
+            last = base.clone();
+            let out = host.step(&mut last, 0.5);
+            assert!(out.errors.is_empty(), "{:?}", out.errors);
+        }
+        assert_eq!(last.objects[0].origin.as_ref().unwrap().value, json!("25 20 0"));
     }
 
     #[test]
