@@ -18,16 +18,36 @@ const APP_ID: &str = "io.github.wallora.Wallora";
 const CARD_W: i32 = 228;
 const CARD_H: i32 = 128;
 
+/// Same palette as Saya Studio (studio/src/style.css): dark only, blue accent taken from the icon,
+/// warm orange for the name and the active item.
 const CSS: &str = "
-:root { --accent-bg-color: #A03F00; --accent-color: #963900; --accent-fg-color: #FFFFFF; }
-@media (prefers-color-scheme: dark) {
-  :root { --accent-bg-color: #FF884D; --accent-color: #FF9B69; --accent-fg-color: #221309; }
+:root {
+  --window-bg-color: #0c0d10; --window-fg-color: #ebecef;
+  --view-bg-color: #0c0d10; --view-fg-color: #ebecef;
+  --headerbar-bg-color: #0c0d10; --headerbar-fg-color: #ebecef; --headerbar-border-color: #1f2126;
+  --headerbar-shade-color: #1f2126;
+  --sidebar-bg-color: #131418; --sidebar-fg-color: #ebecef; --sidebar-border-color: #1f2126;
+  --secondary-sidebar-bg-color: #131418; --secondary-sidebar-fg-color: #ebecef;
+  --card-bg-color: #131418; --card-fg-color: #ebecef;
+  --popover-bg-color: #1b1d22; --popover-fg-color: #ebecef;
+  --dialog-bg-color: #131418; --dialog-fg-color: #ebecef;
+  --thumbnail-bg-color: #1b1d22;
+  --accent-bg-color: #5ab0f2; --accent-fg-color: #06122a; --accent-color: #7cbcf0;
+  --success-color: #7fcaa6; --warning-color: #f2a271; --error-color: #ee8a93;
+  --destructive-bg-color: #5a2433; --destructive-fg-color: #ee8a93; --destructive-color: #ee8a93;
+  --border-color: #2e3138;
 }
-.wallora-card { padding: 6px; border-radius: 10px; }
-.wallora-thumb { border-radius: 8px; background: alpha(currentColor, 0.08); }
+.dim-label { color: #999ba3; opacity: 1; }
+.wallora-brand { color: #f2a271; font-weight: 650; font-size: 15px; }
+.wallora-logo { border-radius: 8px; }
+.wallora-card { padding: 6px; border-radius: 8px; }
+.wallora-card:hover { background: #23252b; }
+flowboxchild:selected .wallora-card { background: #1b1d22; box-shadow: inset 0 0 0 1px #5ab0f2; }
+flowboxchild:selected, flowboxchild:hover { background: none; }
+.wallora-thumb { border-radius: 6px; background: #08090b; }
 .wallora-card-title { font-weight: 600; }
-.wallora-bar { padding: 8px 14px; border-top: 1px solid alpha(currentColor, 0.12); }
-.wallora-inspector-thumb { border-radius: 10px; background: alpha(currentColor, 0.08); }
+.wallora-bar { padding: 8px 14px; background: #0c0d10; border-top: 1px solid #1f2126; }
+.wallora-inspector-thumb { border-radius: 6px; background: #08090b; }
 ";
 
 fn main() -> glib::ExitCode {
@@ -41,7 +61,10 @@ fn main() -> glib::ExitCode {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     });
-    app.connect_startup(|_| gtk::Window::set_default_icon_name("io.github.wallora.Wallora"));
+    app.connect_startup(|_| {
+        gtk::Window::set_default_icon_name("io.github.wallora.Wallora");
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    });
     app.connect_activate(build);
     app.run()
 }
@@ -119,7 +142,7 @@ fn build(app: &adw::Application) {
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
 
     let empty = adw::StatusPage::builder()
-        .icon_name("folder-pictures-symbolic")
+        .icon_name(APP_ID)
         .title("Aucun fond trouvé")
         .description(
             "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. \
@@ -174,9 +197,15 @@ fn build(app: &adw::Application) {
     bar_box.append(&bar.label);
     bar_box.append(&bar.stop);
 
+    // Brand, as in Saya Studio: the icon, then the name in warm orange.
+    let brand = gtk::Box::builder().spacing(8).build();
+    let logo = gtk::Image::builder().icon_name(APP_ID).pixel_size(26).css_classes(["wallora-logo"]).build();
+    brand.append(&logo);
+    brand.append(&gtk::Label::builder().label("Wallora").css_classes(["wallora-brand"]).build());
     let header = adw::HeaderBar::builder()
-        .title_widget(&adw::WindowTitle::new("Wallora", ""))
+        .title_widget(&adw::WindowTitle::new("", ""))
         .build();
+    header.pack_start(&brand);
     let toggle = gtk::ToggleButton::builder()
         .icon_name("view-dual-symbolic")
         .tooltip_text("Détails du fond")
