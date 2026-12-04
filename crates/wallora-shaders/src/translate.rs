@@ -12,9 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// Our definitions for the engine's helper words (the engine injects its own; none are in the files).
+/// `HLSL` is defined: those branches flip the vertical axis for Direct3D's texture convention, which
+/// is also wgpu's (row 0 at the top).
 const PRELUDE: &str = r#"
-#define GLSL 1
+#define HLSL 1
 #define gl_InstanceID gl_InstanceIndex
+#define gl_VertexID gl_VertexIndex
 #define BONECOUNT 1
 #define BLENDROWCOUNT 1
 #define mul(a, b) ((a) * (b))

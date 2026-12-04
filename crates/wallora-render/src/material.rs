@@ -45,6 +45,7 @@ impl Material {
         assets: &Assets,
         shader: &str,
         combos: &BTreeMap<String, i64>,
+        bound: &[u32],
         blend: Blend,
         format: wgpu::TextureFormat,
     ) -> Result<Self, String> {
@@ -57,7 +58,20 @@ impl Material {
             }
             text(format!("shaders/{n}"))
         };
-        let program = wallora_shaders::compile(&vs, &fs, &include, combos)?;
+        let mut program = wallora_shaders::compile(&vs, &fs, &include, combos)?;
+        // A texture slot annotated with a combo (`{"combo":"MASK"}`) switches it on when a texture is bound.
+        let mut with_textures = combos.clone();
+        for t in &program.textures {
+            if let Some(c) = program.annotations.uniforms.get(&t.name).and_then(|a| a.get("combo")).and_then(Json::as_str)
+                && bound.contains(&t.slot)
+                && !combos.contains_key(c)
+            {
+                with_textures.insert(c.to_string(), 1);
+            }
+        }
+        if &with_textures != combos {
+            program = wallora_shaders::compile(&vs, &fs, &include, &with_textures)?;
+        }
 
         // Vertex inputs: only the attributes we provide.
         let mut attrs = Vec::new();
@@ -186,7 +200,7 @@ impl Material {
 
     /// Fills a uniform block: annotation defaults, then material values (by their material name),
     /// then engine values (by uniform name).
-    pub fn fill(&self, block: &Block, material: &BTreeMap<String, Json>, engine: &HashMap<&str, Vec<f32>>) -> Vec<u8> {
+    pub fn fill(&self, block: &Block, material: &BTreeMap<String, Json>, engine: &HashMap<String, Vec<f32>>) -> Vec<u8> {
         let mut buf = vec![0u8; block.size.max(16) as usize];
         for m in &block.members {
             let ann = self.uniforms.get(&m.name);

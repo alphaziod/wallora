@@ -1,20 +1,20 @@
 //! Offscreen GPU drawing of `Layers` into an RGBA8 image (no window, no display server needed).
+//!
+//! Each layer is drawn with its material's shader (translated from the engine's dialect). A layer
+//! with effects is first copied into a buffer of its own size; every effect pass then draws from
+//! `previous` (and other bound textures) into the other buffer of a ping-pong pair or into a named
+//! render target; the result replaces the layer's texture when it is placed in the scene.
 
 use crate::assets::Assets;
-use crate::layers::{Blend, Layers};
+use crate::layers::{decode_texture, Blend, EffectPass, Layers, Quad};
 use crate::material::{Material, Vertex as MatVertex};
-use std::collections::HashMap;
+use serde_json::Value as Json;
+use std::collections::{BTreeMap, HashMap};
 use wgpu::util::DeviceExt;
 
-/// What a render did: draws done with the engine's own shaders, draws that fell back to our simple
-/// shader, and why.
-#[derive(Debug, Default)]
-pub struct Report {
-    pub material_draws: usize,
-    pub fallback_draws: usize,
-    pub errors: Vec<String>,
-}
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// Our own small shader: copies a texture region onto clip-space corners (fallback and buffer copies).
 const SHADER: &str = r#"
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) col: vec4<f32> };
 @vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) c: vec4<f32>) -> VOut {
@@ -33,11 +33,54 @@ struct Vertex {
     color: [f32; 4],
 }
 
+/// What a render did.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Layers drawn with the engine's own shader.
+    pub material_draws: usize,
+    /// Layers drawn with our simple shader (material not usable yet).
+    pub fallback_draws: usize,
+    pub effect_passes: usize,
+    pub effect_passes_skipped: usize,
+    pub errors: Vec<String>,
+}
+
+impl Report {
+    fn error(&mut self, e: String) {
+        if !self.errors.contains(&e) {
+            self.errors.push(e);
+        }
+    }
+}
+
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pub adapter_name: String,
     pub max_texture: u32,
+}
+
+/// A render target that can also be sampled.
+struct Target {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+/// A texture to bind (views are reference-counted handles, cheap to clone).
+#[derive(Clone)]
+struct Bound {
+    view: wgpu::TextureView,
+    /// Texture size in pixels.
+    size: (u32, u32),
+    /// Useful image area inside it (textures are often padded to a power of two).
+    image: (u32, u32),
+}
+
+impl Target {
+    fn bound(&self) -> Bound {
+        Bound { view: self.view.clone(), size: self.size, image: self.size }
+    }
 }
 
 impl Gpu {
@@ -58,25 +101,176 @@ impl Gpu {
         Ok(Self { device, queue, adapter_name: adapter.get_info().name, max_texture: limits.max_texture_dimension_2d })
     }
 
-    /// Draws the layers at `width`×`height` and returns tightly packed RGBA8 pixels (top row first).
-    /// With `assets`, each layer is drawn with its material's own shader when it translates.
-    pub fn render(&self, layers: &Layers, width: u32, height: u32, assets: Option<&Assets>) -> (Vec<u8>, Report) {
-        let mut report = Report::default();
-        let d = &self.device;
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let target = d.create_texture(&wgpu::TextureDescriptor {
-            label: Some("target"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    fn target(&self, w: u32, h: u32) -> Target {
+        let (w, h) = (w.clamp(1, self.max_texture), h.clamp(1, self.max_texture));
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let view = target.create_view(&Default::default());
+        let view = texture.create_view(&Default::default());
+        Target { texture, view, size: (w, h) }
+    }
 
-        let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
+        self.device
+            .create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &rgba[..(w * h * 4) as usize],
+            )
+            .create_view(&Default::default())
+    }
+
+    /// Draws the layers at `width`×`height` at time `time` (seconds) and returns tightly packed RGBA8
+    /// pixels (top row first). With `assets`, layers use their material shaders and effects.
+    pub fn render(&self, layers: &Layers, width: u32, height: u32, assets: Option<&Assets>, time: f32) -> (Vec<u8>, Report) {
+        let mut f = Frame::new(self, layers, assets, time);
+        let target = self.target(width, height);
+        let [r, g, b] = layers.clear.map(f64::from);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
+        self.queue.submit([enc.finish()]);
+        for q in &layers.quads {
+            f.draw_layer(q, &target);
+        }
+        (self.read(&target), f.report)
+    }
+
+    fn read(&self, t: &Target) -> Vec<u8> {
+        let (width, height) = t.size;
+        let row = (width * 4).div_ceil(256) * 256;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &t.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(height) },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = buf.slice(..).get_mapped_range().expect("map readback");
+        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height as usize {
+            let start = y * row as usize;
+            out.extend_from_slice(&data[start..start + width as usize * 4]);
+        }
+        out
+    }
+}
+
+fn pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &'e wgpu::TextureView, clear: Option<wgpu::Color>) -> wgpu::RenderPass<'e> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+fn blend_state(b: Blend) -> Option<wgpu::BlendState> {
+    match b {
+        Blend::Normal => None,
+        Blend::Translucent => Some(wgpu::BlendState::ALPHA_BLENDING),
+        Blend::Additive => Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::OVER,
+        }),
+    }
+}
+
+/// Column-major 4×4 product.
+fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut m = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            m[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    m
+}
+
+fn transpose(a: &[f32; 16]) -> [f32; 16] {
+    let mut m = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            m[r * 4 + c] = a[c * 4 + r];
+        }
+    }
+    m
+}
+
+const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const FULL: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+
+/// Full-target quad in clip space, texture row 0 at the top.
+fn fullscreen() -> [MatVertex; 6] {
+    let v = |x: f32, y: f32| MatVertex { position: [x, y, 0.0], texcoord: [(x + 1.0) / 2.0, (1.0 - y) / 2.0], color: [1.0; 4] };
+    [v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)]
+}
+
+fn bound_image(gpu: &Gpu, i: &crate::layers::Image) -> Bound {
+    let image = ((i.width as f32 * i.uv[2]).round() as u32, (i.height as f32 * i.uv[3]).round() as u32);
+    Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image }
+}
+
+struct Frame<'a> {
+    gpu: &'a Gpu,
+    layers: &'a Layers,
+    assets: Option<&'a Assets>,
+    time: f32,
+    sampler: wgpu::Sampler,
+    white: Bound,
+    images: Vec<Bound>,
+    named: HashMap<String, Option<Bound>>,
+    materials: HashMap<String, Result<Material, String>>,
+    simple_layout: wgpu::BindGroupLayout,
+    simple: [wgpu::RenderPipeline; 3],
+    report: Report,
+}
+
+impl<'a> Frame<'a> {
+    fn new(gpu: &'a Gpu, layers: &'a Layers, assets: Option<&'a Assets>, time: f32) -> Self {
+        let d = &gpu.device;
+        let simple_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -97,18 +291,12 @@ impl Gpu {
                 },
             ],
         });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("quad"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let pipeline = |blend: Option<wgpu::BlendState>| {
+        let layout =
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&simple_layout)], immediate_size: 0 });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("simple"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let pipeline = |blend: Blend| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
+                label: Some("simple"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
@@ -127,261 +315,284 @@ impl Gpu {
                     module: &module,
                     entry_point: Some("fs"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: blend_state(blend), write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let add = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::SrcAlpha,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let pipelines = [
-            pipeline(None),
-            pipeline(Some(wgpu::BlendState::ALPHA_BLENDING)),
-            pipeline(Some(wgpu::BlendState { color: add, alpha: wgpu::BlendComponent::OVER })),
-        ];
+        Self {
+            gpu,
+            layers,
+            assets,
+            time,
+            sampler: d.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                ..Default::default()
+            }),
+            white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1) },
+            images: layers.images.iter().map(|i| bound_image(gpu, i)).collect(),
+            named: HashMap::new(),
+            materials: HashMap::new(),
+            simple: [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive)],
+            simple_layout,
+            report: Report::default(),
+        }
+    }
 
-        let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
+    /// A texture by name (`materials/<name>.tex`), loaded once.
+    fn named(&mut self, name: &str) -> Option<Bound> {
+        if !self.named.contains_key(name) {
+            let loaded = self
+                .assets
+                .and_then(|a| a.get(&format!("materials/{name}.tex")))
+                .and_then(|b| decode_texture(&b).ok())
+                .map(|img| bound_image(self.gpu, &img));
+            self.named.insert(name.to_string(), loaded);
+        }
+        self.named[name].clone()
+    }
+
+    fn engine(&self) -> HashMap<String, Vec<f32>> {
+        let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+        let mut e = HashMap::new();
+        e.insert("g_Time".into(), vec![self.time]);
+        e.insert("g_Frametime".into(), vec![1.0 / 60.0]);
+        e.insert("g_Screen".into(), vec![sw, sh, sw / sh]);
+        e.insert("g_PointerPosition".into(), vec![0.5, 0.5]);
+        e.insert("g_PointerPositionLast".into(), vec![0.5, 0.5]);
+        e.insert("g_EyePosition".into(), vec![sw / 2.0, sh / 2.0, 1.0]);
+        e
+    }
+
+    /// Our simple shader: copies `src` (region `uv`) onto `dst` at the clip-space corners.
+    #[allow(clippy::too_many_arguments)]
+    fn simple(&self, enc: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, uv: [f32; 4], dst: &wgpu::TextureView, corners: [[f32; 2]; 4], color: [f32; 4], blend: Blend, clear: bool) {
+        let d = &self.gpu.device;
+        let [u0, v0, u1, v1] = uv;
+        let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+        let v = |i: usize| Vertex { pos: corners[i], uv: uvs[i], color };
+        let verts = [v(0), v(1), v(2), v(0), v(2), v(3)];
+        let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.simple_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
         });
-        let upload = |w: u32, h: u32, rgba: &[u8]| {
-            d.create_texture_with_data(
-                &self.queue,
-                &wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                &rgba[..(w * h * 4) as usize],
-            )
-            .create_view(&Default::default())
-        };
-        let views: Vec<wgpu::TextureView> = layers.images.iter().map(|img| upload(img.width, img.height, &img.rgba)).collect();
-        let white = upload(1, 1, &[255; 4]);
-        let groups: Vec<wgpu::BindGroup> = views
-            .iter()
-            .map(|v| {
-                d.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(v) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                    ],
+        let mut p = pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT));
+        p.set_pipeline(&self.simple[blend as usize]);
+        p.set_bind_group(0, &bg, &[]);
+        p.set_vertex_buffer(0, vb.slice(..));
+        p.draw(0..6, 0..1);
+    }
+
+    /// Draws with an engine material; `textures`: slot → texture. Returns false if the material is not usable.
+    #[allow(clippy::too_many_arguments)]
+    fn material(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        dst: &wgpu::TextureView,
+        clear: bool,
+        shader: &str,
+        combos: &BTreeMap<String, i64>,
+        blend: Blend,
+        constants: &BTreeMap<String, Json>,
+        textures: &BTreeMap<u32, Bound>,
+        mut engine: HashMap<String, Vec<f32>>,
+        verts: &[MatVertex; 6],
+    ) -> bool {
+        let Some(assets) = self.assets else { return false };
+        let bound: Vec<u32> = textures.keys().copied().collect();
+        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}");
+        if !self.materials.contains_key(&key) {
+            let m = Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, FORMAT);
+            self.materials.insert(key.clone(), m);
+        }
+        // Unbound slots: the texture named by the shader annotation, else white.
+        let defaults: Vec<(u32, Option<String>)> = match &self.materials[&key] {
+            Err(e) => {
+                let e = e.clone();
+                self.report.error(e);
+                return false;
+            }
+            Ok(m) => m
+                .slots
+                .iter()
+                .filter(|s| !textures.contains_key(s))
+                .map(|&s| {
+                    let def = m.uniforms.get(&format!("g_Texture{s}")).and_then(|a| a.get("default")).and_then(Json::as_str);
+                    (s, def.filter(|n| !n.starts_with('_')).map(str::to_string))
                 })
-            })
-            .collect();
-
-        // Draws with the engine's shaders (translated).
-        let mut materials: HashMap<String, Result<Material, String>> = HashMap::new();
-        let mut mat_draws: HashMap<usize, (String, wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer)> = HashMap::new();
-        if let Some(assets) = assets {
-            let (sw, sh) = (layers.width as f32, layers.height as f32);
-            for (i, q) in layers.quads.iter().enumerate() {
-                let key = format!("{}|{:?}|{:?}", q.shader, q.combos, q.blend);
-                let m = materials
-                    .entry(key.clone())
-                    .or_insert_with(|| Material::new(d, assets, &q.shader, &q.combos, q.blend, format));
-                let m = match m {
-                    Ok(m) => m,
-                    Err(e) => {
-                        if !report.errors.contains(e) {
-                            report.errors.push(e.clone());
-                        }
-                        continue;
-                    }
-                };
-                // Model (column-major) and orthographic projection of the scene rectangle.
-                let [a, b, c, dd, tx, ty] = q.transform;
-                let model = [a, b, 0.0, 0.0, c, dd, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0];
-                let proj = [2.0 / sw, 0.0, 0.0, 0.0, 0.0, 2.0 / sh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0];
-                let mvp = mat_mul(&proj, &model);
-                let img = &layers.images[q.image];
-                let mut engine: HashMap<&str, Vec<f32>> = HashMap::new();
-                // The shaders compute `mul(v, M)` = v * M: matrices are sent transposed (row-major order).
-                engine.insert("g_ModelViewProjectionMatrix", transpose(&mvp).to_vec());
-                engine.insert("g_ModelMatrix", transpose(&model).to_vec());
-                engine.insert("g_ViewProjectionMatrix", transpose(&proj).to_vec());
-                engine.insert("g_Color4", q.color.to_vec());
-                engine.insert("g_Color", q.color[..3].to_vec());
-                engine.insert("g_Alpha", vec![q.color[3]]);
-                engine.insert(
-                    "g_Texture0Resolution",
-                    vec![img.width as f32, img.height as f32, img.width as f32 * img.uv[2], img.height as f32 * img.uv[3]],
-                );
-                engine.insert("g_Screen", vec![sw, sh, sw / sh]);
-                engine.insert("g_Time", vec![0.0]);
-                engine.insert("g_EyePosition", vec![sw / 2.0, sh / 2.0, 1.0]);
-                let mut e0 = Vec::new();
-                let mut bufs = Vec::new();
-                for b in [&m.vertex_block, &m.fragment_block].into_iter().flatten() {
-                    let data = m.fill(b, &q.constants, &engine);
-                    bufs.push((b.binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: &data,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    })));
-                }
-                for (binding, buf) in &bufs {
-                    e0.push(wgpu::BindGroupEntry { binding: *binding, resource: buf.as_entire_binding() });
-                }
-                let g0 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group0, entries: &e0 });
-                let mut e1 = Vec::new();
-                for &slot in &m.slots {
-                    let view = if slot == 0 {
-                        &views[q.image]
-                    } else {
-                        q.textures.iter().find(|(s, _)| *s == slot).map(|(_, i)| &views[*i]).unwrap_or(&white)
-                    };
-                    e1.push(wgpu::BindGroupEntry { binding: slot * 2, resource: wgpu::BindingResource::TextureView(view) });
-                    e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(&sampler) });
-                }
-                let g1 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group1, entries: &e1 });
-                let (hw, hh) = (q.size[0] / 2.0, q.size[1] / 2.0);
-                let [u0, v0, u1, v1] = q.uv;
-                let corner = |x: f32, y: f32, u: f32, v: f32| MatVertex { position: [x, y, 0.0], texcoord: [u, v], color: [1.0; 4] };
-                let quad = [
-                    corner(-hw, -hh, u0, v1),
-                    corner(hw, -hh, u1, v1),
-                    corner(hw, hh, u1, v0),
-                    corner(-hw, -hh, u0, v1),
-                    corner(hw, hh, u1, v0),
-                    corner(-hw, hh, u0, v0),
-                ];
-                let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents: bytemuck::cast_slice(&quad),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                mat_draws.insert(i, (key, g0, g1, vb));
-            }
+                .collect(),
+        };
+        let mut all = textures.clone();
+        for (s, def) in defaults {
+            let b = def.and_then(|n| self.named(&n)).unwrap_or_else(|| self.white.clone());
+            all.insert(s, b);
         }
+        let Ok(m) = &self.materials[&key] else { return false };
+        let d = &self.gpu.device;
+        let names: Vec<(String, String)> = all.keys().map(|s| (format!("g_Texture{s}Resolution"), format!("g_Texture{s}Texel"))).collect();
+        let mut owned: HashMap<String, Vec<f32>> = HashMap::new();
+        for ((res, texel), b) in names.iter().zip(all.values()) {
+            let (w, h) = (b.size.0 as f32, b.size.1 as f32);
+            owned.insert(res.clone(), vec![w, h, b.image.0 as f32, b.image.1 as f32]);
+            owned.insert(texel.clone(), vec![1.0 / w, 1.0 / h]);
+        }
+        for (k, v) in owned {
+            engine.entry(k).or_insert(v);
+        }
+        let mut bufs = Vec::new();
+        for b in [&m.vertex_block, &m.fragment_block].into_iter().flatten() {
+            let data = m.fill(b, constants, &engine);
+            bufs.push((b.binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &data, usage: wgpu::BufferUsages::UNIFORM })));
+        }
+        let e0: Vec<_> = bufs.iter().map(|(b, buf)| wgpu::BindGroupEntry { binding: *b, resource: buf.as_entire_binding() }).collect();
+        let g0 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group0, entries: &e0 });
+        let mut e1 = Vec::new();
+        for &slot in &m.slots {
+            let b = all.get(&slot).unwrap_or(&self.white);
+            e1.push(wgpu::BindGroupEntry { binding: slot * 2, resource: wgpu::BindingResource::TextureView(&b.view) });
+            e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(&self.sampler) });
+        }
+        let g1 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group1, entries: &e1 });
+        let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX });
+        let mut p = pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT));
+        p.set_pipeline(&m.pipeline);
+        p.set_bind_group(0, &g0, &[]);
+        p.set_bind_group(1, &g1, &[]);
+        p.set_vertex_buffer(0, vb.slice(..));
+        p.draw(0..6, 0..1);
+        true
+    }
 
-        // Scene pixels (y up) → clip space.
-        let (sw, sh) = (layers.width as f32, layers.height as f32);
-        let mut vertices = Vec::with_capacity(layers.quads.len() * 6);
-        for q in &layers.quads {
-            let [u0, v0, u1, v1] = q.uv;
-            // Texture row 0 is the top of the image.
-            let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
-            let v = |i: usize| Vertex {
-                pos: [q.corners[i][0] / sw * 2.0 - 1.0, q.corners[i][1] / sh * 2.0 - 1.0],
-                uv: uvs[i],
-                color: q.color,
+    /// One effect pass; returns whether it was drawn.
+    fn effect_pass(&mut self, p: &EffectPass, fbos: &HashMap<String, Target>, input: &Target, output: &Target) -> bool {
+        let dst = match &p.target {
+            Some(n) => match fbos.get(n) {
+                Some(t) => t,
+                None => return false,
+            },
+            None => output,
+        };
+        let mut textures = BTreeMap::new();
+        for (&slot, name) in &p.textures {
+            let b = if name == "previous" {
+                Some(input.bound())
+            } else if name.starts_with("_rt_") {
+                fbos.get(name).filter(|t| !std::ptr::eq(*t, dst)).map(Target::bound)
+            } else {
+                self.named(name)
             };
-            vertices.extend([v(0), v(1), v(2), v(0), v(2), v(3)]);
-        }
-        let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: if vertices.is_empty() { &[0u8; 64][..] } else { bytemuck::cast_slice(&vertices) },
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        let row = (width * 4).div_ceil(256) * 256;
-        let readback = d.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: (row * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = d.create_command_encoder(&Default::default());
-        {
-            let [r, g, b] = layers.clear.map(f64::from);
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            for (i, q) in layers.quads.iter().enumerate() {
-                if let Some((key, g0, g1, vb)) = mat_draws.get(&i)
-                    && let Some(Ok(m)) = materials.get(key)
-                {
-                    pass.set_pipeline(&m.pipeline);
-                    pass.set_bind_group(0, g0, &[]);
-                    pass.set_bind_group(1, g1, &[]);
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.draw(0..6, 0..1);
-                    report.material_draws += 1;
-                    continue;
-                }
-                report.fallback_draws += 1;
-                pass.set_vertex_buffer(0, vbuf.slice(..));
-                let p = match q.blend {
-                    Blend::Normal => 0,
-                    Blend::Translucent => 1,
-                    Blend::Additive => 2,
-                };
-                pass.set_pipeline(&pipelines[p]);
-                pass.set_bind_group(0, &groups[q.image], &[]);
-                let s = (i * 6) as u32;
-                pass.draw(s..s + 6, 0..1);
+            if let Some(b) = b {
+                textures.insert(slot, b);
             }
         }
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(height) },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        let mut engine = self.engine();
+        engine.insert("g_ModelViewProjectionMatrix".into(), IDENTITY.to_vec());
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let ok = self.material(
+            &mut enc,
+            &dst.view,
+            p.blend == Blend::Normal,
+            &p.shader,
+            &p.combos,
+            p.blend,
+            &p.constants,
+            &textures,
+            engine,
+            &fullscreen(),
         );
-        self.queue.submit([enc.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = d.poll(wgpu::PollType::wait_indefinitely());
-        let data = readback.slice(..).get_mapped_range().expect("map readback");
-        let mut out = Vec::with_capacity((width * height * 4) as usize);
-        for y in 0..height as usize {
-            let start = y * row as usize;
-            out.extend_from_slice(&data[start..start + width as usize * 4]);
-        }
-        (out, report)
+        self.gpu.queue.submit([enc.finish()]);
+        ok
     }
-}
 
-/// Product of two column-major 4×4 matrices.
-fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
-    let mut m = [0.0; 16];
-    for c in 0..4 {
-        for r in 0..4 {
-            m[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+    /// Runs a layer's effects; returns the buffer holding the result.
+    fn run_effects(&mut self, q: &Quad) -> Target {
+        let g = self.gpu;
+        let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
+        let buffers = [g.target(w, h), g.target(w, h)];
+        let mut current = 0;
+        let src = self.images[q.image].view.clone();
+        let mut enc = g.device.create_command_encoder(&Default::default());
+        self.simple(&mut enc, &src, q.uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
+        g.queue.submit([enc.finish()]);
+        for chain in &q.effects {
+            let fbos: HashMap<String, Target> = chain
+                .fbos
+                .iter()
+                .map(|(n, s)| {
+                    let s = s.max(1.0);
+                    (n.clone(), g.target((w as f32 / s).round() as u32, (h as f32 / s).round() as u32))
+                })
+                .collect();
+            for p in &chain.passes {
+                let (input, output) = (&buffers[current], &buffers[1 - current]);
+                if self.effect_pass(p, &fbos, input, output) {
+                    self.report.effect_passes += 1;
+                    if p.target.is_none() {
+                        current = 1 - current;
+                    }
+                } else {
+                    self.report.effect_passes_skipped += 1;
+                }
+            }
         }
+        let [a, b] = buffers;
+        if current == 0 { a } else { b }
     }
-    m
-}
 
-fn transpose(a: &[f32; 16]) -> [f32; 16] {
-    let mut m = [0.0; 16];
-    for c in 0..4 {
-        for r in 0..4 {
-            m[r * 4 + c] = a[c * 4 + r];
+    /// Places a layer in the scene.
+    fn draw_layer(&mut self, q: &Quad, target: &Target) {
+        let effected = (!q.effects.is_empty() && self.assets.is_some()).then(|| self.run_effects(q));
+        let (src, uv) = match &effected {
+            Some(t) => (t.bound(), [0.0, 0.0, 1.0, 1.0]),
+            None => (self.images[q.image].clone(), q.uv),
+        };
+        let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+        let [a, b, c, d, tx, ty] = q.transform;
+        let model = [a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0];
+        let proj = [2.0 / sw, 0.0, 0.0, 0.0, 0.0, 2.0 / sh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0];
+        let mut engine = self.engine();
+        // The shaders compute `mul(v, M)` = v * M: matrices are sent transposed (row-major order).
+        engine.insert("g_ModelViewProjectionMatrix".into(), transpose(&mat_mul(&proj, &model)).to_vec());
+        engine.insert("g_ModelMatrix".into(), transpose(&model).to_vec());
+        engine.insert("g_ViewProjectionMatrix".into(), transpose(&proj).to_vec());
+        engine.insert("g_Color4".into(), q.color.to_vec());
+        engine.insert("g_Color".into(), q.color[..3].to_vec());
+        engine.insert("g_Alpha".into(), vec![q.color[3]]);
+        let (hw, hh) = (q.size[0] / 2.0, q.size[1] / 2.0);
+        let [u0, v0, u1, v1] = uv;
+        let corner = |x: f32, y: f32, u: f32, v: f32| MatVertex { position: [x, y, 0.0], texcoord: [u, v], color: [1.0; 4] };
+        let verts = [corner(-hw, -hh, u0, v1), corner(hw, -hh, u1, v1), corner(hw, hh, u1, v0), corner(-hw, -hh, u0, v1), corner(hw, hh, u1, v0), corner(-hw, hh, u0, v0)];
+        let mut textures = BTreeMap::new();
+        textures.insert(0, src.clone());
+        for &(slot, i) in &q.textures {
+            textures.insert(slot, self.images[i].clone());
         }
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        // Blend modes read the scene drawn so far (`_rt_FullFrameBuffer`): give them a copy of it.
+        let _scene_copy;
+        if q.combos.get("BLENDMODE").is_some_and(|&m| m != 0) {
+            let copy = self.gpu.target(target.size.0, target.size.1);
+            let size = wgpu::Extent3d { width: target.size.0, height: target.size.1, depth_or_array_layers: 1 };
+            enc.copy_texture_to_texture(target.texture.as_image_copy(), copy.texture.as_image_copy(), size);
+            textures.insert(4, copy.bound());
+            _scene_copy = copy;
+        }
+        if self.material(&mut enc, &target.view, false, &q.shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts) {
+            self.report.material_draws += 1;
+        } else {
+            let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
+            self.simple(&mut enc, &src.view, uv, &target.view, clip, q.color, q.blend, false);
+            self.report.fallback_draws += 1;
+        }
+        self.gpu.queue.submit([enc.finish()]);
     }
-    m
 }

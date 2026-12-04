@@ -21,6 +21,27 @@ pub struct Image {
     pub uv: [f32; 4],
 }
 
+/// One pass of an effect, fully resolved (material + effect file + scene overrides).
+#[derive(Debug, Clone)]
+pub struct EffectPass {
+    pub shader: String,
+    pub blend: Blend,
+    pub combos: BTreeMap<String, i64>,
+    pub constants: BTreeMap<String, Json>,
+    /// Texture slot → `previous`, a render target name (`_rt_…`) or a texture name.
+    pub textures: BTreeMap<u32, String>,
+    /// Render target written; `None` = the layer's ping-pong buffer (becomes `previous`).
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectChain {
+    pub file: String,
+    /// Extra render targets: name and size divisor.
+    pub fbos: Vec<(String, f32)>,
+    pub passes: Vec<EffectPass>,
+}
+
 pub struct Quad {
     pub name: String,
     /// Corners in scene pixels (y up): bottom-left, bottom-right, top-right, top-left.
@@ -38,6 +59,7 @@ pub struct Quad {
     /// Object transform (scene pixels, y up) and quad size.
     pub transform: [f32; 6],
     pub size: [f32; 2],
+    pub effects: Vec<EffectChain>,
 }
 
 pub struct Layers {
@@ -70,6 +92,87 @@ fn apply(m: &Affine, x: f32, y: f32) -> [f32; 2] {
 
 fn vec3(l: &Option<Live>, user: &UserValues, default: [f32; 3]) -> [f32; 3] {
     l.as_ref().and_then(|l| l.vec3(user)).unwrap_or(default)
+}
+
+fn blend_of(pass: &Json) -> Blend {
+    match pass.get("blending").and_then(Json::as_str) {
+        Some("additive") => Blend::Additive,
+        Some("normal") | Some("disabled") => Blend::Normal,
+        _ => Blend::Translucent,
+    }
+}
+
+fn json_map(v: Option<&Json>) -> BTreeMap<String, Json> {
+    v.and_then(Json::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default()
+}
+
+fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(String, &'static str)>) -> Vec<EffectChain> {
+    let mut out = Vec::new();
+    // Debugging aid: WALLORA_SKIP_EFFECTS=name1,name2 leaves out effects whose file contains a name.
+    let skip = std::env::var("WALLORA_SKIP_EFFECTS").unwrap_or_default();
+    for e in &o.effects {
+        if !e.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true) {
+            continue;
+        }
+        if skip.split(',').any(|n| !n.is_empty() && e.file.contains(n)) {
+            continue;
+        }
+        let Some(def) = assets.json(&e.file) else {
+            skipped.push((format!("{} / {}", o.name, e.file), "effect file missing"));
+            continue;
+        };
+        let fbos = def
+            .get("fbos")
+            .and_then(Json::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(|f| Some((f.get("name")?.as_str()?.to_string(), f.get("scale").and_then(Json::as_f64).unwrap_or(1.0) as f32)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut passes = Vec::new();
+        for (i, p) in def.get("passes").and_then(Json::as_array).into_iter().flatten().enumerate() {
+            let Some(mat) = p.get("material").and_then(Json::as_str).and_then(|m| assets.json(m)) else { continue };
+            let Some(mp) = mat.get("passes").and_then(|l| l.get(0)) else { continue };
+            let over = e.passes.get(i);
+            let mut textures = BTreeMap::new();
+            for (slot, t) in mp.get("textures").and_then(Json::as_array).into_iter().flatten().enumerate() {
+                if let Some(n) = t.as_str() {
+                    textures.insert(slot as u32, n.to_string());
+                }
+            }
+            if let Some(over) = over {
+                for (slot, t) in over.textures.iter().enumerate() {
+                    if let Some(n) = t {
+                        textures.insert(slot as u32, n.clone());
+                    }
+                }
+            }
+            for b in p.get("bind").and_then(Json::as_array).into_iter().flatten() {
+                if let (Some(n), Some(i)) = (b.get("name").and_then(Json::as_str), b.get("index").and_then(Json::as_u64)) {
+                    textures.insert(i as u32, n.to_string());
+                }
+            }
+            textures.entry(0).or_insert_with(|| "previous".to_string());
+            let mut combos: BTreeMap<String, i64> =
+                json_map(mp.get("combos")).into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
+            let mut constants = json_map(mp.get("constantshadervalues"));
+            if let Some(over) = over {
+                combos.extend(over.combos.clone());
+                constants.extend(over.constantshadervalues.iter().map(|(k, l)| (k.clone(), l.resolve(user))));
+            }
+            passes.push(EffectPass {
+                shader: mp.get("shader").and_then(Json::as_str).unwrap_or_default().to_string(),
+                blend: blend_of(mp),
+                combos,
+                constants,
+                textures,
+                target: p.get("target").and_then(Json::as_str).map(str::to_string),
+            });
+        }
+        out.push(EffectChain { file: e.file.clone(), fbos, passes });
+    }
+    out
 }
 
 fn local(o: &Object, user: &UserValues) -> Affine {
@@ -229,11 +332,19 @@ impl Layers {
                 blend,
                 image,
                 shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
-                combos: obj("combos").into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect(),
+                combos: {
+                    let mut c: BTreeMap<String, i64> = obj("combos").into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
+                    // Layer blend mode (screen, add, multiply…): applied by the shader against the scene so far.
+                    if let Some(mode) = o.other.get("colorBlendMode").and_then(Json::as_i64).filter(|&m| m != 0) {
+                        c.insert("BLENDMODE".into(), mode);
+                    }
+                    c
+                },
                 textures,
                 constants: obj("constantshadervalues"),
                 transform: m,
                 size: [w, h],
+                effects: effects(o, assets, user, &mut out.skipped),
             });
         }
         out

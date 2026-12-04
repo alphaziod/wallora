@@ -25,11 +25,15 @@ fn main() {
     let width = opt("--width").and_then(|w| w.parse().ok()).unwrap_or(layers.width).min(gpu.max_texture);
     let height = ((layers.height as u64 * width as u64) / layers.width as u64) as u32;
     let simple = args.iter().any(|a| a == "--simple");
-    let (px, report) = gpu.render(&layers, width, height, (!simple).then_some(&assets));
+    let time = opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0);
+    let (px, report) = gpu.render(&layers, width, height, (!simple).then_some(&assets), time);
     let img = RgbaImage::from_raw(width, height, px).unwrap();
     img.save(out).expect("save PNG");
     println!("{} — {}×{} on {}, {} layers drawn, {} skipped", project.title, width, height, gpu.adapter_name, layers.quads.len(), layers.skipped.len());
-    println!("  {} layers with their own shader, {} with the simple shader", report.material_draws, report.fallback_draws);
+    println!(
+        "  {} layers with their own shader, {} with the simple shader; {} effect passes, {} skipped",
+        report.material_draws, report.fallback_draws, report.effect_passes, report.effect_passes_skipped
+    );
     for e in &report.errors {
         println!("  shader not usable yet: {}", e.lines().next().unwrap_or(""));
     }
