@@ -148,7 +148,7 @@ impl Material {
         let vm = module(program.vertex.module);
         let fm = module(program.fragment.module);
         let blend = match blend {
-            Blend::Normal => None,
+            Blend::Normal | Blend::Refract => None,
             Blend::Translucent => Some(wgpu::BlendState::ALPHA_BLENDING),
             Blend::Additive => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {

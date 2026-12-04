@@ -16,6 +16,8 @@ enum Target {
     Field(usize, &'static str),
     /// A shader constant of an effect pass.
     Constant { object: usize, effect: usize, pass: usize, key: String },
+    /// A particle `instanceoverride` value (rate, count, size…).
+    Override { object: usize, key: String },
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +127,14 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
                 }
             }
         }
+        for (k, v) in o.instanceoverride.as_ref().and_then(Json::as_object).into_iter().flatten() {
+            let Ok(l) = serde_json::from_value::<Live>(v.clone()) else { continue };
+            if let Some(s) = &l.script {
+                targets.push(Target::Override { object: i, key: k.clone() });
+                scripts.push(json!({"layer": o.id, "field": k, "value": l.resolve(user),
+                    "properties": script_properties(&s.properties, user), "source": s.source}));
+            }
+        }
         let effects: Vec<Json> = o.effects.iter().map(|e| json!({"name": e.name})).collect();
         layers.push(json!({"id": o.id, "name": o.name, "fields": fields, "effects": effects}));
         for (ei, e) in o.effects.iter().enumerate() {
@@ -190,6 +200,11 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
                 set(&mut slot, value.clone());
                 if let Some(l) = slot {
                     consts.insert(key.clone(), l);
+                }
+            }
+            Some(Target::Override { object, key }) => {
+                if let Some(Json::Object(m)) = scene.objects[*object].instanceoverride.as_mut() {
+                    m.insert(key.clone(), value.clone());
                 }
             }
             None => {}

@@ -5,6 +5,7 @@ pub mod assets;
 pub mod gpu;
 pub mod layers;
 pub mod material;
+pub mod particles;
 pub mod video;
 
 pub use assets::Assets;

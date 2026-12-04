@@ -41,8 +41,8 @@ fn main() {
     img.save(out).expect("save PNG");
     println!("{} — {}×{} on {}, {} layers drawn, {} skipped", project.title, width, height, gpu.adapter_name, layers.quads.len(), layers.skipped.len());
     println!(
-        "  {} layers with their own shader, {} with the simple shader; {} effect passes, {} skipped",
-        report.material_draws, report.fallback_draws, report.effect_passes, report.effect_passes_skipped
+        "  {} layers with their own shader, {} with the simple shader; {} effect passes, {} skipped; {} particles",
+        report.material_draws, report.fallback_draws, report.effect_passes, report.effect_passes_skipped, report.particle_sprites
     );
     for e in &report.errors {
         println!("  shader not usable yet: {}", e.lines().next().unwrap_or(""));

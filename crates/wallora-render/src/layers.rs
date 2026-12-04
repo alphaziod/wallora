@@ -11,6 +11,9 @@ pub enum Blend {
     Normal,
     Translucent,
     Additive,
+    /// Particles that refract: the background under them is multiplied by their colour
+    /// (engine `REFRACT` combo; the distortion itself is not done yet).
+    Refract,
 }
 
 /// Decoded image ready for upload, plus the useful area (in 0..1) inside it.
@@ -19,6 +22,10 @@ pub struct Image {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub uv: [f32; 4],
+    /// Sprite-sheet frames: texture region and duration in seconds (empty for a still image).
+    pub frames: Vec<([f32; 4], f32)>,
+    /// Engine pixel format code (`TEXnFORMAT`): 8 = RG88, 9 = R8 need converting by the shader.
+    pub format: u32,
 }
 
 /// One pass of an effect, fully resolved (material + effect file + scene overrides).
@@ -77,6 +84,8 @@ pub struct Quad {
     pub transform: [f32; 6],
     pub size: [f32; 2],
     pub effects: Vec<EffectChain>,
+    /// Particle layer: sprites to draw with `image` (instead of the quad).
+    pub sprites: Option<Vec<crate::particles::Sprite>>,
 }
 
 pub struct Layers {
@@ -213,7 +222,7 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
     if t.is_video() {
         let data = mip.data().map_err(|e| e.to_string())?;
         let (width, height, rgba) = crate::video::Video::from_bytes(&data)?.frame_at(time as f64)?;
-        return Ok(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0] });
+        return Ok(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
     }
     let (width, height, rgba) = match t.encoding {
         Encoding::Raw => (mip.width, mip.height, mip.rgba(t.format).map_err(|e| e.to_string())?),
@@ -225,19 +234,111 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
     };
     let (iw, ih) = t.image_size;
     let mut uv = [0.0, 0.0, (iw as f32 / width as f32).min(1.0), (ih as f32 / height as f32).min(1.0)];
-    // Sprite sheet: show the first frame.
-    if let Some(f) = t.animation.as_ref().and_then(|a| a.frames.first()) {
-        uv = [f.x / width as f32, f.y / height as f32, (f.x + f.width) / width as f32, (f.y + f.height) / height as f32];
+    // Sprite sheet: keep every frame, show the first one on still layers.
+    let frames: Vec<([f32; 4], f32)> = t
+        .animation
+        .as_ref()
+        .map(|a| {
+            a.frames
+                .iter()
+                .map(|f| {
+                    let (w, h) = (width as f32, height as f32);
+                    ([f.x / w, f.y / h, (f.x + f.width) / w, (f.y + f.height) / h], f.duration)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(f) = frames.first() {
+        uv = f.0;
     }
-    Ok(Image { width, height, rgba, uv })
+    let format = if matches!(t.encoding, Encoding::Raw) { t.format.code() } else { 0 };
+    Ok(Image { width, height, rgba, uv, frames, format })
 }
 
 const WHITE: &str = "\0white";
 
+/// A particle system as a layer of sprites, simulated up to `time`.
+#[allow(clippy::too_many_arguments)]
+fn particle_layer(
+    o: &Object,
+    index: usize,
+    def: Json,
+    overrides: Option<&Json>,
+    assets: &Assets,
+    images: &mut Vec<Image>,
+    cache: &mut HashMap<String, Option<usize>>,
+    m: Affine,
+    time: f32,
+) -> Result<Quad, &'static str> {
+    let system = crate::particles::System::new(def, overrides);
+    let pass = assets
+        .json(&system.material)
+        .and_then(|m| m.get("passes")?.get(0).cloned())
+        .ok_or("particle material missing")?;
+    let blend = match pass.get("blending").and_then(Json::as_str) {
+        Some("additive") => Blend::Additive,
+        Some("normal") | Some("disabled") => Blend::Translucent,
+        _ => Blend::Translucent,
+    };
+    let refract = pass.get("combos").and_then(|c| c.get("REFRACT")).and_then(Json::as_i64).unwrap_or(0) != 0;
+    let blend = if refract { Blend::Refract } else { blend };
+    // g_Overbright multiplies the particle colour.
+    let overbright = pass
+        .get("constantshadervalues")
+        .and_then(|c| c.get("ui_editor_properties_overbright").or_else(|| c.get("g_Overbright")))
+        .and_then(|v| v.as_f64().or_else(|| v.get("value").and_then(Json::as_f64)))
+        .unwrap_or(1.0) as f32;
+    let tex = pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).unwrap_or(WHITE).to_string();
+    let mut image = load(images, cache, assets, &tex, time).ok_or("particle texture unreadable")?;
+    // Our sprite shader does not convert one- and two-channel textures: do what the engine's
+    // ConvertTexture0Format does (R8 → white with alpha = r; RG88 → grey r with alpha = g).
+    if matches!(images[image].format, 8 | 9) {
+        let src = &images[image];
+        let rgba: Vec<u8> = src
+            .rgba
+            .as_chunks::<4>().0.iter()
+            .flat_map(|p| if src.format == 9 { [255, 255, 255, p[0]] } else { [p[0], p[0], p[0], p[1]] })
+            .collect();
+        let converted = Image { rgba, format: 0, frames: src.frames.clone(), ..*src };
+        images.push(converted);
+        image = images.len() - 1;
+    }
+    let img = &images[image];
+    let frames: Vec<[f32; 4]> = img.frames.iter().map(|f| f.0).collect();
+    let times: Vec<f32> = img.frames.iter().map(|f| f.1).collect();
+    let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+    let mut sprites = system.sprites(time, (o.id as u64) << 8 ^ index as u64 ^ 0x5eed, &m, scale, &frames, &times);
+    for sp in &mut sprites {
+        for c in &mut sp.color[..3] {
+            *c *= overbright;
+        }
+    }
+    let uv = if frames.is_empty() { img.uv } else { [0.0, 0.0, 1.0, 1.0] };
+    Ok(Quad {
+        name: o.name.clone(),
+        id: o.id,
+        passthrough: false,
+        copy_background: true,
+        corners: [[0.0; 2]; 4],
+        uv,
+        color: [1.0; 4],
+        blend,
+        image,
+        shader: String::new(),
+        combos: BTreeMap::new(),
+        textures: Vec::new(),
+        constants: BTreeMap::new(),
+        transform: m,
+        size: [0.0, 0.0],
+        effects: Vec::new(),
+        sprites: Some(sprites),
+    })
+}
+
 fn load(images: &mut Vec<Image>, cache: &mut HashMap<String, Option<usize>>, assets: &Assets, name: &str, time: f32) -> Option<usize> {
     *cache.entry(name.to_string()).or_insert_with(|| {
         let img = if name == WHITE {
-            Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0] })
+            Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 })
         } else {
             match assets.get(&format!("materials/{name}.tex")) {
                 Some(b) => decode_texture(&b, time),
@@ -282,6 +383,41 @@ impl Layers {
         };
 
         for o in &scene.objects {
+            if o.kind() == ObjectKind::Particle {
+                let (m, visible) = world(o);
+                if visible {
+                    let overrides = o.instanceoverride.as_ref().and_then(Json::as_object).map(|m| {
+                        Json::Object(
+                            m.iter()
+                                .map(|(k, v)| {
+                                    let r = serde_json::from_value::<Live>(v.clone()).map(|l| l.resolve(user)).unwrap_or_else(|_| v.clone());
+                                    (k.clone(), r)
+                                })
+                                .collect(),
+                        )
+                    });
+                    let def = o.particle.as_deref().and_then(|p| assets.json(p));
+                    let mut systems = Vec::new();
+                    if let Some(def) = def {
+                        // Child systems (`children`) are drawn under their parent at the same place.
+                        for c in def.get("children").and_then(Json::as_array).into_iter().flatten() {
+                            if let Some(cd) = c.get("name").and_then(Json::as_str).and_then(|n| assets.json(n)) {
+                                systems.push(cd);
+                            }
+                        }
+                        systems.push(def);
+                    } else {
+                        out.skipped.push((o.name.clone(), "particle file missing"));
+                    }
+                    for (k, def) in systems.into_iter().enumerate() {
+                        match particle_layer(o, k, def, overrides.as_ref(), assets, &mut out.images, &mut cache, m, time) {
+                            Ok(q) => out.quads.push(q),
+                            Err(why) => out.skipped.push((o.name.clone(), why)),
+                        }
+                    }
+                }
+                continue;
+            }
             if o.kind() != ObjectKind::Image {
                 if o.kind() != ObjectKind::Group {
                     out.skipped.push((o.name.clone(), "not an image layer yet"));
@@ -369,6 +505,13 @@ impl Layers {
                 shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
                 combos: {
                     let mut c: BTreeMap<String, i64> = obj("combos").into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
+                    // Texture formats the shader converts itself (RG88, R8…), as the engine sets them.
+                    for (slot, idx) in std::iter::once((0u32, image)).chain(textures.iter().copied()) {
+                        let f = out.images[idx].format;
+                        if f != 0 {
+                            c.entry(format!("TEX{slot}FORMAT")).or_insert(f as i64);
+                        }
+                    }
                     // Layer blend mode (screen, add, multiply…): applied by the shader against the scene so far.
                     if let Some(mode) = o.other.get("colorBlendMode").and_then(Json::as_i64).filter(|&m| m != 0) {
                         c.insert("BLENDMODE".into(), mode);
@@ -380,6 +523,7 @@ impl Layers {
                 transform: m,
                 size: [w, h],
                 effects: effects(o, assets, user, &mut out.skipped),
+                sprites: None,
             });
         }
         out

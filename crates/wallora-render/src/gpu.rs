@@ -24,6 +24,11 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @lo
 @group(0) @binding(0) var t: texture_2d<f32>;
 @group(0) @binding(1) var s: sampler;
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> { return textureSample(t, s, i.uv) * i.col; }
+// Refracting particle: multiplies what is under it by its colour, weighted by its alpha.
+@fragment fn fs_refract(i: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(t, s, i.uv) * i.col;
+    return vec4<f32>(vec3<f32>(1.0 - c.a) + c.a * c.rgb, 1.0);
+}
 "#;
 
 #[repr(C)]
@@ -43,6 +48,7 @@ pub struct Report {
     pub fallback_draws: usize,
     pub effect_passes: usize,
     pub effect_passes_skipped: usize,
+    pub particle_sprites: usize,
     pub errors: Vec<String>,
 }
 
@@ -220,6 +226,10 @@ fn blend_state(b: Blend) -> Option<wgpu::BlendState> {
             },
             alpha: wgpu::BlendComponent::OVER,
         }),
+        Blend::Refract => Some(wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        }),
     }
 }
 
@@ -296,7 +306,7 @@ struct Frame<'a> {
     composites: HashMap<i64, Bound>,
     referenced: HashSet<i64>,
     simple_layout: wgpu::BindGroupLayout,
-    simple: [wgpu::RenderPipeline; 3],
+    simple: [wgpu::RenderPipeline; 4],
     report: Report,
 }
 
@@ -346,7 +356,7 @@ impl<'a> Frame<'a> {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs"),
+                    entry_point: Some(if blend == Blend::Refract { "fs_refract" } else { "fs" }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: blend_state(blend), write_mask: wgpu::ColorWrites::ALL })],
                 }),
@@ -379,7 +389,7 @@ impl<'a> Frame<'a> {
                 .flat_map(|p| p.textures.values())
                 .filter_map(|n| composite_id(n))
                 .collect(),
-            simple: [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive)],
+            simple: [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive), pipeline(Blend::Refract)],
             simple_layout,
             report: Report::default(),
         }
@@ -618,8 +628,47 @@ impl<'a> Frame<'a> {
         if current == 0 { a } else { b }
     }
 
+    /// Draws a particle layer: all its sprites in one call, with our textured-quad shader.
+    fn draw_sprites(&mut self, q: &Quad, sprites: &[crate::particles::Sprite], target: &Target) {
+        if sprites.is_empty() {
+            return;
+        }
+        let (sw, sh) = (self.layers.width as f32, self.layers.height as f32);
+        let mut verts = Vec::with_capacity(sprites.len() * 6);
+        for sp in sprites {
+            let [u0, v0, u1, v1] = sp.uv;
+            let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+            let v = |i: usize| Vertex { pos: [sp.corners[i][0] / sw * 2.0 - 1.0, sp.corners[i][1] / sh * 2.0 - 1.0], uv: uvs[i], color: sp.color };
+            verts.extend_from_slice(&[v(0), v(1), v(2), v(0), v(2), v(3)]);
+        }
+        let d = &self.gpu.device;
+        let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.simple_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.images[q.image].view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut p = pass(&mut enc, &target.view, None);
+            p.set_pipeline(&self.simple[q.blend as usize]);
+            p.set_bind_group(0, &bg, &[]);
+            p.set_vertex_buffer(0, vb.slice(..));
+            p.draw(0..verts.len() as u32, 0..1);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        self.report.particle_sprites += sprites.len();
+    }
+
     /// Places a layer in the scene.
     fn draw_layer(&mut self, q: &Quad, target: &Target) {
+        if let Some(sprites) = &q.sprites {
+            self.draw_sprites(q, sprites, target);
+            return;
+        }
         let buffered = self.assets.is_some() && (!q.effects.is_empty() || q.passthrough || self.referenced.contains(&q.id));
         if q.passthrough && !buffered {
             return;

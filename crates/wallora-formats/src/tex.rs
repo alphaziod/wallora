@@ -45,6 +45,20 @@ impl PixelFormat {
             other => Self::Unknown(other),
         }
     }
+
+    /// The engine's code (also the value of the shaders' `TEXnFORMAT` combos).
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Rgba8 => 0,
+            Self::Bc3 => 4,
+            Self::Bc2 => 6,
+            Self::Bc1 => 7,
+            Self::Rg8 => 8,
+            Self::R8 => 9,
+            Self::Bc7 => 12,
+            Self::Unknown(c) => c,
+        }
+    }
 }
 
 /// How the mip data are stored.
