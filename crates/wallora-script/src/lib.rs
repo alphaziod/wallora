@@ -18,7 +18,12 @@ enum Target {
     Constant { object: usize, effect: usize, pass: usize, key: String },
     /// A particle `instanceoverride` value (rate, count, size…).
     Override { object: usize, key: String },
+    /// A text layer property kept as raw JSON (`pointsize`, `horizontalalign`…).
+    Other { object: usize, key: &'static str },
 }
+
+/// Text layer properties scripts change (clock and date layouts move their text around).
+const OTHER_FIELDS: [&str; 3] = ["pointsize", "horizontalalign", "verticalalign"];
 
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -127,6 +132,15 @@ fn collect(scene: &Scene, user: &UserValues, opts: &Options) -> (Vec<Target>, Op
                 }
             }
         }
+        for k in OTHER_FIELDS {
+            let Some(l) = o.other.get(k).and_then(|v| serde_json::from_value::<Live>(v.clone()).ok()) else { continue };
+            fields.insert(k.into(), l.resolve(user));
+            if let Some(s) = &l.script {
+                targets.push(Target::Other { object: i, key: k });
+                scripts.push(json!({"layer": o.id, "field": k, "value": l.resolve(user),
+                    "properties": script_properties(&s.properties, user), "source": s.source}));
+            }
+        }
         for (k, v) in o.instanceoverride.as_ref().and_then(Json::as_object).into_iter().flatten() {
             let Ok(l) = serde_json::from_value::<Live>(v.clone()) else { continue };
             if let Some(s) = &l.script {
@@ -177,6 +191,8 @@ fn write_back(scene: &mut Scene, targets: &[Target], out: &Json, outcome: &mut O
         for (k, v) in l["fields"].as_object().into_iter().flatten() {
             if let Some(slot) = field_mut(o, k) {
                 set(slot, v.clone());
+            } else if OTHER_FIELDS.contains(&k.as_str()) {
+                o.other.insert(k.clone(), v.clone());
             }
         }
         for change in l["effects"].as_array().into_iter().flatten() {
@@ -213,6 +229,9 @@ fn write_back(scene: &mut Scene, targets: &[Target], out: &Json, outcome: &mut O
                 if let Some(l) = slot {
                     consts.insert(key.clone(), l);
                 }
+            }
+            Some(Target::Other { object, key }) => {
+                scene.objects[*object].other.insert((*key).to_string(), value.clone());
             }
             Some(Target::Override { object, key }) => {
                 if let Some(Json::Object(m)) = scene.objects[*object].instanceoverride.as_mut() {

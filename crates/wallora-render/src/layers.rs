@@ -305,14 +305,16 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
         halign: crate::text::Align::horizontal(other(o, "horizontalalign", user).as_ref().and_then(Json::as_str).unwrap_or("center")),
         valign: crate::text::Align::vertical(other(o, "verticalalign", user).as_ref().and_then(Json::as_str).unwrap_or("center")),
         shadow,
+        fit: !other(o, "limitwidth", user).and_then(|v| v.as_bool()).unwrap_or(false),
     };
     // Rasterised once per distinct text (a clock changes once a minute).
     let key = format!(
-        "{font_name}|{text}|{}|{size:?}|{padding}|{:?}|{:?}|{}",
+        "{font_name}|{text}|{}|{size:?}|{padding}|{:?}|{:?}|{}|{}",
         layout.points,
         layout.halign,
         layout.valign,
-        layout.shadow.as_ref().map(|s| format!("{:?}{:?}{}{}", s.color, s.offset, s.opacity, s.size)).unwrap_or_default()
+        layout.shadow.as_ref().map(|s| format!("{:?}{:?}{}{}", s.color, s.offset, s.opacity, s.size)).unwrap_or_default(),
+        layout.fit
     );
     let image = match cache.texts.get(&key) {
         Some(&i) => i,
@@ -327,6 +329,11 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
     };
     let (w, h) = (cache.images[image].width, cache.images[image].height);
     let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+    // A fitted text is anchored at the origin by its alignment (scene y goes up: a text aligned
+    // to its top hangs below the origin).
+    let (dx, dy) = if layout.fit { (layout.halign.anchor(w as f32), -layout.valign.anchor(h as f32)) } else { (0.0, 0.0) };
+    // The shift goes into the transform itself: materials place the quad from it, not from the corners.
+    let m = mul(&m, &[1.0, 0.0, 0.0, 1.0, dx, dy]);
     let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];
     let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
     let k = o.brightness.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);

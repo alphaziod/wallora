@@ -444,13 +444,27 @@ fn source_label(s: Source) -> &'static str {
 }
 
 /// Loads a preview off the main thread into `picture`.
+/// An animated preview's middle frame: many start with a fade from black (a black first frame).
+fn gif_middle(path: &Path) -> Option<gdk::Texture> {
+    use image::AnimationDecoder;
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")) {
+        return None;
+    }
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let frames = image::codecs::gif::GifDecoder::new(file).ok()?.into_frames().collect_frames().ok()?;
+    let frame = frames.get(frames.len() / 2)?.buffer();
+    let (w, h) = frame.dimensions();
+    let bytes = glib::Bytes::from(frame.as_raw());
+    Some(gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4).upcast())
+}
+
 fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>) {
     picture.set_paintable(None::<&gdk::Paintable>);
     let Some(path) = path else { return };
     let picture = picture.downgrade();
     glib::spawn_future_local(async move {
         let p = path.clone();
-        let tex = gio::spawn_blocking(move || gdk::Texture::from_filename(&p).ok()).await.ok().flatten();
+        let tex = gio::spawn_blocking(move || gif_middle(&p).or_else(|| gdk::Texture::from_filename(&p).ok())).await.ok().flatten();
         if let (Some(picture), Some(tex)) = (picture.upgrade(), tex) {
             picture.set_paintable(Some(&tex));
         }

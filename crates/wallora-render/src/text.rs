@@ -30,6 +30,15 @@ impl Align {
             _ => Self::Center,
         }
     }
+    /// Where the box's centre sits from the origin, for a box `len` long anchored by this
+    /// alignment (start: the box begins at the origin).
+    pub fn anchor(self, len: f32) -> f32 {
+        match self {
+            Self::Start => len / 2.0,
+            Self::Center => 0.0,
+            Self::End => -len / 2.0,
+        }
+    }
     fn offset(self, room: f32) -> f32 {
         match self {
             Self::Start => 0.0,
@@ -57,6 +66,9 @@ pub struct Layout<'a> {
     pub halign: Align,
     pub valign: Align,
     pub shadow: Option<Shadow>,
+    /// `limitwidth` off: the box is the text itself (the saved `size` is only what the editor
+    /// last measured), and the alignment says where the text sits against the origin.
+    pub fit: bool,
 }
 
 /// A font file: from the wallpaper, or `systemfont_<name>` through fontconfig.
@@ -94,8 +106,8 @@ pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
         .collect();
     let block_h = line_h * lines.len() as f32;
     // The saved box fits the text the editor showed; a longer text (a clock, a date) grows it.
-    let bw = l.size[0].max(widths.iter().copied().fold(0.0, f32::max).ceil());
-    let bh = l.size[1].max(block_h.ceil());
+    let text_w = widths.iter().copied().fold(0.0, f32::max).ceil();
+    let (bw, bh) = if l.fit { (text_w.max(1.0), block_h.ceil().max(1.0)) } else { (l.size[0].max(text_w), l.size[1].max(block_h.ceil())) };
     let (w, h) = ((bw + 2.0 * l.padding).ceil().max(1.0) as usize, (bh + 2.0 * l.padding).ceil().max(1.0) as usize);
     let mut cover = vec![0.0f32; w * h];
     let top = l.padding + l.valign.offset(bh - block_h);

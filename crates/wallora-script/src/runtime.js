@@ -150,7 +150,7 @@ const console = {
 };
 console.info = console.log; console.warn = console.log; console.error = console.log; console.debug = console.log;
 
-const shared = {};
+var shared = {}; // `var`: scripts may replace it (`shared = {…}`), as in Wallpaper Engine
 const localStorage = {
 	LOCATION_GLOBAL: 0, LOCATION_SCREEN: 1,
 	get(k) { return __store[k]; },
@@ -298,7 +298,7 @@ function __makeLayer(desc) {
 	});
 	layer.__effects = effects;
 	layer.__initial = {};
-	for (const k of ['origin', 'scale', 'angles', 'alpha', 'visible', 'color', 'text', 'brightness', 'size']) {
+	for (const k of ['origin', 'scale', 'angles', 'alpha', 'visible', 'color', 'text', 'brightness', 'size', 'pointsize', 'horizontalalign', 'verticalalign']) {
 		if (layer[k] !== undefined) layer.__initial[k] = __toJson(layer[k]);
 	}
 	return layer;
