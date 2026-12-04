@@ -114,6 +114,47 @@ fn frame_at(anim: &Animation, time: f32, rate: f32) -> f32 {
 /// the useful area of a padded texture.
 pub fn pose(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f32, uv_scale: [f32; 2]) -> Option<PuppetMesh> {
     let mesh = model.meshes.first()?;
+    let (rest, posed) = bones(model, layers, user, time);
+    let skin: Vec<M4> = rest.iter().zip(&posed).map(|(r, p)| mul(p, &inverse_affine(r))).collect();
+
+    let mut positions = Vec::with_capacity(mesh.vertices.len());
+    let mut uvs = Vec::with_capacity(mesh.vertices.len());
+    for v in &mesh.vertices {
+        let [x, y, z] = v.position;
+        let total: f32 = v.weights.iter().sum();
+        let (mut px, mut py) = (0.0, 0.0);
+        if skin.is_empty() || total <= 0.0 {
+            px = x;
+            py = y;
+        } else {
+            for (&b, &w) in v.bones.iter().zip(&v.weights) {
+                if w <= 0.0 {
+                    continue;
+                }
+                let m = skin.get(b as usize).unwrap_or(&IDENTITY);
+                px += w / total * (m[0] * x + m[4] * y + m[8] * z + m[12]);
+                py += w / total * (m[1] * x + m[5] * y + m[9] * z + m[13]);
+            }
+        }
+        positions.push([px, py]);
+        uvs.push([v.uv[0] * uv_scale[0], v.uv[1] * uv_scale[1]]);
+    }
+    Some(PuppetMesh { positions, uvs, indices: mesh.indices.iter().map(|&i| i as u32).collect() })
+}
+
+/// Where the attachment point `name` of the puppet is at `time`, as a 2D affine transform
+/// (`[a, b, c, d, tx, ty]`, layer pixels from the layer centre, y up): layers attached to it
+/// (an object's `attachment`) are placed in that frame, so they follow the animated bone.
+pub fn attachment(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f32, name: &str) -> Option<[f32; 6]> {
+    let a = model.attachments.iter().find(|a| a.name == name)?;
+    let (_, posed) = bones(model, layers, user, time);
+    let bone = posed.get(a.bone as usize).copied().unwrap_or(IDENTITY);
+    let m = mul(&bone, &a.matrix);
+    Some([m[0], m[1], m[4], m[5], m[12], m[13]])
+}
+
+/// Rest and posed world matrices of every bone at `time`.
+fn bones(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f32) -> (Vec<M4>, Vec<M4>) {
     let skeleton = model.skeleton.as_ref();
     let bones = skeleton.map(|s| s.bones.as_slice()).unwrap_or_default();
 
@@ -142,31 +183,7 @@ pub fn pose(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f
             }
         }
     }
-    let skin: Vec<M4> = rest.iter().zip(&posed).map(|(r, p)| mul(p, &inverse_affine(r))).collect();
-
-    let mut positions = Vec::with_capacity(mesh.vertices.len());
-    let mut uvs = Vec::with_capacity(mesh.vertices.len());
-    for v in &mesh.vertices {
-        let [x, y, z] = v.position;
-        let total: f32 = v.weights.iter().sum();
-        let (mut px, mut py) = (0.0, 0.0);
-        if skin.is_empty() || total <= 0.0 {
-            px = x;
-            py = y;
-        } else {
-            for (&b, &w) in v.bones.iter().zip(&v.weights) {
-                if w <= 0.0 {
-                    continue;
-                }
-                let m = skin.get(b as usize).unwrap_or(&IDENTITY);
-                px += w / total * (m[0] * x + m[4] * y + m[8] * z + m[12]);
-                py += w / total * (m[1] * x + m[5] * y + m[9] * z + m[13]);
-            }
-        }
-        positions.push([px, py]);
-        uvs.push([v.uv[0] * uv_scale[0], v.uv[1] * uv_scale[1]]);
-    }
-    Some(PuppetMesh { positions, uvs, indices: mesh.indices.iter().map(|&i| i as u32).collect() })
+    (rest, posed)
 }
 
 #[cfg(test)]

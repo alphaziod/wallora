@@ -563,8 +563,24 @@ impl Layers {
 
         let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
         let parallax = cache.parallax(scene, user, (width, height), time);
+        // Layers attached to a puppet's attachment point (`attachment`): that point's frame, in
+        // the parent layer's pixels, for this frame of the parent's animation.
+        let mut attached: HashMap<i64, Affine> = HashMap::new();
+        for o in &scene.objects {
+            let (Some(name), Some(pid)) = (o.other.get("attachment").and_then(Json::as_str), o.parent) else { continue };
+            let Some(parent) = by_id.get(&pid) else { continue };
+            let puppet = parent.image.as_deref().and_then(|p| assets.json(p)).and_then(|m| m.get("puppet").and_then(Json::as_str).map(str::to_owned));
+            if let Some(mdl) = puppet.and_then(|p| cache.model(assets, &p))
+                && let Some(a) = crate::puppet::attachment(&mdl, &parent.animationlayers, user, time, name)
+            {
+                attached.insert(o.id, a);
+            }
+        }
         let world = |o: &Object| {
             let mut m = local(o, user);
+            if let Some(a) = attached.get(&o.id) {
+                m = mul(a, &m);
+            }
             let mut visible = o.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true);
             let mut root = o;
             let mut p = o.parent;
@@ -572,6 +588,9 @@ impl Layers {
             while let (Some(id), true) = (p, guard < 64) {
                 let Some(parent) = by_id.get(&id) else { break };
                 m = mul(&local(parent, user), &m);
+                if let Some(a) = attached.get(&parent.id) {
+                    m = mul(a, &m);
+                }
                 visible &= parent.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true);
                 root = parent;
                 p = parent.parent;
