@@ -58,12 +58,16 @@ A=~/.local/share/wallora/assets
 
 ## The tools (all offscreen)
 
-1. **What the engine saw**: `target/release/wallora-report "$W" --text | head -120`
-   Look at `resource_issues` (missing/unreadable files), `script_errors`, `skipped_effect_passes`,
-   `shader_refusals`, `ignored_objects`.
-2. **The report of the user's real run** (if they applied the wallpaper):
-   `~/.cache/wallora/reports/$ID.json`. Its `engine.performance` has `fps` and `cpu_ms_per_frame`
-   (slowness), and where each layer landed on their screens.
+1. **What the engine saw**: `target/release/wallora-report "$W" --text | head -150`
+   Start with **FINDINGS**: the known causes Wallora spots itself (video textures, frames of 0 s,
+   strong parallax, layers drawn off screen, pictures to choose, sounds, 3D, script errors,
+   slowness). Then TEXTURES (one line each: format, size, flags), ENGINE (`resource_issues`,
+   `script_errors`, `skipped_effect_passes`, `shader_refusals`, `ignored_objects`) and LAYERS (one
+   line each: position, size, depth, blend, effects, and where it lands on each screen, `OFF SCREEN`
+   included). When the user played the wallpaper, layers and speed come from their real screens.
+   Several folders give one report (`wallora-report DIR1 DIR2 … --text`), the machine once.
+2. **The user's own report**: often already pasted in the issue (« Créer le rapport » in the app).
+   Read its FINDINGS before running anything.
 3. **A render, with the list of layers drawn**:
    `target/release/wallora-snapshot "$W" /tmp/x/out.png --assets $A --width 1280 --time 3 --verbose`
    Each `drawn:` line gives the layer name, blend mode and its four corners in scene pixels; the

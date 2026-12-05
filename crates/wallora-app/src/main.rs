@@ -455,6 +455,16 @@ fn build(app: &adw::Application) {
     let delete = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Supprimer cette collection (les fonds restent sur le disque)").css_classes(["flat"]).visible(false).build();
     search_row.append(&rename);
     search_row.append(&delete);
+    // « À signaler » only: one report for every wallpaper of the list (the machine written once).
+    let report_all = gtk::Button::builder()
+        .label("Créer le rapport")
+        .tooltip_text("Un seul rapport pour tous les fonds de cette liste, à relire puis copier dans ton signalement")
+        .css_classes(["suggested-action", "pill"])
+        .visible(false)
+        .build();
+    search_row.append(&report_all);
+    // The wallpapers shown in « À signaler » (folder, title), for « Créer le rapport ».
+    let listed: Rc<RefCell<Vec<(PathBuf, String)>>> = Rc::default();
     search_row.append(&search);
     search_row.append(&count);
 
@@ -623,6 +633,7 @@ fn build(app: &adw::Application) {
     // else the first.
     let reload: Rc<dyn Fn()> = {
         let (ui, flow, stack, empty, inspector, update_count, update_menu) = (ui.clone(), flow.clone(), stack.clone(), empty.clone(), inspector.clone(), update_count.clone(), update_menu.clone());
+        let (report_all, listed) = (report_all.clone(), listed.clone());
         Rc::new(move || {
             let content = settings::Content::load();
             let shelves = collections::load();
@@ -659,6 +670,11 @@ fn build(app: &adw::Application) {
             for w in &library {
                 flow.append(&card(w, blur && w.is_mature()));
             }
+            // Reports are made from « À signaler » only.
+            let bugs_view = view == View::Bugs;
+            *listed.borrow_mut() = if bugs_view { library.iter().map(|w| (w.dir.clone(), w.title.clone())).collect() } else { Vec::new() };
+            report_all.set_visible(bugs_view && !library.is_empty());
+            inspector.copy.set_visible(bugs_view);
             if library.is_empty() && hidden > 0 {
                 empty.set_title("Aucun fond à afficher");
                 empty.set_description(Some(HIDDEN_HINT));
@@ -844,9 +860,15 @@ fn build(app: &adw::Application) {
             chrome2.iter().for_each(|w| w.set_visible(true));
         });
         pages.add_named(&widget, Some("report"));
-        let (title, folder, pages) = (inspector.title.clone(), inspector.folder.clone(), pages.clone());
+        let (title, folder, pages3, chrome3, report3) = (inspector.title.clone(), inspector.folder.clone(), pages.clone(), chrome.clone(), report.clone());
         inspector.copy.connect_clicked(move |_| {
-            report.show(Path::new(folder.text().as_str()), &title.text());
+            report3.show(&[(PathBuf::from(folder.text().as_str()), title.text().to_string())]);
+            pages3.set_visible_child_name("report");
+            chrome3.iter().for_each(|w| w.set_visible(false));
+        });
+        let listed = listed.clone();
+        report_all.connect_clicked(move |_| {
+            report.show(&listed.borrow());
             pages.set_visible_child_name("report");
             chrome.iter().for_each(|w| w.set_visible(false));
         });

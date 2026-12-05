@@ -12,11 +12,13 @@ use wallora_render::{Assets, Gpu, Layers, Renderer};
 use wallora_scene::{Project, Scene, from_slice};
 
 const SNAPSHOT_USAGE: &str = "wallora-snapshot WALLPAPER_DIR OUT.png [--assets DIR] [--width N] [--time SECONDS] [--no-scripts] [--simple] [--verbose] [--report FILE]";
-const REPORT_USAGE: &str = "wallora-report WALLPAPER_DIR [--out FILE] [--text]\n       wallora-report --from SAVED.json [--out FILE] [--text]";
+const REPORT_USAGE: &str = "wallora-report WALLPAPER_DIR... [--out FILE] [--text]   (several folders: one report, the machine once)\n       wallora-report --from SAVED.json [--out FILE] [--text]";
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Args {
     dir: PathBuf,
+    /// `wallora-report` only: every wallpaper folder given (one combined report).
+    dirs: Vec<PathBuf>,
     image: Option<PathBuf>,
     assets: Option<PathBuf>,
     report: Option<PathBuf>,
@@ -84,6 +86,9 @@ impl Args {
             };
         }
         options.dir = paths.next().ok_or("wallpaper directory is required")?;
+        if report_only {
+            options.dirs = std::iter::once(options.dir.clone()).chain(paths.by_ref()).collect();
+        }
         if !report_only {
             options.image = Some(paths.next().ok_or("PNG output path is required")?);
         }
@@ -113,15 +118,45 @@ pub fn main(reader: Reader) {
         eprintln!("{error}\nusage: {usage}");
         std::process::exit(2);
     });
-    if let Err(error) = run(options, reader) {
-        eprintln!("{error}");
-        std::process::exit(1);
+    if options.dirs.len() > 1 {
+        // One report for several wallpapers: one that fails is listed with its error.
+        let reports: Vec<_> = options
+            .dirs
+            .iter()
+            .map(|dir| {
+                let one = Args { dir: dir.clone(), ..options.clone() };
+                match run(one, reader) {
+                    Ok(Some(report)) => report,
+                    Ok(None) => DiagnosticReport::failed(dir, "no report"),
+                    Err(error) => DiagnosticReport::failed(dir, &error.to_string()),
+                }
+            })
+            .collect();
+        if let Err(error) = emit_all(&reports, &options) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    match run(options.clone(), reader) {
+        Ok(Some(report)) => {
+            if let Err(error) = emit(&report, &options) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run(options: Args, reader: Reader) -> Result<(), Box<dyn std::error::Error>> {
+/// The report asked for (`None` for a plain snapshot without `--report`).
+fn run(options: Args, reader: Reader) -> Result<Option<DiagnosticReport>, Box<dyn std::error::Error>> {
     if let Some(from) = &options.from {
-        return emit(&DiagnosticReport::load(from)?, &options);
+        return Ok(Some(DiagnosticReport::load(from)?));
     }
     let report_only = matches!(reader, Reader::Report);
     let make_report = options.report.is_some() || report_only;
@@ -274,10 +309,28 @@ fn run(options: Args, reader: Reader) -> Result<(), Box<dyn std::error::Error>> 
             screens: Vec::new(),
             outputs: vec![RenderTarget::image((width, height), options.simple)],
         };
-        let report = DiagnosticReport::collect(
+        let mut report = DiagnosticReport::collect(
             &source, &privacy, &assets, &machine, &sample, &user, &engine,
         );
-        emit(&report, &options)?;
+        if report_only {
+            report.merge_saved();
+        }
+        return Ok(Some(report));
+    }
+    Ok(None)
+}
+
+/// Several reports: the combined text, or a JSON array.
+fn emit_all(reports: &[DiagnosticReport], options: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = if options.text {
+        DiagnosticReport::combined(reports)
+    } else {
+        let all: Result<Vec<_>, _> = reports.iter().map(DiagnosticReport::json).collect();
+        format!("[{}]", all?.join(","))
+    };
+    match &options.report {
+        Some(output) => crate::write_atomic(output, bytes.as_bytes())?,
+        None => io::stdout().lock().write_all(bytes.as_bytes())?,
     }
     Ok(())
 }

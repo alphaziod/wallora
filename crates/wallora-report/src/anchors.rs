@@ -35,6 +35,13 @@ impl RenderTarget {
     }
 }
 
+/// `cameraparallaxamount` when the camera parallax is on (layers then move with the pointer).
+fn camera_parallax(scene: &Scene, user: &UserValues) -> Option<f64> {
+    let get = |key| scene.general.get(key).map(|v| v.resolve(user));
+    get("cameraparallax").and_then(|v| v.as_bool()).filter(|on| *on)?;
+    Some(get("cameraparallaxamount").and_then(|v| v.as_f64()).unwrap_or(0.5))
+}
+
 pub(crate) fn anchors(
     assets: &Assets,
     scene: &Scene,
@@ -129,6 +136,7 @@ pub(crate) fn anchors(
     (
         json!({
             "scene_size": source_size, "projection": projection, "render_projection": "orthographic",
+            "camera_parallax": camera_parallax(scene, user),
             "outputs": output_info, "objects": objects,
         }),
         counts,

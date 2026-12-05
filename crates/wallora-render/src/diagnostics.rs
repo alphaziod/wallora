@@ -1,6 +1,6 @@
 //! Observations from the renderer, shared by live and offscreen reports.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub struct Cover {
@@ -112,8 +112,47 @@ pub struct ResourceIssue {
     pub reason: &'static str,
 }
 
+/// What a texture is, read from its header (for the diagnostic report).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureInfo {
+    /// Engine pixel format code (0 RGBA8888, 4 DXT5, 6 DXT3, 7 DXT1, 8 RG88, 9 R8).
+    pub format: u32,
+    pub flags: u32,
+    /// Stored size, and the picture inside it (textures are often padded to a power of two).
+    pub size: [u32; 2],
+    pub image: [u32; 2],
+    /// Sprite-sheet frames and their total duration in seconds (animated textures only).
+    pub frames: Option<(usize, f32)>,
+}
+
+impl TextureInfo {
+    fn read(data: &[u8]) -> Option<Self> {
+        let word = |i: usize| data.get(18 + 4 * i..22 + 4 * i).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let flags = word(1)?;
+        let frames = (flags & wallora_formats::tex::flags::ANIMATED != 0)
+            .then(|| wallora_formats::tex::Texture::parse(data).ok())
+            .flatten()
+            .and_then(|t| t.animation)
+            .map(|a| (a.frames.len(), a.frames.iter().map(|f| f.duration.max(0.0)).sum()));
+        Some(Self { format: word(0)?, flags, size: [word(2)?, word(3)?], image: [word(4)?, word(5)?], frames })
+    }
+
+    /// Flag names: what the engine does differently with the texture.
+    pub fn flag_names(&self) -> Vec<String> {
+        let known = [(0x1, "no_interpolation"), (0x2, "clamp_uvs"), (0x4, "animated"), (0x20, "video"), (0x40, "volume")];
+        let mut names: Vec<String> = known.iter().filter(|(bit, _)| self.flags & bit != 0).map(|(_, n)| (*n).to_owned()).collect();
+        let rest = known.iter().fold(self.flags, |f, (bit, _)| f & !bit);
+        if rest != 0 {
+            names.push(format!("0x{rest:x}"));
+        }
+        names
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Resources {
+    /// Textures used, by path (header facts only).
+    pub textures: BTreeMap<String, TextureInfo>,
     pub texture_versions: BTreeSet<String>,
     pub model_versions: BTreeSet<String>,
     pub issues: BTreeSet<ResourceIssue>,
@@ -147,6 +186,9 @@ impl Resources {
             return;
         };
         if path.ends_with(".tex") {
+            if let Some(info) = TextureInfo::read(data) {
+                self.textures.insert(path.to_owned(), info);
+            }
             for (offset, prefix) in [(0, "TEXV"), (9, "TEXI"), (46, "TEXB"), (50, "TEXB")] {
                 if let Some(tag) = version_tag(data, offset, prefix) {
                     self.texture_versions.insert(tag.to_string());

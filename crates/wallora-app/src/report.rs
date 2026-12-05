@@ -10,7 +10,6 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 #[derive(Clone)]
 pub struct Report {
@@ -33,21 +32,6 @@ fn saved(id: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| Some(std::env::home_dir()?.join(".cache")))?;
     Some(dir.join("wallora/reports").join(format!("{id}.json"))).filter(|p| p.is_file())
-}
-
-fn age(path: &Path) -> String {
-    let minutes = path
-        .metadata()
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| SystemTime::now().duration_since(t).ok())
-        .map_or(0, |d| d.as_secs() / 60);
-    match minutes {
-        0 => "il y a moins d'une minute".into(),
-        1..60 => format!("il y a {minutes} min"),
-        60..1440 => format!("il y a {} h", minutes / 60),
-        _ => format!("il y a {} jours", minutes / 1440),
-    }
 }
 
 fn copied(button: &gtk::Button, text: &str, label: &'static str) {
@@ -117,26 +101,31 @@ pub fn page(back: impl Fn() + 'static) -> (gtk::Widget, Report) {
 }
 
 impl Report {
-    /// Fills the page for the wallpaper in `dir`.
-    pub fn show(&self, dir: &Path, title: &str) {
-        let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.title.set_label(title);
-        *self.name.borrow_mut() = format!("{title} ({id})");
+    /// Fills the page for these wallpapers (folder, title): one report, the machine written once.
+    /// `wallora-report` reads each folder and takes, from the players' last run of it, where
+    /// its layers landed on the real screens and how fast it went.
+    pub fn show(&self, wallpapers: &[(PathBuf, String)]) {
+        let id = |dir: &Path| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let names: Vec<String> = wallpapers.iter().map(|(dir, title)| format!("{title} ({})", id(dir))).collect();
+        match wallpapers {
+            [(_, title)] => self.title.set_label(title),
+            _ => self.title.set_label(&format!("{} fonds à signaler", wallpapers.len())),
+        }
+        *self.name.borrow_mut() = names.join("\n");
         self.text.buffer().set_text("");
         self.copy.set_sensitive(false);
         self.spinner.set_visible(true);
         let asked = self.asked.get() + 1;
         self.asked.set(asked);
-        let (args, from): (Vec<std::ffi::OsString>, String) = match saved(&id) {
-            Some(path) => (
-                vec!["--from".into(), path.clone().into(), "--text".into()],
-                format!("Rapport de la dernière lecture de ce fond, {}. Relance le fond puis reviens ici pour un rapport à jour.", age(&path)),
-            ),
-            None => (
-                vec![dir.into(), "--text".into()],
-                "Ce fond n'a pas encore tourné depuis l'arrivée des rapports : rapport calculé à l'instant hors écran, sans tes écrans. Applique le fond une minute puis reviens ici pour le rapport complet.".into(),
-            ),
+        let played = wallpapers.iter().filter(|(dir, _)| saved(&id(dir)).is_some()).count();
+        let from = match (wallpapers.len(), played) {
+            (1, 1) => "Avec tes écrans et la vitesse mesurée lors de la dernière lecture de ce fond.".to_owned(),
+            (1, _) => "Ce fond n'a pas encore tourné depuis l'arrivée des rapports : il manque tes écrans et la vitesse. Applique-le une minute puis reviens ici.".into(),
+            (n, p) if p == n => "Avec tes écrans et la vitesse mesurée pour chaque fond.".into(),
+            (n, p) => format!("{p} fonds sur {n} ont tourné depuis l'arrivée des rapports : pour les autres, il manque tes écrans et la vitesse (applique-les une minute chacun pour les ajouter)."),
         };
+        let mut args: Vec<std::ffi::OsString> = wallpapers.iter().map(|(dir, _)| dir.clone().into_os_string()).collect();
+        args.push("--text".into());
         self.source.set_label("Préparation du rapport…");
         let this = self.clone();
         glib::spawn_future_local(async move {

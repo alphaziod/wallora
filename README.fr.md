@@ -35,13 +35,16 @@ base de test, tes collections).
 
 ![La liste « À signaler » en haut de la bibliothèque](docs/images/report-2-list.png)
 
-**2. Créer le rapport complet.** Applique le fond et laisse-le tourner une minute (le rapport
-contient alors tes écrans). Reviens, clique sur **« Signaler un problème »**…
+**2. Créer le rapport complet.** Applique chaque fond marqué et laisse-le tourner une minute (le
+rapport contient alors tes écrans et la vitesse mesurée). Reviens dans **« À signaler »** et clique
+sur **« Créer le rapport »** : un seul rapport pour tous les fonds de la liste, ta machine écrite
+une seule fois. Chaque fond commence par ce que Wallora a repéré lui-même (les causes probables).
 
-![Étape 2 : « Signaler un problème » dans le panneau du fond](docs/images/report-3-open.png)
+![Étape 2 : « Créer le rapport » dans « À signaler »](docs/images/report-3-open.png)
 
-…puis sur **« Copier le rapport »**. Le rapport ne contient ni ton nom, ni celui de la machine,
-ni ton compte Steam, ni la liste de tes fonds. Relis-le quand même avant de le partager.
+Puis **« Copier le rapport »**. Il contient ton processeur, ta carte graphique, ton système et tes
+écrans, mais ni ton nom, ni celui de la machine, ni tes dossiers, ni ton compte Steam, ni la liste
+de tes fonds. Relis-le quand même avant de le partager.
 
 ![Étape 2 : « Copier le rapport »](docs/images/report-4-copy.png)
 
@@ -121,7 +124,7 @@ Programmes : `wallora-app` (bibliothèque et réglages), `wallora-view` (lecteur
 
 ## Base de test (testeurs)
 
-`tools/download-test-base.sh` télécharge les fonds qui servent à vérifier le moteur (188, 3,2 Go, plus
+`tools/download-test-base.sh` télécharge les fonds qui servent à vérifier le moteur (186, 3,2 Go, plus
 53 en option choisis par le développeur, 2,9 Go ; tous classés « Everyone »). Il faut un compte Steam qui possède la licence Wallpaper Engine (Steam l'exige ; sans compte, refusé),
 mais pas besoin de l'installer ni de le lancer : le script récupère aussi ses fichiers communs par steamcmd
 s'ils manquent ; le script installe steamcmd (l'outil de Valve) s'il manque, et ton mot de passe

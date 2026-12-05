@@ -2,6 +2,7 @@
 
 mod anchors;
 mod engine;
+mod findings;
 mod machine;
 mod privacy;
 pub mod snapshot;
@@ -51,6 +52,8 @@ pub(crate) struct Source {
     kind: String,
     rating: Option<String>,
     defaults: UserValues,
+    /// Picture settings (`scenetexture`) still empty: the wallpaper shows a placeholder.
+    pictures: Vec<String>,
     reader: Reader,
 }
 
@@ -65,12 +68,25 @@ impl Source {
             })
             .unwrap_or_else(|| "local".into());
         let meta = read_json(&dir.join("project.json"));
+        let defaults = project.default_values();
+        let chosen = wallora_library::load_user_values(&id);
+        let pictures = project
+            .ordered_properties()
+            .into_iter()
+            .filter(|(key, p)| {
+                let value = chosen.get(*key).or_else(|| defaults.get(*key));
+                p.kind == "scenetexture" && value.and_then(|v| v.as_str()).unwrap_or_default().is_empty()
+            })
+            // Its label, unless it is an editor key (`ui_editor_…`): then the setting's own name.
+            .map(|(key, p)| if p.text.is_empty() || p.text.starts_with("ui_") { key.to_owned() } else { p.text.clone() })
+            .collect();
         Self {
             id,
             title: project.title.clone(),
             kind: project.kind.clone(),
             rating: meta["contentrating"].as_str().map(str::to_owned),
-            defaults: project.default_values(),
+            defaults,
+            pictures,
             reader,
         }
     }
@@ -94,7 +110,55 @@ pub struct DiagnosticReport(Value);
 
 impl DiagnosticReport {
     fn from_value(value: Value, privacy: &Privacy) -> Self {
-        Self(privacy.scrub_value(value))
+        let mut report = Self(privacy.scrub_value(value));
+        report.refresh_findings();
+        report
+    }
+
+    /// A wallpaper whose report could not be made (in a combined report).
+    pub fn failed(dir: &Path, error: &str) -> Self {
+        let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = wallora_scene::from_slice::<Project>(&std::fs::read(dir.join("project.json")).unwrap_or_default()).map(|p| (p.title, p.kind)).ok();
+        let (title, kind) = title.unwrap_or_default();
+        let mut report = Self::from_value(
+            json!({"schema": 1, "wallpaper": {"title": title, "workshop_id": id, "type": kind}, "engine": {"report_failed": error}}),
+            &Privacy::system(),
+        );
+        let error = report.0["engine"]["report_failed"].as_str().unwrap_or("unknown").to_owned();
+        report.0["findings"] = json!([format!("No report: {error}. Only scene wallpapers are read so far (videos and web pages are played as they are).")]);
+        report
+    }
+
+    fn refresh_findings(&mut self) {
+        if self.0.is_object() {
+            self.0["findings"] = json!(findings::findings(&self.0));
+        }
+    }
+
+    /// Takes what the players measured on the real screens (where each layer landed, speed,
+    /// screens) from the report of their last run of this wallpaper, if there is one; the rest
+    /// (textures, settings, engine findings) stays as computed now by this version.
+    pub fn merge_saved(&mut self) {
+        let Some(id) = self.0["wallpaper"]["workshop_id"].as_str() else { return };
+        let Some(saved) = cache_path(id).filter(|p| p.is_file()).and_then(|p| {
+            let age = p.metadata().and_then(|m| m.modified()).ok()?.elapsed().ok()?.as_secs() / 60;
+            Some((Self::load(&p).ok()?, age))
+        }) else {
+            return;
+        };
+        let (saved, minutes) = (saved.0.0, saved.1);
+        if saved["anchors"]["objects"].as_array().is_none_or(Vec::is_empty) {
+            return;
+        }
+        let parallax = self.0["anchors"]["camera_parallax"].clone();
+        self.0["anchors"] = saved["anchors"].clone();
+        if self.0["anchors"]["camera_parallax"].is_null() {
+            self.0["anchors"]["camera_parallax"] = parallax;
+        }
+        self.0["engine"]["performance"] = saved["engine"]["performance"].clone();
+        self.0["machine"]["screens"] = saved["machine"]["screens"].clone();
+        self.0["measured_on_screens"] = json!(format!("by {}, {minutes} min ago", saved["wallora"]["reader"].as_str().unwrap_or("a player")));
+        self.refresh_findings();
     }
 
     fn collect(
@@ -127,6 +191,8 @@ impl DiagnosticReport {
                         "scene": sample.scene.version,
                     },
                     "object_counts": counts, "properties": source.saved(),
+                    "pictures_to_choose": source.pictures,
+                    "textures": textures(&resources.textures),
                 },
                 "anchors": anchors,
                 "engine": engine.value(assets, Instant::now(), live),
@@ -152,24 +218,66 @@ impl DiagnosticReport {
     }
 
     pub fn text(&self) -> String {
-        let mut output = format!("Wallora diagnostic report (schema {})\n", self.0["schema"]);
-        for section in ["machine", "wallora", "wallpaper", "anchors", "engine"] {
-            let _ = writeln!(output, "\n{}", section.to_ascii_uppercase());
-            write_text(&mut output, &self.0[section], 1);
+        let mut out = format!("Wallora diagnostic report (schema {})\n", self.0["schema"]);
+        self.shared_text(&mut out);
+        self.wallpaper_text(&mut out);
+        out
+    }
+
+    /// Several wallpapers in one text: the machine and Wallora once, then each wallpaper.
+    pub fn combined(reports: &[Self]) -> String {
+        let Some(first) = reports.first() else { return String::new() };
+        let mut out = format!("Wallora diagnostic report (schema {}), {} wallpapers\n", first.0["schema"], reports.len());
+        for (i, r) in reports.iter().enumerate() {
+            let w = &r.0["wallpaper"];
+            let _ = writeln!(out, "  {}. {} ({})", i + 1, w["title"].as_str().unwrap_or("?"), w["workshop_id"].as_str().unwrap_or("local"));
         }
-        // Keep the text exporter useful for schema additions as well.
+        first.shared_text(&mut out);
+        for (i, r) in reports.iter().enumerate() {
+            let w = &r.0["wallpaper"];
+            let _ = writeln!(out, "\n════════ {}/{} · {} ({}) ════════", i + 1, reports.len(), w["title"].as_str().unwrap_or("?"), w["workshop_id"].as_str().unwrap_or("local"));
+            r.wallpaper_text(&mut out);
+        }
+        out
+    }
+
+    fn shared_text(&self, out: &mut String) {
+        for section in ["machine", "wallora"] {
+            let _ = writeln!(out, "\n{}", section.to_ascii_uppercase());
+            write_text(out, &self.0[section], 1);
+        }
+    }
+
+    fn wallpaper_text(&self, out: &mut String) {
+        match self.0["measured_on_screens"].as_str() {
+            Some(measured) => { let _ = writeln!(out, "Layers and speed measured on the user's screens {measured}."); }
+            None => { let _ = writeln!(out, "Computed offscreen (the wallpaper was not played since reports exist): no real screens, no speed."); }
+        }
+        let _ = writeln!(out, "\nFINDINGS");
+        for line in self.0["findings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let _ = writeln!(out, "  - {line}");
+        }
+        let mut wallpaper = self.0["wallpaper"].clone();
+        let textures = wallpaper.as_object_mut().and_then(|w| w.remove("textures")).unwrap_or_default();
+        let _ = writeln!(out, "\nWALLPAPER");
+        write_text(out, &wallpaper, 1);
+        if let Some(textures) = textures.as_object().filter(|t| !t.is_empty()) {
+            let _ = writeln!(out, "\nTEXTURES ({})", textures.len());
+            for (path, t) in textures {
+                let _ = writeln!(out, "  {path}  {}", texture_line(t));
+            }
+        }
+        let _ = writeln!(out, "\nENGINE");
+        write_text(out, &self.0["engine"], 1);
+        layers_text(out, &self.0["anchors"]);
         if let Some(map) = self.0.as_object() {
             for (key, value) in map {
-                if !matches!(
-                    key.as_str(),
-                    "schema" | "machine" | "wallora" | "wallpaper" | "anchors" | "engine"
-                ) {
-                    let _ = writeln!(output, "\n{key}");
-                    write_text(&mut output, value, 1);
+                if !matches!(key.as_str(), "schema" | "machine" | "wallora" | "wallpaper" | "anchors" | "engine" | "findings" | "measured_on_screens") {
+                    let _ = writeln!(out, "\n{}", key.to_ascii_uppercase());
+                    write_text(out, value, 1);
                 }
             }
         }
-        output
     }
 
     pub fn write(&self, path: &Path, text: bool) -> io::Result<()> {
@@ -186,9 +294,9 @@ fn write_text(out: &mut String, value: &Value, depth: usize) {
     };
     match value {
         Value::Object(map) => {
-            for (key, value) in map {
+            for (key, value) in map.iter().filter(|(_, v)| !empty(v)) {
                 if leaf(value) {
-                    let _ = writeln!(out, "{spaces}{key}: {value}");
+                    let _ = writeln!(out, "{spaces}{key}: {}", rounded(value));
                 } else {
                     let _ = writeln!(out, "{spaces}{key}:");
                     write_text(out, value, depth + 1);
@@ -204,6 +312,120 @@ fn write_text(out: &mut String, value: &Value, depth: usize) {
         other => {
             let _ = writeln!(out, "{spaces}{other}");
         }
+    }
+}
+
+/// Floats with two decimals at most (the text is read by people; the JSON keeps them whole).
+fn rounded(value: &Value) -> Value {
+    match value {
+        Value::Number(n) if n.is_f64() => n.as_f64().map(|f| json!((f * 100.0).round() / 100.0)).unwrap_or(Value::Null),
+        Value::Array(a) => Value::Array(a.iter().map(rounded).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Nothing to say: left out of the text (`null`, `[]`, `{}`).
+fn empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.is_empty(),
+        _ => false,
+    }
+}
+
+/// A number as short as it stays readable (pixels and scene units: one decimal at most).
+fn short(value: &Value) -> String {
+    match value.as_f64() {
+        Some(f) if (f - f.round()).abs() < 0.05 => format!("{:.0}", f.round() + 0.0),
+        Some(f) => format!("{f:.1}"),
+        None => value.to_string(),
+    }
+}
+
+fn vector(value: &Value, dims: usize) -> String {
+    value.as_array().map(|a| a.iter().take(dims).map(short).collect::<Vec<_>>().join(",")).unwrap_or_default()
+}
+
+/// Texture facts, as the report keeps them.
+fn textures(all: &std::collections::BTreeMap<String, wallora_render::diagnostics::TextureInfo>) -> Value {
+    Value::Object(all.iter().map(|(path, t)| {
+        let format = match t.format { 0 => "RGBA8888".to_owned(), 4 => "DXT5".into(), 6 => "DXT3".into(), 7 => "DXT1".into(), 8 => "RG88".into(), 9 => "R8".into(), n => format!("format {n}") };
+        let mut info = json!({"format": format, "size": t.size, "image": t.image, "flags": t.flag_names()});
+        if let Some((frames, seconds)) = t.frames {
+            info["frames"] = json!(frames);
+            info["seconds"] = json!(seconds);
+        }
+        (path.clone(), info)
+    }).collect())
+}
+
+fn texture_line(t: &Value) -> String {
+    let size = |key: &str| t[key].as_array().map(|s| format!("{}×{}", short(&s[0]), short(&s[1]))).unwrap_or_default();
+    let mut line = format!("{} {}", t["format"].as_str().unwrap_or("?"), size("size"));
+    if t["image"] != t["size"] && t["image"].is_array() {
+        let _ = write!(line, " (picture {})", size("image"));
+    }
+    let flags: Vec<_> = t["flags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !flags.is_empty() {
+        let _ = write!(line, " [{}]", flags.join(", "));
+    }
+    if let Some(frames) = t["frames"].as_u64() {
+        let _ = write!(line, " {frames} frames over {} s", short(&t["seconds"]));
+    }
+    line
+}
+
+/// One line per layer: only what differs from the defaults, then where it lands on each screen.
+fn layers_text(out: &mut String, anchors: &Value) {
+    let objects = anchors["objects"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if objects.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\nLAYERS ({}), scene {} {}{}", objects.len(), vector(&anchors["scene_size"], 2).replace(',', "×"), anchors["projection"].as_str().unwrap_or(""),
+        anchors["camera_parallax"].as_f64().map(|a| format!(", camera parallax {a}")).unwrap_or_default());
+    for (i, o) in anchors["outputs"].as_array().into_iter().flatten().enumerate() {
+        let _ = writeln!(out, "  screen {}: {} px, scale {}, offset {}, crop {}", i + 1, vector(&o["size_px"], 2).replace(',', "×"), vector(&o["scale"], 2), vector(&o["offset_px"], 2), vector(&o["crop_uv"], 4));
+    }
+    for o in objects {
+        let mut line = format!("  #{} {}", o["id"], o["type"].as_str().unwrap_or("?"));
+        if let Some(name) = o["name"].as_str().filter(|n| !n.is_empty()) {
+            let _ = write!(line, " \"{name}\"");
+        }
+        if o["visible"] != Value::Bool(true) {
+            line.push_str(" (hidden)");
+        }
+        let _ = write!(line, " at {}", vector(&o["origin"], 2));
+        if !o["size"].is_null() {
+            let _ = write!(line, " size {}", vector(&o["size"], 2).replace(',', "×"));
+        }
+        let skip = |key: &str, default: f64| o[key].as_array().is_none_or(|a| a.iter().all(|v| v.as_f64() == Some(default)));
+        for (key, label, default) in [("scale", "scale", 1.0), ("angles", "angles", 0.0), ("parallax_depth", "depth", 0.0)] {
+            if !skip(key, default) {
+                let _ = write!(line, " {label} {}", vector(&o[key], 3));
+            }
+        }
+        if let Some(a) = o["alignment"].as_str().filter(|a| *a != "center") {
+            let _ = write!(line, " align {a}");
+        }
+        if let Some(b) = o["blend"].as_str().filter(|b| *b != "Normal") {
+            let _ = write!(line, " blend {b}");
+        }
+        let effects: Vec<_> = o["effects"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|e| e.trim_start_matches("effects/").trim_end_matches("/effect.json")).collect();
+        if !effects.is_empty() {
+            let _ = write!(line, " effects {}", effects.join(","));
+        }
+        for (i, output) in o["outputs"].as_array().into_iter().flatten().enumerate() {
+            let rect = |r: &Value| r.as_array().map(|r| format!("{},{} {}×{}", short(&r[0]), short(&r[1]), short(&r[2]), short(&r[3])));
+            let place = match (rect(&output["rect_px"]), rect(&output["clipped_rect_px"])) {
+                (None, _) => continue,
+                (Some(_), None) => "OFF SCREEN".to_owned(),
+                (Some(full), Some(seen)) if full == seen => full,
+                (Some(full), Some(seen)) => format!("{seen} (whole {full})"),
+            };
+            let _ = write!(line, " | s{} {place}", i + 1);
+        }
+        let _ = writeln!(out, "{line}");
     }
 }
 
@@ -252,7 +474,7 @@ fn selected_settings(raw: &Value) -> Value {
     )
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let parent = path
         .parent()

@@ -36,13 +36,16 @@ and is hidden everywhere else meanwhile. Untick it once it is fixed: it goes bac
 
 ![The list « À signaler » at the top of the library](docs/images/report-2-list.png)
 
-**2. Make the full report.** Apply the wallpaper and let it run for a minute (the report then
-includes your screens). Come back, click **« Signaler un problème »** ("report a problem")…
+**2. Make the full report.** Apply each marked wallpaper and let it run for a minute (the report
+then includes your screens and the measured speed). Come back to **« À signaler »** and click
+**« Créer le rapport »** ("create the report"): one report for every wallpaper of the list, your
+machine written once. Each wallpaper starts with what Wallora spotted itself (likely causes).
 
-![Step 2: « Signaler un problème » in the wallpaper's panel](docs/images/report-3-open.png)
+![Step 2: « Créer le rapport » in « À signaler »](docs/images/report-3-open.png)
 
-…then **« Copier le rapport »** ("copy the report"). The report holds no name, no machine name,
-no Steam account and no list of your wallpapers. Read it anyway before you share it.
+Then **« Copier le rapport »** ("copy the report"). It holds your CPU, graphics card, system and
+screens, but no name, no machine name, no folder of yours, no Steam account and no list of your
+wallpapers. Read it anyway before you share it.
 
 ![Step 2: « Copier le rapport »](docs/images/report-4-copy.png)
 
@@ -120,7 +123,7 @@ Binaries: `wallora-app` (library and settings), `wallora-view` (player, GNOME an
 
 ## Test base (testers)
 
-`tools/download-test-base.sh` downloads the wallpapers used to check the engine (188, 3.2 GB, plus
+`tools/download-test-base.sh` downloads the wallpapers used to check the engine (186, 3.2 GB, plus
 53 optional developer picks, 2.9 GB; all rated "Everyone"). It needs a Steam account that owns a Wallpaper Engine licence (Steam requires it; anonymous is
 refused), but Wallpaper Engine never has to be installed or run: the script also fetches its shared
 files through steamcmd when missing. It installs Valve's steamcmd if missing; your password is typed into steamcmd,
