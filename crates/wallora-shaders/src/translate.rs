@@ -87,6 +87,17 @@ fn helpers() -> &'static str {
                 }
             }
         }
+        // HLSL defines clamp(x, a, b) as min(max(x, a), b), also when a > b (`clamp(0, 0.15, depth)`);
+        // GLSL / SPIR-V leave that case undefined.
+        for sc in ["float", "int", "uint"] {
+            let v = match sc { "float" => "vec", "int" => "ivec", _ => "uvec" };
+            h += &format!("{sc} wl_clamp({sc} x, {sc} a, {sc} b) {{ return min(max(x, a), b); }}\n");
+            for n in 2..=4 {
+                let t = format!("{v}{n}");
+                h += &format!("{t} wl_clamp({t} x, {t} a, {t} b) {{ return min(max(x, a), b); }}\n");
+                h += &format!("{t} wl_clamp({t} x, {sc} a, {sc} b) {{ return min(max(x, {t}(a)), {t}(b)); }}\n");
+            }
+        }
         h
     })
 }
@@ -485,6 +496,42 @@ pub fn int_loops(text: &str) -> String {
         .into_owned()
 }
 
+/// HLSL uses comparisons as numbers (`depth *= (depth < limit) * 6.0;`): a parenthesised
+/// comparison next to `*`, `/`, `+` or `-` becomes `float(…)`. Calls (`max(a < b)`) are left.
+pub fn bool_arithmetic(text: &str) -> String {
+    let cmp = r"\(([^()?:&|]*?[^<>=!](?:<=|>=|==|!=|<|>)[^=][^()?:&|]*?)\)";
+    let after = rx(&format!(r"(^|[^\w\s]|[^\w]\s+){cmp}(\s*[*/+-])"));
+    let t = after.replace_all(text, |c: &regex::Captures| format!("{}float({}){}", &c[1], &c[2], &c[3])).into_owned();
+    let before = rx(&format!(r"([*/+-]\s*){cmp}"));
+    before.replace_all(&t, |c: &regex::Captures| format!("{}float({})", &c[1], &c[2])).into_owned()
+}
+
+/// HLSL truncates the wider side of an operation between vectors of different sizes
+/// (`v_TexCoord - CAST2(u_offset)` with a `vec3 v_TexCoord`); GLSL refuses it. A named `vecN`
+/// next to a `vecM(…)` constructor (M < N) becomes `wl_trM(name)`.
+pub fn narrow_mixed(text: &str) -> String {
+    let mut sizes = std::collections::HashMap::new();
+    for c in rx(r"\bvec([234])\s+([A-Za-z_]\w*)").captures_iter(text) {
+        let n: usize = c[1].parse().unwrap();
+        // A name declared with two sizes is ambiguous: left alone.
+        sizes.entry(c[2].to_string()).and_modify(|v: &mut usize| if *v != n { *v = 0 }).or_insert(n);
+    }
+    for c in rx(r"\b(?:float|int|uint|bool|mat[234])\s+([A-Za-z_]\w*)").captures_iter(text) {
+        sizes.insert(c[1].to_string(), 0);
+    }
+    let wider = |name: &str, m: &str| sizes.get(name).is_some_and(|&n| n > m.parse::<usize>().unwrap());
+    let t = rx(r"(^|[^\w.])([A-Za-z_]\w*)(\s*[-+*/]\s*)vec([234])\(")
+        .replace_all(text, |c: &regex::Captures| {
+            if wider(&c[2], &c[4]) { format!("{}wl_tr{}({}){}vec{}(", &c[1], &c[4], &c[2], &c[3], &c[4]) } else { c[0].to_string() }
+        })
+        .into_owned();
+    rx(r"vec([234])\(([^()]*)\)(\s*[-+*/]\s*)([A-Za-z_]\w*)([^\w.\[(]|$)")
+        .replace_all(&t, |c: &regex::Captures| {
+            if wider(&c[4], &c[1]) { format!("vec{}({}){}wl_tr{}({}){}", &c[1], &c[2], &c[3], &c[1], &c[4], &c[5]) } else { c[0].to_string() }
+        })
+        .into_owned()
+}
+
 /// HLSL indexes arrays with floats (`left[i]` for a float `i`); GLSL wants an integer.
 pub fn float_indices(text: &str) -> String {
     let mut floats = std::collections::HashSet::new();
@@ -663,7 +710,7 @@ fn compile_with(
         for w in RESERVED {
             t = word_re(w).replace_all(&t, format!("wl_{w}")).into_owned();
         }
-        for f in ["pow", "max", "min"] {
+        for f in ["pow", "max", "min", "clamp"] {
             t = rx(&format!(r"\b{f}\s*\(")).replace_all(&t, format!("wl_{f}(")).into_owned();
         }
         // Array parameters `float x[16]` (HLSL/GLSL) → `float[16] x`, the form naga's frontend reads.
@@ -675,6 +722,8 @@ fn compile_with(
         let t = scalar_swizzles(&t);
         let t = float_indices(&t);
         let t = widen_overloads(&t);
+        let t = bool_arithmetic(&t);
+        let t = narrow_mixed(&t);
         if truncate { truncate_stores(&t) } else { t }
     };
     let pv = parse(&fix(run(vertex).map_err(|e| format!("vertex: {e}"))?));
@@ -709,4 +758,20 @@ fn compile_with(
         annotations,
         defines,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn comparisons_as_numbers() {
+        assert_eq!(super::bool_arithmetic("depth *= (depth < blurPreciseLimit) * 6.0;"), "depth *= float(depth < blurPreciseLimit) * 6.0;");
+        assert_eq!(super::bool_arithmetic("x = 2.0 * (a >= b);"), "x = 2.0 * float(a >= b);");
+        assert_eq!(super::bool_arithmetic("if (a < b) x = 1.0;"), "if (a < b) x = 1.0;");
+        assert_eq!(super::bool_arithmetic("y = max(a < b, c) * 2.0;"), "y = max(a < b, c) * 2.0;");
+        assert_eq!(super::narrow_mixed("varying vec3 v_T; float s = length(abs(v_T - vec2(u)));"), "varying vec3 v_T; float s = length(abs(wl_tr2(v_T) - vec2(u)));");
+        assert_eq!(super::narrow_mixed("vec4 c; vec2 d = vec2(1.0) * c;"), "vec4 c; vec2 d = vec2(1.0) * wl_tr2(c);");
+        assert_eq!(super::narrow_mixed("vec2 a; vec2 b = a - vec2(1.0);"), "vec2 a; vec2 b = a - vec2(1.0);");
+        assert_eq!(super::narrow_mixed("vec4 c; float x = c.x * vec2(1.0).y;"), "vec4 c; float x = c.x * vec2(1.0).y;");
+        assert_eq!(super::bool_arithmetic("for (int i = -k; i <= k; i++) { o.y = float(i) * s; }"), "for (int i = -k; i <= k; i++) { o.y = float(i) * s; }");
+    }
 }
