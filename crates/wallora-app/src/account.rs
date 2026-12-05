@@ -85,6 +85,9 @@ pub fn first_launch(done: impl Fn() + 'static) -> gtk::Widget {
             .css_classes(["dim-label"])
             .build(),
     );
+    let language = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    language.append(&settings::language_row());
+    column.append(&language);
     column.append(&content());
     let leave = gtk::Button::builder().label("Continuer vers la bibliothèque").css_classes(["pill"]).halign(gtk::Align::End).build();
     leave.connect_clicked(move |_| done());

@@ -94,6 +94,31 @@ pub struct Changed {
     pub library: bool,
 }
 
+/// Interface languages offered. Placeholder for now: the interface is still French only, the choice
+/// is kept in `config.json` (`language`) for when the translations arrive.
+pub const LANGUAGES: [(&str, &str); 2] = [("fr", "Français"), ("en", "English")];
+
+/// The language saved, else the system's (French when `LANG` starts with `fr`, English otherwise).
+pub fn language() -> &'static str {
+    let saved = load().get("language").and_then(|v| v.as_str()).and_then(|l| LANGUAGES.iter().find(|(code, _)| *code == l)).map(|(code, _)| *code);
+    saved.unwrap_or_else(|| if std::env::var("LANG").unwrap_or_default().starts_with("fr") { "fr" } else { "en" })
+}
+
+/// « Langue » : saved as soon as it is chosen.
+pub fn language_row() -> adw::ComboRow {
+    let labels: Vec<&str> = LANGUAGES.iter().map(|(_, label)| *label).collect();
+    let at = LANGUAGES.iter().position(|(code, _)| *code == language()).unwrap_or(0);
+    let row = combo("Langue / Language", "L'interface est encore en français seulement : l'anglais arrive bientôt.", &labels, at);
+    row.connect_selected_notify(|row| {
+        if let Some((code, _)) = LANGUAGES.get(row.selected() as usize) {
+            let mut cfg = load();
+            cfg.insert("language".into(), (*code).into());
+            save(&cfg);
+        }
+    });
+    row
+}
+
 fn combo(title: &str, subtitle: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
     let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(labels)).build();
     row.set_selected(selected as u32);
@@ -179,6 +204,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
 
     // --- library: mature content ---
     let library = adw::PreferencesPage::builder().title("Bibliothèque").icon_name("folder-pictures-symbolic").build();
+    let interface = adw::PreferencesGroup::builder().title("Interface").build();
+    interface.add(&language_row());
+    library.add(&interface);
     let mature = adw::PreferencesGroup::builder()
         .title("Contenu mature")
         .description("Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les deux interrupteurs éteints : ces fonds sont listés comme les autres.")
@@ -219,6 +247,10 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
             c.insert("blurmature".into(), content.blur_mature.into());
         }
         if what.playback || what.library {
+            // The language row saves on its own: keep its choice over the copy read at opening.
+            if let Some(language) = load().get("language").cloned() {
+                cfg.borrow_mut().insert("language".into(), language);
+            }
             save(&cfg.borrow());
             on_change(what);
         }
