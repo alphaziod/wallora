@@ -26,9 +26,13 @@ audio visualisers and user settings.
 - **Workshop**: reads the wallpapers Steam downloaded for Wallpaper Engine. From the app:
   subscribe or unsubscribe (through the running Steam client), look up a collection or a
   wallpaper by number or address, and download subscriptions or a whole collection with
-  steamcmd into Wallora's own folder, with a speed limit. Your Steam password is handed to
-  steamcmd only; Wallora never stores it.
-- **Browse the Workshop**: search, trends, newest, most subscribed, by type, page by page, with
+  steamcmd into Wallora's own folder, with a speed limit.
+- **Steam account page**: log in once from the app. Your password is handed to steamcmd only
+  and Wallora never stores it; steamcmd keeps the session key Steam gives it, in a folder only
+  your user account can read, so later downloads do not ask again. "Log out" erases it. When
+  steamcmd is missing, the page gives the install commands for your distribution.
+- **Workshop tab**: next to the library, in the same layout. Search, trends, newest, most
+  subscribed, by type, page by page, with
   previews; subscribe, download or file a wallpaper in a collection from there. Needs the Steam
   client running. Only the start of each animated preview is fetched (128 KB at most).
 - **Collections**: your own named sets of wallpapers, picked from the library menu. Right-click

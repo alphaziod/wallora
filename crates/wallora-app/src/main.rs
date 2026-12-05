@@ -6,12 +6,14 @@
 //! Mature content: wallpapers rated questionable or mature are left out of the grid unless Settings
 //! says otherwise, and can be listed with a blurred preview.
 
+mod account;
 mod browse;
 mod collections;
 mod launch;
 mod props;
 mod settings;
 mod steam;
+mod steamcmd_guide;
 mod workshop;
 
 use adw::prelude::*;
@@ -58,6 +60,8 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-card-title { font-weight: 600; }
 .wallora-bar { padding: 8px 14px; background: #0c0d10; border-top: 1px solid #1f2126; }
 .wallora-inspector-thumb { border-radius: 6px; background: #08090b; }
+.wallora-panel { padding: 22px; border-radius: 12px; background: #131418; border: 1px solid #1f2126; }
+.wallora-tabs { font-weight: 600; }
 ";
 
 fn main() -> glib::ExitCode {
@@ -485,9 +489,11 @@ fn build(app: &adw::Application) {
     let logo = gtk::Image::builder().icon_name(APP_ID).pixel_size(26).css_classes(["wallora-logo"]).build();
     brand.append(&logo);
     brand.append(&gtk::Label::builder().label("Wallora").css_classes(["wallora-brand"]).build());
-    let header = adw::HeaderBar::builder()
-        .title_widget(&adw::WindowTitle::new("", ""))
-        .build();
+    // The two pages of the window, as tabs in the middle of the title bar.
+    let tabs = adw::ToggleGroup::builder().css_classes(["wallora-tabs", "round"]).valign(gtk::Align::Center).build();
+    tabs.add(adw::Toggle::builder().name("library").label("Bibliothèque").build());
+    tabs.add(adw::Toggle::builder().name("workshop").label("Workshop").build());
+    let header = adw::HeaderBar::builder().title_widget(&tabs).build();
     header.pack_start(&brand);
     let toggle = gtk::ToggleButton::builder()
         .icon_name("view-dual-symbolic")
@@ -500,14 +506,25 @@ fn build(app: &adw::Application) {
     header.pack_start(&refresh);
     let prefs = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text("Réglages (qualité, images par seconde, pauses)").build();
     header.pack_end(&prefs);
-    let shop = gtk::Button::builder().icon_name("folder-download-symbolic").tooltip_text("Workshop (abonnements Steam, collections, téléchargement)").build();
-    header.pack_end(&shop);
-    let explore = gtk::Button::builder().icon_name("system-search-symbolic").tooltip_text("Parcourir le Workshop (recherche, tendances, nouveautés)").build();
-    header.pack_end(&explore);
+
+    let pages = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+    pages.add_named(&split, Some("library"));
+    {
+        // The library's own buttons are of no use on the Workshop page.
+        let (pages, toggle, refresh) = (pages.clone(), toggle.clone(), refresh.clone());
+        tabs.connect_active_name_notify(move |tabs| {
+            let name = tabs.active_name().map_or_else(|| "library".to_owned(), |n| n.to_string());
+            if pages.child_by_name(&name).is_some() {
+                pages.set_visible_child_name(&name);
+            }
+            toggle.set_visible(name == "library");
+            refresh.set_visible(name == "library");
+        });
+    }
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&split));
+    toolbar.set_content(Some(&pages));
     toolbar.add_bottom_bar(&bar_box);
 
     let window = adw::ApplicationWindow::builder()
@@ -739,35 +756,22 @@ fn build(app: &adw::Application) {
         refresh.connect_clicked(move |_| reload());
     }
     {
-        let (ui, reload) = (ui.clone(), reload.clone());
-        shop.connect_clicked(move |b| {
+        // The Workshop page: what is picked there is downloaded by the subscriptions window.
+        let changed: browse::Changed = {
             let (ui, reload) = (ui.clone(), reload.clone());
-            workshop::open(b, Vec::new(), move |subscribed_now| {
+            Rc::new(move |subscribed_now| {
                 ui.borrow_mut().changes.extend(subscribed_now.iter().map(|id| (id.clone(), true)));
                 reload();
-            });
-        });
-    }
-    {
-        // The Workshop as a grid; what is picked there is downloaded by the Workshop window.
-        let (ui, reload) = (ui.clone(), reload.clone());
-        explore.connect_clicked(move |b| {
-            let changed: browse::Changed = {
-                let (ui, reload) = (ui.clone(), reload.clone());
-                Rc::new(move |subscribed_now| {
-                    ui.borrow_mut().changes.extend(subscribed_now.iter().map(|id| (id.clone(), true)));
-                    reload();
-                })
-            };
-            let download: browse::Download = {
+            })
+        };
+        let manage: browse::Manage = {
+            let changed = changed.clone();
+            Rc::new(move |over, ids| {
                 let changed = changed.clone();
-                Rc::new(move |over, ids| {
-                    let changed = changed.clone();
-                    workshop::open(over, ids, move |subscribed_now| changed(subscribed_now));
-                })
-            };
-            browse::open(b, browse::Hooks { changed, download });
-        });
+                workshop::open(over, ids, move |subscribed_now| changed(subscribed_now));
+            })
+        };
+        pages.add_named(&browse::page(browse::Hooks { changed, manage }), Some("workshop"));
     }
     {
         // Subscribe to, or unsubscribe from, the wallpaper shown (unsubscribing asks first).

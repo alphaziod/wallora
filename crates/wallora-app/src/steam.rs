@@ -98,7 +98,8 @@ impl Download {
 
     /// `home`: the home folder steamcmd runs with (see `wallora_library::steam::steamcmd_home`).
     fn start_with(mut command: Command, home: &std::path::Path, account: &str, ids: &[String], throttle: u32) -> Result<Self, String> {
-        std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
+        // The session steamcmd keeps there must not be readable by the machine's other accounts.
+        wallora_library::steam::secure_home(home).map_err(|e| e.to_string())?;
         let mut child = command
             .args(wallora_library::steam::steamcmd_download_args(account, ids, throttle))
             .env("HOME", home)

@@ -7,6 +7,7 @@
 use crate::collections;
 use crate::settings;
 use crate::steam::{self, Download, Failure, Step};
+use crate::steamcmd_guide;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -42,6 +43,10 @@ struct State {
 /// A download in progress and how far it got.
 struct Running {
     download: Rc<Download>,
+    /// Only logging in (the "Se connecter" button): nothing to download.
+    login_only: bool,
+    /// Steam accepted the login during this run.
+    logged_in: bool,
     total: usize,
     done: usize,
     failed: Vec<String>,
@@ -62,6 +67,11 @@ struct Widgets {
     subscribe_all: gtk::Button,
     get_collection: gtk::Button,
     account: adw::EntryRow,
+    /// "Connexion": whether steamcmd is installed and holds a session, with the matching button.
+    session: adw::ActionRow,
+    install: gtk::Button,
+    login: gtk::Button,
+    logout: gtk::Button,
     throttle: adw::SpinRow,
     status: gtk::Label,
     progress: gtk::ProgressBar,
@@ -100,7 +110,7 @@ fn wanted(items: &[WorkshopItem], hide_mature: bool) -> (Vec<&WorkshopItem>, usi
 }
 
 /// Steam's reason for refusing a login, in French.
-fn refusal(why: &str) -> String {
+pub(crate) fn refusal(why: &str) -> String {
     match why {
         "Invalid Password" => "mot de passe refusé".into(),
         "Rate Limit Exceeded" => "trop d'essais, Steam demande d'attendre avant de réessayer".into(),
@@ -173,12 +183,28 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     group.add(&keep);
     page.add(&group);
 
+    // --- the Steam account ---
+    let group = adw::PreferencesGroup::builder()
+        .title("Compte Steam")
+        .description("Wallora ne garde jamais ton mot de passe. Il le donne une fois à steamcmd, l'outil de Valve ; steamcmd garde ensuite une clé de session, dans un dossier que seul ton compte utilisateur peut lire, et ne le redemande plus.")
+        .build();
+    let account = adw::EntryRow::builder().title("Nom de compte Steam").text(cfg.get("steamaccount").and_then(|v| v.as_str()).unwrap_or("")).build();
+    let session = adw::ActionRow::builder().title("Connexion").build();
+    let install = gtk::Button::builder().label("Comment l'installer").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let login = gtk::Button::builder().label("Se connecter").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let logout = gtk::Button::builder().label("Se déconnecter").valign(gtk::Align::Center).build();
+    session.add_suffix(&install);
+    session.add_suffix(&login);
+    session.add_suffix(&logout);
+    group.add(&account);
+    group.add(&session);
+    page.add(&group);
+
     // --- download ---
     let group = adw::PreferencesGroup::builder()
         .title("Téléchargement")
-        .description("Wallora télécharge avec steamcmd, l'outil de Valve, dans son propre dossier : Steam n'a pas besoin d'être lancé. Ton compte doit posséder Wallpaper Engine. Le mot de passe est donné à steamcmd, Wallora ne l'enregistre jamais.")
+        .description("Wallora télécharge avec steamcmd dans son propre dossier : Steam n'a pas besoin d'être lancé. Ton compte doit posséder Wallpaper Engine.")
         .build();
-    let account = adw::EntryRow::builder().title("Nom de compte Steam").text(cfg.get("steamaccount").and_then(|v| v.as_str()).unwrap_or("")).build();
     let throttle_now = cfg.get("downloadthrottle").and_then(|v| v.as_f64()).unwrap_or(0.0) / KBIT_PER_MB;
     let throttle = adw::SpinRow::builder()
         .title("Limite de débit")
@@ -193,7 +219,6 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     state_box.append(&status);
     state_box.append(&progress);
     state_box.append(&cancel);
-    group.add(&account);
     group.add(&throttle);
     group.add(&state_box);
     page.add(&group);
@@ -201,13 +226,52 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&page));
-    let dialog = adw::Dialog::builder().title("Workshop").content_width(620).content_height(640).child(&toolbar).build();
+    let dialog = adw::Dialog::builder().title("Abonnements et téléchargements").content_width(620).content_height(640).child(&toolbar).build();
 
-    let w = Widgets { dialog, asked: asked_row, get_asked, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, throttle, status, progress, cancel };
-    if workshop::steamcmd().is_none() {
-        w.status.set_label("steamcmd n'est pas installé : le téléchargement est indisponible (paquet « steamcmd » de ta distribution, ou tools/download-test-base.sh qui l'installe).");
+    let w = Widgets { dialog, asked: asked_row, get_asked, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, session, install, login, logout, throttle, status, progress, cancel };
+    // The session steamcmd may already hold is closed to the machine's other accounts.
+    if let Err(e) = workshop::secure_home(&workshop::steamcmd_home()) {
+        eprintln!("steamcmd's folder could not be closed to other accounts: {e}");
     }
     refresh(&w, &state.borrow());
+    {
+        // steamcmd is missing: the commands that install it on this system.
+        let (w2, state) = (w.clone(), state.clone());
+        w.install.connect_clicked(move |_| {
+            let (w3, state) = (w2.clone(), state.clone());
+            steamcmd_guide::open(&w2.dialog, move || {
+                refresh(&w3, &state.borrow());
+                w3.status.set_label("steamcmd est installé. Tu peux te connecter.");
+            });
+        });
+    }
+    {
+        // Logs in and nothing else: the password is asked now, once, instead of at a download.
+        let (w2, state, changed) = (w.clone(), state.clone(), on_library_change.clone());
+        w.login.connect_clicked(move |_| start_run(&w2, &state, Vec::new(), true, &changed));
+    }
+    {
+        let (w2, state) = (w.clone(), state.clone());
+        w.logout.connect_clicked(move |_| {
+            let dialog = adw::AlertDialog::new(Some("Se déconnecter de Steam ?"), Some("La session gardée par steamcmd est effacée de cet ordinateur. Ton mot de passe sera redemandé à la prochaine connexion."));
+            dialog.add_responses(&[("cancel", "Annuler"), ("forget", "Se déconnecter")]);
+            dialog.set_response_appearance("forget", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let (w3, state) = (w2.clone(), state.clone());
+            dialog.connect_response(None, move |_, response| {
+                if response != "forget" {
+                    return;
+                }
+                match workshop::forget_login(&workshop::steamcmd_home()) {
+                    Ok(()) => w3.status.set_label("Session effacée de cet ordinateur."),
+                    Err(e) => w3.status.set_label(&format!("La session n'a pas pu être effacée : {e}")),
+                }
+                refresh(&w3, &state.borrow());
+            });
+            dialog.present(Some(&w2.dialog));
+        });
+    }
 
     {
         let (w2, state, changed) = (w.clone(), state.clone(), on_library_change.clone());
@@ -344,7 +408,14 @@ fn still_to_get(asked: &[String], present: &HashSet<String>) -> Vec<String> {
 
 /// Updates the rows and buttons from the state.
 fn refresh(w: &Widgets, s: &State) {
-    let can_download = workshop::steamcmd().is_some() && s.download.is_none();
+    let (installed, saved, idle) = (workshop::steamcmd().is_some(), workshop::saved_login(), s.download.is_none());
+    w.session.set_subtitle(session_text(installed, saved));
+    w.install.set_visible(!installed);
+    w.login.set_visible(installed && !saved);
+    w.login.set_sensitive(idle);
+    w.logout.set_visible(installed && saved);
+    w.logout.set_sensitive(idle);
+    let can_download = installed && idle;
     let absent = missing(&s.subscribed, &s.present).len();
     w.subscriptions.set_title(&count(s.subscribed.len(), "abonnement", "abonnements"));
     w.subscriptions.set_subtitle(&match (s.subscribed.len(), absent) {
@@ -490,17 +561,44 @@ fn ask(w: &Widgets, state: &Rc<RefCell<State>>, heading: &str, body: &str, secre
             }
             w2.status.set_label("Connexion à Steam…");
         } else {
+            let login_only = state.borrow().download.as_ref().is_some_and(|r| r.login_only);
             stop(&state);
-            finished(&w2, "Connexion annulée : rien n'a été téléchargé.");
+            finished(&w2, if login_only { "Connexion annulée." } else { "Connexion annulée : rien n'a été téléchargé." });
             refresh(&w2, &state.borrow());
         }
     });
     dialog.present(Some(&w.dialog));
 }
 
+/// What the "Connexion" line says.
+fn session_text(installed: bool, saved: bool) -> &'static str {
+    match (installed, saved) {
+        (false, _) => "steamcmd n'est pas installé : il le faut pour télécharger depuis le Workshop.",
+        (true, true) => "Session gardée : le mot de passe ne sera pas redemandé.",
+        (true, false) => "Pas connecté : le mot de passe sera demandé une fois.",
+    }
+}
+
+/// What a run that only logs in ends on.
+pub(crate) fn login_outcome(refused: Option<&str>, logged_in: bool, saved: bool) -> String {
+    match (refused, logged_in, saved) {
+        (Some(why), _, _) => format!("Steam a refusé la connexion : {why}."),
+        (None, true, true) => "Connecté. La session est gardée : le mot de passe ne sera plus demandé.".to_owned(),
+        (None, true, false) => "Connecté, mais steamcmd n'a pas gardé de session : le mot de passe sera redemandé.".to_owned(),
+        (None, false, _) => "La connexion n'a pas abouti.".to_owned(),
+    }
+}
+
 /// Downloads `ids` with steamcmd, showing how it goes.
 fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, on_library_change: &Changed) {
-    if ids.is_empty() || state.borrow().download.is_some() {
+    if !ids.is_empty() {
+        start_run(w, state, ids, false, on_library_change);
+    }
+}
+
+/// Runs steamcmd: logs in, then downloads `ids` (none when `login_only`).
+fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_only: bool, on_library_change: &Changed) {
+    if state.borrow().download.is_some() {
         return;
     }
     let account = w.account.text().trim().to_owned();
@@ -522,10 +620,10 @@ fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, on_
             return;
         }
     };
-    state.borrow_mut().download = Some(Running { download: download.clone(), total: ids.len(), done: 0, failed: Vec::new(), refused: None });
-    w.status.set_label("Connexion à Steam…");
+    state.borrow_mut().download = Some(Running { download: download.clone(), login_only, logged_in: false, total: ids.len(), done: 0, failed: Vec::new(), refused: None });
+    w.status.set_label("Connexion à Steam… (la première fois, steamcmd se met d'abord à jour : une minute ou deux)");
     w.progress.set_fraction(0.0);
-    w.progress.set_visible(true);
+    w.progress.set_visible(!login_only);
     w.cancel.set_visible(true);
     refresh(w, &state.borrow());
 
@@ -548,8 +646,14 @@ fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, on_
                 }
                 Step::Event(SteamcmdEvent::WantsPhoneApproval) => w.status.set_label("Valide la connexion dans l'application Steam de ton téléphone."),
                 Step::Event(SteamcmdEvent::LoggedIn) => {
-                    let total = state.borrow().download.as_ref().map_or(0, |r| r.total);
-                    w.status.set_label(&format!("Connecté. Téléchargement de {}…", count(total, "fond", "fonds")));
+                    let total = match state.borrow_mut().download.as_mut() {
+                        Some(r) => {
+                            r.logged_in = true;
+                            r.total
+                        }
+                        None => 0,
+                    };
+                    w.status.set_label(&if total == 0 { "Connecté. steamcmd enregistre la session…".to_owned() } else { format!("Connecté. Téléchargement de {}…", count(total, "fond", "fonds")) });
                 }
                 Step::Event(SteamcmdEvent::LoginRefused(why)) => {
                     if let Some(r) = state.borrow_mut().download.as_mut() {
@@ -575,6 +679,7 @@ fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, on_
                     let Some(r) = state.borrow_mut().download.take() else { return glib::ControlFlow::Break };
                     stop(&state);
                     let text = match (&r.refused, r.done, r.failed.len()) {
+                        _ if r.login_only => login_outcome(r.refused.as_deref(), r.logged_in, workshop::saved_login()),
                         (Some(why), 0, _) => format!("Steam a refusé la connexion : {why}."),
                         (_, done, 0) if done == r.total => format!("{} téléchargé{}.", count(done, "fond", "fonds"), if done == 1 { "" } else { "s" }),
                         (_, done, failed) => format!("{done} / {} téléchargés, {failed} en échec, {} non traités.", r.total, r.total - done - failed),
@@ -630,6 +735,19 @@ mod tests {
         assert_eq!((one.id.as_str(), one.title.as_str()), ("12", "BMO"));
         assert!(single_wallpaper("item 12\tcollection\t3\t\tMine\n").is_none());
         assert!(single_wallpaper("").is_none());
+    }
+
+    #[test]
+    fn steam_session_sentences() {
+        assert!(session_text(false, false).contains("n'est pas installé"));
+        assert!(session_text(false, true).contains("n'est pas installé"));
+        assert!(session_text(true, true).starts_with("Session gardée"));
+        assert!(session_text(true, false).starts_with("Pas connecté"));
+        assert_eq!(login_outcome(Some("mot de passe refusé"), false, false), "Steam a refusé la connexion : mot de passe refusé.");
+        assert!(login_outcome(None, true, true).starts_with("Connecté. La session est gardée"));
+        // Logged in but nothing kept: said as it is, not as a success.
+        assert!(login_outcome(None, true, false).contains("n'a pas gardé de session"));
+        assert_eq!(login_outcome(None, false, false), "La connexion n'a pas abouti.");
     }
 
     #[test]

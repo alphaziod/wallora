@@ -1,6 +1,7 @@
-//! The "Parcourir le Workshop" window: Wallpaper Engine's Workshop as a grid, with a search, an
-//! order and a type, page by page. A wallpaper picked there can be subscribed to, downloaded or
-//! filed in one of the user's collections.
+//! The "Workshop" page of the main window: Wallpaper Engine's Workshop as a grid, laid out like
+//! the library (search row, cards, details panel), with an order and a type, page by page. A
+//! wallpaper picked there can be subscribed to, downloaded or filed in one of the user's
+//! collections. The page also leads to the Steam account page and to the subscriptions.
 //!
 //! The list comes from the running Steam client (`wallora-steam browse`); the preview pictures are
 //! fetched from Steam's picture servers and kept in the cache folder.
@@ -32,14 +33,15 @@ const PREVIEW_MAX: u64 = 2 * 1024 * 1024;
 
 /// Called when subscriptions or collections changed, with the ids subscribed to just now.
 pub type Changed = Rc<dyn Fn(&[String])>;
-/// Called to download wallpapers: opens the Workshop window over the given widget.
-pub type Download = Rc<dyn Fn(&gtk::Widget, Vec<String>)>;
+/// Called to open the subscriptions and downloads window over the given widget, with wallpapers
+/// to download at once (none: just open it).
+pub type Manage = Rc<dyn Fn(&gtk::Widget, Vec<String>)>;
 
-/// What the window asks of the main window.
+/// What the page asks of the main window.
 #[derive(Clone)]
 pub struct Hooks {
     pub changed: Changed,
-    pub download: Download,
+    pub manage: Manage,
 }
 
 struct State {
@@ -58,7 +60,8 @@ struct State {
 
 #[derive(Clone)]
 struct Widgets {
-    dialog: adw::Dialog,
+    /// The page itself: the grid, or the Steam account page over it.
+    root: gtk::Stack,
     search: gtk::SearchEntry,
     sort: gtk::DropDown,
     kind: gtk::DropDown,
@@ -67,7 +70,7 @@ struct Widgets {
     previous: gtk::Button,
     next: gtk::Button,
     page: gtk::Label,
-    side: gtk::Box,
+    side: adw::OverlaySplitView,
     picture: gtk::Picture,
     title: gtk::Label,
     tags: gtk::Label,
@@ -199,8 +202,8 @@ fn ids_on_disk() -> HashSet<String> {
     wallora_library::scan().into_iter().map(|w| w.id).collect()
 }
 
-/// Opens the window over `parent`.
-pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
+/// The Workshop page. Steam is asked for the first page only once the page is shown.
+pub fn page(hooks: Hooks) -> gtk::Widget {
     let content = settings::Content::load();
     let state = Rc::new(RefCell::new(State {
         page: 1,
@@ -214,14 +217,19 @@ pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
         request: 0,
     }));
 
-    // --- what to list ---
+    // --- what to list: the same row as the library ---
     let search = gtk::SearchEntry::builder().placeholder_text("Rechercher dans le Workshop").hexpand(true).search_delay(700).build();
     let sort = gtk::DropDown::from_strings(&SORTS.map(|s| s.0));
     let kind = gtk::DropDown::from_strings(&KINDS.map(|k| k.0));
-    let controls = gtk::Box::builder().spacing(8).margin_top(10).margin_start(12).margin_end(12).build();
+    let subscriptions = gtk::Button::builder().label("Abonnements").tooltip_text("Tes abonnements Steam, les collections du Workshop et les téléchargements").build();
+    let account = gtk::Button::builder().label("Compte Steam").tooltip_text("Connexion à Steam pour télécharger").build();
+    let controls = gtk::Box::builder().spacing(12).margin_top(10).margin_start(12).margin_end(12).build();
+    controls.append(&gtk::Label::builder().label("Workshop").css_classes(["title-2"]).build());
     controls.append(&search);
     controls.append(&sort);
     controls.append(&kind);
+    controls.append(&subscriptions);
+    controls.append(&account);
     let status = gtk::Label::builder().xalign(0.0).wrap(true).margin_start(12).margin_end(12).margin_top(6).css_classes(["dim-label", "caption"]).build();
 
     // --- the grid ---
@@ -229,21 +237,21 @@ pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
         .valign(gtk::Align::Start)
         .homogeneous(true)
         .min_children_per_line(2)
-        .max_children_per_line(8)
+        .max_children_per_line(12)
         .row_spacing(6)
         .column_spacing(6)
         .selection_mode(gtk::SelectionMode::Single)
-        .margin_top(8)
+        .margin_top(12)
         .margin_bottom(12)
         .margin_start(12)
         .margin_end(12)
         .build();
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).hexpand(true).child(&flow).build();
 
-    // --- the wallpaper picked ---
+    // --- the wallpaper picked: the same panel as the library's ---
     let shelf_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
     let w = Widgets {
-        dialog: adw::Dialog::builder().title("Parcourir le Workshop").content_width(1180).content_height(780).build(),
+        root: gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build(),
         search,
         sort,
         kind,
@@ -252,7 +260,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
         previous: gtk::Button::builder().label("Page précédente").build(),
         next: gtk::Button::builder().label("Page suivante").build(),
         page: gtk::Label::builder().css_classes(["dim-label"]).build(),
-        side: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(8).margin_bottom(12).margin_start(6).margin_end(12).width_request(300).visible(false).build(),
+        side: adw::OverlaySplitView::builder().sidebar_position(gtk::PackType::End).min_sidebar_width(320.0).max_sidebar_width(400.0).show_sidebar(false).build(),
         picture: gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).height_request(200).css_classes(["wallora-inspector-thumb"]).overflow(gtk::Overflow::Hidden).build(),
         title: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["title-3"]).build(),
         tags: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption"]).build(),
@@ -264,26 +272,36 @@ pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
         steam_page: gtk::Button::builder().label("Voir la page sur Steam").css_classes(["flat"]).halign(gtk::Align::Start).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
     };
-    for widget in [w.picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
-        w.side.append(widget);
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
+    // Workshop previews are square: without the clamp the picture takes half the panel's height.
+    let picture = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(200).tightening_threshold(200).child(&w.picture).build();
+    for widget in [picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
+        panel.append(widget);
     }
 
-    let body = gtk::Box::builder().spacing(0).vexpand(true).build();
-    body.append(&scroller);
-    body.append(&w.side);
     let pager = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).margin_top(6).margin_bottom(10).build();
     pager.append(&w.previous);
     pager.append(&w.page);
     pager.append(&w.next);
-    let page_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    page_box.append(&controls);
-    page_box.append(&w.status);
-    page_box.append(&body);
-    page_box.append(&pager);
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&page_box));
-    w.dialog.set_child(Some(&toolbar));
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&controls);
+    content.append(&w.status);
+    content.append(&scroller);
+    content.append(&pager);
+    w.side.set_content(Some(&content));
+    w.side.set_sidebar(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&panel).build()));
+    w.root.add_named(&w.side, Some("grid"));
+    {
+        // The Steam account page, over the grid; "back" returns to it.
+        let root = w.root.clone();
+        w.root.add_named(&crate::account::page(move || root.set_visible_child_name("grid")), Some("account"));
+        let root = w.root.clone();
+        account.connect_clicked(move |_| root.set_visible_child_name("account"));
+    }
+    {
+        let hooks = hooks.clone();
+        subscriptions.connect_clicked(move |b| (hooks.manage)(b.upcast_ref(), Vec::new()));
+    }
 
     // --- behaviour ---
     // Asks Steam for the page on screen.
@@ -389,7 +407,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
         let (state, hooks) = (state.clone(), hooks.clone());
         w.download.connect_clicked(move |button| {
             if let Some(item) = picked(&state.borrow()) {
-                (hooks.download)(button.upcast_ref(), vec![item.id]);
+                (hooks.manage)(button.upcast_ref(), vec![item.id]);
             }
         });
     }
@@ -406,8 +424,16 @@ pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
         let (w2, state, hooks) = (w.clone(), state.clone(), hooks.clone());
         popover.connect_show(move |popover| fill_shelf(&w2, popover, &state, &hooks));
     }
-    load();
-    w.dialog.present(Some(parent));
+    {
+        // The first page is asked for when the page is first shown, not when the application starts.
+        let asked = std::cell::Cell::new(false);
+        w.root.connect_map(move |_| {
+            if !asked.replace(true) {
+                load();
+            }
+        });
+    }
+    w.root.upcast()
 }
 
 /// The wallpaper picked in the grid.
@@ -447,30 +473,32 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
     w.next.set_sensitive(at < pages);
     match w.flow.child_at_index(0) {
         Some(first) => w.flow.select_child(&first),
-        None => w.side.set_visible(false),
+        None => w.side.set_show_sidebar(false),
     }
 }
 
-/// A wallpaper of the Workshop in the grid.
+/// A wallpaper of the Workshop in the grid: the same card as in the library.
 fn card(item: &WorkshopItem, preview: Option<&str>, blur: bool) -> gtk::Widget {
-    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).width_request(crate::CARD_W).height_request(crate::CARD_W).css_classes(["wallora-thumb"]).overflow(gtk::Overflow::Hidden).build();
+    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).width_request(crate::CARD_W).height_request(crate::CARD_H).css_classes(["wallora-thumb"]).overflow(gtk::Overflow::Hidden).build();
     show_preview(&picture, &item.id, preview, blur);
-    let title = gtk::Label::builder().label(&item.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).css_classes(["heading"]).build();
-    let tags = gtk::Label::builder().label(tag_line(item)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).css_classes(["caption", "dim-label"]).build();
-    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    let title = gtk::Label::builder().label(&item.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["wallora-card-title"]).tooltip_text(&item.title).build();
+    let tags = gtk::Label::builder().label(tag_line(item)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["dim-label", "caption"]).build();
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["wallora-card"]).build();
     b.append(&picture);
     b.append(&title);
     b.append(&tags);
-    b.upcast()
+    // Fixed card width, as in the library: without the clamp, the preview's own size makes the
+    // grid two columns wide.
+    adw::Clamp::builder().maximum_size(crate::CARD_W + 12).tightening_threshold(crate::CARD_W + 12).child(&b).build().upcast()
 }
 
 /// Shows the wallpaper picked in the side panel.
 fn show_picked(w: &Widgets, s: &State) {
     let Some((item, preview)) = s.selected.and_then(|i| s.items.get(i)) else {
-        w.side.set_visible(false);
+        w.side.set_show_sidebar(false);
         return;
     };
-    w.side.set_visible(true);
+    w.side.set_show_sidebar(true);
     show_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
     w.title.set_label(&item.title);
     w.tags.set_label(&item.tags.join(" · "));
@@ -518,7 +546,7 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
     new.connect_clicked(move |_| {
         popover.popdown();
         let (id, w3, hooks, filed) = (id.clone(), w2.clone(), hooks.clone(), filed);
-        crate::ask_name(&w2.dialog, "Nouvelle collection", "", move |name| match crate::new_collection(&name, vec![id.clone()]) {
+        crate::ask_name(&w2.root, "Nouvelle collection", "", move |name| match crate::new_collection(&name, vec![id.clone()]) {
             Ok(name) => {
                 w3.note.set_label(&filed(&name));
                 (hooks.changed)(&[]);

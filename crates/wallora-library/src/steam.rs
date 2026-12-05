@@ -5,7 +5,7 @@
 
 use crate::{APP_ID, Rating, data_dir, steam_libraries};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ---------- subscriptions, as Steam keeps them on disk ----------
 
@@ -159,9 +159,57 @@ pub fn preview_address(url: &str) -> Option<String> {
 /// where `tools/download-test-base.sh` puts it), else `steamcmd` from `PATH`.
 pub fn steamcmd() -> Option<PathBuf> {
     let own = data_dir().parent().map(|share| share.join("steamcmd/steamcmd.sh"));
-    own.filter(|p| p.is_file()).or_else(|| {
-        std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("steamcmd")).find(|p| p.is_file()))
-    })
+    // Debian and Ubuntu put it in /usr/games, which an application started from the desktop
+    // does not always have in its PATH.
+    own.filter(|p| p.is_file())
+        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("steamcmd")).find(|p| p.is_file())))
+        .or_else(|| Some(PathBuf::from("/usr/games/steamcmd")).filter(|p| p.is_file()))
+}
+
+/// The file where steamcmd keeps its session once logged in: a session key that Steam gave it,
+/// never the password.
+pub fn steamcmd_session_file(home: &Path) -> PathBuf {
+    home.join(".steam/config/config.vdf")
+}
+
+/// Whether steamcmd's settings hold a saved session (`"ConnectCache"` with something in it).
+pub fn has_saved_login(config_vdf: &str) -> bool {
+    let Some(at) = config_vdf.find("\"ConnectCache\"") else { return false };
+    let rest = &config_vdf[at + "\"ConnectCache\"".len()..];
+    let Some(open) = rest.find('{') else { return false };
+    let Some(close) = rest[open..].find('}') else { return false };
+    rest[open + 1..open + close].contains('"')
+}
+
+/// Whether steamcmd will log in without asking for the password.
+pub fn saved_login() -> bool {
+    std::fs::read_to_string(steamcmd_session_file(&steamcmd_home())).is_ok_and(|text| has_saved_login(&text))
+}
+
+/// Closes steamcmd's home to the other accounts of the machine: its folders for the user only
+/// (0700), the session file too (0600). Created when missing.
+pub fn secure_home(home: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(home)?;
+    for dir in [home.to_path_buf(), home.join(".steam"), home.join(".steam/config")] {
+        if dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let session = steamcmd_session_file(home);
+    if session.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Forgets the session steamcmd kept in `home`: the password is asked again at the next login.
+/// (The file only holds the session and steamcmd's own settings, which it writes again.)
+pub fn forget_login(home: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(steamcmd_session_file(home)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// The home folder steamcmd is run with. Left with the user's own home, steamcmd keeps its login
@@ -319,6 +367,38 @@ fn plain(text: &str) -> String {
 mod tests {
     use super::*;
     use SteamcmdEvent::*;
+
+    #[test]
+    fn steamcmd_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let empty = "\"InstallConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"AutoUpdateWindowEnabled\"\t\t\"0\"\n\t\t\t}\n\t\t}\n\t}\n}\n";
+        assert!(!has_saved_login(empty));
+        assert!(!has_saved_login(""));
+        assert!(!has_saved_login("\"ConnectCache\"\n{\n}\n"));
+        assert!(!has_saved_login("\"ConnectCache\""));
+        assert!(has_saved_login("\t\"ConnectCache\"\n\t{\n\t\t\"1a2b3c4d1\"\t\t\"02000000aabbcc\"\n\t}\n"));
+
+        let home = std::env::temp_dir().join(format!("wallora-steamcmd-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".steam/config")).unwrap();
+        let session = steamcmd_session_file(&home);
+        std::fs::write(&session, "x").unwrap();
+        for path in [&home, &session] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        secure_home(&home).unwrap();
+        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&home), mode(&home.join(".steam")), mode(&home.join(".steam/config")), mode(&session)), (0o700, 0o700, 0o700, 0o600));
+        forget_login(&home).unwrap();
+        assert!(!session.exists());
+        // Nothing to forget: not an error.
+        forget_login(&home).unwrap();
+        // A home that does not exist yet is created closed.
+        let fresh = home.join("fresh");
+        secure_home(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn workshop_page() {

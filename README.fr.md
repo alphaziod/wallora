@@ -26,9 +26,14 @@ scripts, visualiseurs audio et réglages.
 - **Workshop** : lit les fonds que Steam a téléchargés pour Wallpaper Engine. Depuis l'appli :
   s'abonner ou se désabonner (par le client Steam lancé), chercher une collection ou un fond
   par son numéro ou son adresse, et télécharger les abonnements ou une collection entière avec
-  steamcmd dans le dossier de Wallora, avec une limite de débit. Ton mot de passe Steam est
-  donné à steamcmd seulement ; Wallora ne l'enregistre jamais.
-- **Parcourir le Workshop** : recherche, tendances, nouveautés, plus d'abonnés, par type, page
+  steamcmd dans le dossier de Wallora, avec une limite de débit.
+- **Page Compte Steam** : une seule connexion depuis l'appli. Ton mot de passe est donné à
+  steamcmd seulement et Wallora ne l'enregistre jamais ; steamcmd garde la clé de session que
+  Steam lui remet, dans un dossier que seul ton compte utilisateur peut lire : les
+  téléchargements suivants ne le redemandent plus. « Se déconnecter » l'efface. Si steamcmd
+  manque, la page donne les commandes d'installation pour ta distribution.
+- **Onglet Workshop** : à côté de la bibliothèque, avec la même présentation. Recherche,
+  tendances, nouveautés, plus d'abonnés, par type, page
   par page, avec les aperçus ; s'abonner, télécharger ou ranger un fond dans une collection
   depuis cette page. Il faut le client Steam lancé. Seul le début de chaque aperçu animé est
   téléchargé (128 Ko au plus).
