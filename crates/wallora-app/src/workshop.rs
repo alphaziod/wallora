@@ -4,6 +4,7 @@
 //! Subscribing goes through the running Steam client (`wallora-steam`); downloading goes through
 //! steamcmd and needs neither the Steam client nor Wallpaper Engine installed.
 
+use crate::collections;
 use crate::settings;
 use crate::steam::{self, Download, Failure, Step};
 use adw::prelude::*;
@@ -27,6 +28,8 @@ struct State {
     present: HashSet<String>,
     /// The wallpapers of the collection looked up last.
     collection: Vec<WorkshopItem>,
+    /// Its title on the Workshop (the name a local collection made from it gets).
+    collection_title: String,
     /// Mature wallpapers are hidden in the library: collections leave them out too.
     hide_mature: bool,
     download: Option<Running>,
@@ -50,6 +53,8 @@ struct Widgets {
     get_missing: gtk::Button,
     entry: adw::EntryRow,
     found: adw::ActionRow,
+    /// "Collection locale": keeps what was found as one of the user's own collections.
+    keep: adw::ActionRow,
     subscribe_all: gtk::Button,
     get_collection: gtk::Button,
     account: adw::EntryRow,
@@ -57,6 +62,18 @@ struct Widgets {
     status: gtk::Label,
     progress: gtk::ProgressBar,
     cancel: gtk::Button,
+}
+
+const KEEP_HINT: &str = "Range ces fonds dans une collection de Wallora, à retrouver dans le menu de la bibliothèque. Rien n'est changé sur Steam.";
+
+/// What keeping a Workshop collection as a local one did.
+fn kept(name: &str, created: bool, added: usize, on_disk: usize) -> String {
+    let what = match (created, added) {
+        (true, n) => format!("Collection « {name} » créée : {}", count(n, "fond", "fonds")),
+        (false, 0) => format!("La collection « {name} » avait déjà tous ces fonds"),
+        (false, n) => format!("Collection « {name} » complétée : {} de plus", count(n, "fond", "fonds")),
+    };
+    format!("{what}. {on_disk} sur ce disque pour l'instant ; les autres apparaîtront une fois téléchargés.")
 }
 
 /// "1 fond" / "3 fonds": `one` when n is 1, else `many`.
@@ -107,6 +124,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
         subscribed: workshop::subscriptions(),
         present: ids_on_disk(),
         collection: Vec::new(),
+        collection_title: String::new(),
         hide_mature: !settings::Content::load().show_mature,
         download: None,
         question: None,
@@ -135,6 +153,10 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
     found.add_suffix(&get_collection);
     group.add(&entry);
     group.add(&found);
+    let keep = adw::ActionRow::builder().title("Collection locale").subtitle(KEEP_HINT).visible(false).build();
+    let keep_button = gtk::Button::builder().label("Garder").valign(gtk::Align::Center).build();
+    keep.add_suffix(&keep_button);
+    group.add(&keep);
     page.add(&group);
 
     // --- download ---
@@ -167,7 +189,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
     toolbar.set_content(Some(&page));
     let dialog = adw::Dialog::builder().title("Workshop").content_width(620).content_height(640).child(&toolbar).build();
 
-    let w = Widgets { dialog, subscriptions, get_missing, entry, found, subscribe_all, get_collection, account, throttle, status, progress, cancel };
+    let w = Widgets { dialog, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, throttle, status, progress, cancel };
     if workshop::steamcmd().is_none() {
         w.status.set_label("steamcmd n'est pas installé : le téléchargement est indisponible (paquet « steamcmd » de ta distribution, ou tools/download-test-base.sh qui l'installe).");
     }
@@ -244,6 +266,27 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
         });
     }
     {
+        // Keeps what was found as a local collection (completed when it exists already).
+        let (w2, state, changed) = (w.clone(), state.clone(), on_library_change.clone());
+        keep_button.connect_clicked(move |_| {
+            let (title, ids, on_disk) = {
+                let s = state.borrow();
+                let ids: Vec<String> = wanted(&s.collection, s.hide_mature).0.into_iter().map(|i| i.id.clone()).collect();
+                let on_disk = ids.iter().filter(|id| s.present.contains(*id)).count();
+                (s.collection_title.clone(), ids, on_disk)
+            };
+            let mut all = collections::load();
+            match collections::add_all(&mut all, &title, &ids) {
+                Ok((name, created, added)) => {
+                    collections::save(&all);
+                    w2.keep.set_subtitle(&glib::markup_escape_text(&kept(&name, created, added, on_disk)));
+                    changed(&[]);
+                }
+                Err(e) => w2.keep.set_subtitle(e.message()),
+            }
+        });
+    }
+    {
         let state = state.clone();
         let w2 = w.clone();
         w.cancel.connect_clicked(move |_| {
@@ -277,6 +320,7 @@ fn refresh(w: &Widgets, s: &State) {
     let to_get = kept.iter().filter(|i| !s.present.contains(&i.id)).count();
     let to_subscribe = kept.iter().filter(|i| !s.subscribed.contains(&i.id)).count();
     w.get_collection.set_sensitive(can_download && to_get > 0);
+    w.keep.set_visible(!kept.is_empty());
     w.subscribe_all.set_sensitive(to_subscribe > 0);
 }
 
@@ -295,6 +339,7 @@ fn collection_summary(s: &State) -> String {
 /// Asks Steam what the collection named in `text` holds.
 fn look_up(w: &Widgets, state: &Rc<RefCell<State>>, text: &str) {
     w.found.set_visible(true);
+    w.keep.set_subtitle(KEEP_HINT);
     state.borrow_mut().collection.clear();
     refresh(w, &state.borrow());
     let Some(id) = workshop::workshop_id(text) else {
@@ -323,7 +368,11 @@ fn look_up(w: &Widgets, state: &Rc<RefCell<State>>, text: &str) {
         match result {
             Ok(output) => {
                 let title = output.lines().find_map(workshop::parse_collection_title).unwrap_or_else(|| id.to_string());
-                state.borrow_mut().collection = output.lines().filter_map(WorkshopItem::parse).filter(|i| !i.collection).collect();
+                {
+                    let mut s = state.borrow_mut();
+                    s.collection = output.lines().filter_map(WorkshopItem::parse).filter(|i| !i.collection).collect();
+                    s.collection_title = title.clone();
+                }
                 w.found.set_title(&glib::markup_escape_text(&title));
                 w.found.set_subtitle(&collection_summary(&state.borrow()));
             }
@@ -538,12 +587,19 @@ mod tests {
     }
 
     #[test]
+    fn keeping_a_collection() {
+        assert_eq!(kept("Anime", true, 88, 1), "Collection « Anime » créée : 88 fonds. 1 sur ce disque pour l'instant ; les autres apparaîtront une fois téléchargés.");
+        assert!(kept("Anime", false, 0, 88).starts_with("La collection « Anime » avait déjà tous ces fonds."));
+        assert!(kept("Anime", false, 1, 3).starts_with("Collection « Anime » complétée : 1 fond de plus."));
+    }
+
+    #[test]
     fn sentences() {
         assert_eq!(count(1, "fond", "fonds"), "1 fond");
         assert_eq!(count(0, "fond", "fonds"), "0 fonds");
         assert_eq!(refusal("Invalid Password"), "mot de passe refusé");
         assert_eq!(refusal("Something New"), "Something New");
-        let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], hide_mature: true, download: None, question: None };
+        let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], collection_title: String::new(), hide_mature: true, download: None, question: None };
         assert_eq!(collection_summary(&state), "2 fonds · 2 déjà sur ce disque · 1 déjà en abonnement · 1 au contenu mature laissé de côté (masqué dans les Réglages)");
     }
 }

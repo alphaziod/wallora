@@ -28,6 +28,10 @@ scripts, visualiseurs audio et réglages.
   par son numéro ou son adresse, et télécharger les abonnements ou une collection entière avec
   steamcmd dans le dossier de Wallora, avec une limite de débit. Ton mot de passe Steam est
   donné à steamcmd seulement ; Wallora ne l'enregistre jamais.
+- **Collections** : tes propres ensembles de fonds, avec un nom, à choisir dans le menu de la
+  bibliothèque. Clic droit sur un fond pour le ranger, l'appliquer, ouvrir son dossier ou sa
+  page du Workshop, ou supprimer un téléchargement (après confirmation). Une collection du
+  Workshop peut être gardée comme collection locale. Tout reste local : rien n'est publié sur Steam.
 - **Contenu mature** : les fonds que leur auteur a classés « Sensible » ou « Mature » sont masqués
   par défaut ; les Réglages permettent de les lister, avec des aperçus floutés si tu veux.
 

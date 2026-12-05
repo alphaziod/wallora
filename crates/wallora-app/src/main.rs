@@ -6,6 +6,7 @@
 //! Mature content: wallpapers rated questionable or mature are left out of the grid unless Settings
 //! says otherwise, and can be listed with a blurred preview.
 
+mod collections;
 mod launch;
 mod props;
 mod settings;
@@ -14,7 +15,7 @@ mod workshop;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -111,8 +112,230 @@ struct Ui {
     changes: HashMap<String, bool>,
     selected: Option<usize>,
     search: String,
-    /// Showing the test base instead of the user's library (temporary menu).
-    test: bool,
+    /// What the grid lists: the library, the test base, or one of the user's collections.
+    view: View,
+    /// The entries of the library menu, in its order.
+    menu: Vec<View>,
+}
+
+/// An entry of the library menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum View {
+    Library,
+    /// The test base (temporary: shown when `testlibrary` names one in config.json).
+    Test,
+    /// One of the user's collections, by name.
+    Collection(String),
+    /// "Nouvelle collection…": an action rather than a place.
+    New,
+}
+
+/// The library menu: the library, the test base when there is one, the user's collections, then
+/// the entry that creates one.
+fn menu_entries(test_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
+    let mut entries = vec![(View::Library, "Ma bibliothèque".to_owned())];
+    if test_count > 0 {
+        entries.push((View::Test, format!("Base de test ({test_count})")));
+    }
+    entries.extend(shelves.iter().map(|c| (View::Collection(c.name.clone()), collections::label(c))));
+    entries.push((View::New, "Nouvelle collection…".to_owned()));
+    entries
+}
+
+/// What the grid's helpers need to change the user's collections.
+#[derive(Clone)]
+struct Shelf {
+    ui: Rc<RefCell<Ui>>,
+    bar: Bar,
+    window: adw::ApplicationWindow,
+    /// Rebuilds the library menu (names and counts).
+    update_menu: Rc<dyn Fn()>,
+    reload: Rc<dyn Fn()>,
+}
+
+/// Creates a collection holding `ids` and saves it; gives back the name it is kept under.
+fn new_collection(name: &str, ids: Vec<String>) -> Result<String, collections::NameError> {
+    let mut all = collections::load();
+    let name = collections::create(&mut all, name, ids)?;
+    collections::save(&all);
+    Ok(name)
+}
+
+/// Asks for a collection's name; `on_ok` gets what was typed.
+fn ask_name(parent: &impl IsA<gtk::Widget>, heading: &str, initial: &str, on_ok: impl Fn(String) + 'static) {
+    let dialog = adw::AlertDialog::new(Some(heading), None);
+    let entry = gtk::Entry::builder().text(initial).placeholder_text("Nom de la collection").activates_default(true).build();
+    dialog.set_extra_child(Some(&entry));
+    dialog.add_responses(&[("cancel", "Annuler"), ("ok", "Valider")]);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "ok" {
+            on_ok(entry.text().to_string());
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+fn empty(boxed: &gtk::Box) {
+    while let Some(c) = boxed.first_child() {
+        boxed.remove(&c);
+    }
+}
+
+/// A line of a menu: a flat button with its text on the left.
+fn menu_line(text: &str) -> gtk::Button {
+    gtk::Button::builder().child(&gtk::Label::builder().label(text).xalign(0.0).build()).css_classes(["flat"]).build()
+}
+
+/// The folder Wallora may delete for `w`: only one it downloaded itself, a real folder (not a
+/// link) named by its Workshop number, directly inside `root` (Wallora's download folder).
+fn deletable_in(root: &Path, w: &Wallpaper) -> Option<PathBuf> {
+    let named_by_number = !w.id.is_empty() && w.id.bytes().all(|b| b.is_ascii_digit()) && w.dir.file_name().is_some_and(|n| n == w.id.as_str());
+    let inside = w.dir.parent().is_some_and(|parent| same_dir(parent, root));
+    let real_folder = w.dir.symlink_metadata().is_ok_and(|m| m.is_dir());
+    (w.source == Source::Wallora && named_by_number && inside && real_folder).then(|| w.dir.clone())
+}
+
+/// Asks, then deletes the folder of `w` from the disk.
+fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
+    if launch::playing().is_some_and(|p| same_dir(&p, &dir)) {
+        shelf.bar.label.set_label(&format!("« {} » est le fond en cours : arrête-le ou applique-en un autre avant de le supprimer.", w.title));
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shown = dir.display().to_string().replacen(&home, "~", 1);
+    let mut body = format!("Le dossier {shown} sera effacé du disque.");
+    if shelf.ui.borrow().subscribed.contains(&w.id) {
+        body.push_str(" Tu y es encore abonné sur Steam : il reviendra au prochain téléchargement de tes abonnements.");
+    }
+    let dialog = adw::AlertDialog::new(Some(&format!("Supprimer « {} » ?", w.title)), Some(&body));
+    dialog.add_responses(&[("cancel", "Annuler"), ("delete", "Supprimer")]);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let (title, shelf2) = (w.title.clone(), shelf.clone());
+    dialog.connect_response(None, move |_, response| {
+        if response != "delete" {
+            return;
+        }
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => shelf2.bar.label.set_label(&format!("« {title} » supprimé du disque.")),
+            Err(e) => shelf2.bar.label.set_label(&format!("« {title} » n'a pas pu être supprimé : {e}")),
+        }
+        (shelf2.reload)();
+    });
+    dialog.present(Some(&shelf.window));
+}
+
+/// Fills the right-click menu of the card of `w`: apply, the collections, then the folder, the
+/// Workshop page and deleting.
+fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &Shelf, apply: &gtk::Button) {
+    empty(boxed);
+    if w.kind.supported() {
+        let line = menu_line("Appliquer");
+        let (popover, apply) = (popover.clone(), apply.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            apply.emit_clicked();
+        });
+        boxed.append(&line);
+    }
+    let view = shelf.ui.borrow().view.clone();
+    if let View::Collection(name) = view {
+        let line = menu_line("Retirer de cette collection");
+        let (id, shelf, popover) = (w.id.clone(), shelf.clone(), popover.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            let mut all = collections::load();
+            if collections::set_member(&mut all, &name, &id, false) {
+                collections::save(&all);
+            }
+            (shelf.reload)();
+        });
+        boxed.append(&line);
+    }
+    boxed.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    shelf_rows(boxed, popover, w, shelf);
+    boxed.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    {
+        let line = menu_line("Ouvrir le dossier");
+        let (dir, shelf, popover) = (w.dir.clone(), shelf.clone(), popover.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(Some(&shelf.window), gio::Cancellable::NONE, |_| {});
+        });
+        boxed.append(&line);
+    }
+    if !w.id.is_empty() && w.id.bytes().all(|b| b.is_ascii_digit()) {
+        let line = menu_line("Voir la page du Workshop");
+        let (id, shelf, popover) = (w.id.clone(), shelf.clone(), popover.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            gtk::UriLauncher::new(&format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}")).launch(Some(&shelf.window), gio::Cancellable::NONE, |_| {});
+        });
+        boxed.append(&line);
+    }
+    if let Some(dir) = deletable_in(&wallora_library::wallora_workshop_dir(), w) {
+        let line = menu_line("Supprimer du disque…");
+        line.add_css_class("destructive-action");
+        let (w, shelf, popover) = (w.clone(), shelf.clone(), popover.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            delete_from_disk(&w, dir.clone(), &shelf);
+        });
+        boxed.append(&line);
+    }
+}
+
+/// Fills `boxed` (the content of `popover`) with the collections of `w`.
+fn fill_shelves(boxed: &gtk::Box, popover: &gtk::Popover, w: Option<&Wallpaper>, shelf: &Shelf) {
+    empty(boxed);
+    if let Some(w) = w {
+        shelf_rows(boxed, popover, w, shelf);
+    }
+}
+
+/// Adds to `boxed` (the content of `popover`) one check box per collection for `w`, and the
+/// button that creates a collection holding it.
+fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &Shelf) {
+    let all = collections::load();
+    let heading = if all.is_empty() { "Aucune collection pour l'instant" } else { "Ranger dans une collection" };
+    boxed.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["caption", "dim-label"]).build());
+    for c in &all {
+        let check = gtk::CheckButton::builder().label(&c.name).active(c.ids.contains(&w.id)).build();
+        let (name, id, shelf, popover) = (c.name.clone(), w.id.clone(), shelf.clone(), popover.clone());
+        check.connect_toggled(move |b| {
+            let mut all = collections::load();
+            if collections::set_member(&mut all, &name, &id, b.is_active()) {
+                collections::save(&all);
+            }
+            // Taken out of the collection on screen: the grid has to lose it.
+            let leaves_the_view = !b.is_active() && shelf.ui.borrow().view == View::Collection(name.clone());
+            if leaves_the_view {
+                popover.popdown();
+                (shelf.reload)();
+            } else {
+                (shelf.update_menu)();
+            }
+        });
+        boxed.append(&check);
+    }
+    let new = gtk::Button::builder().label("Nouvelle collection…").css_classes(["flat"]).build();
+    let (id, title, shelf, popover) = (w.id.clone(), w.title.clone(), shelf.clone(), popover.clone());
+    new.connect_clicked(move |_| {
+        popover.popdown();
+        let (id, title, shelf) = (id.clone(), title.clone(), shelf.clone());
+        ask_name(&shelf.window.clone(), "Nouvelle collection", "", move |name| match new_collection(&name, vec![id.clone()]) {
+            Ok(name) => {
+                shelf.bar.label.set_label(&format!("« {title} » rangé dans la nouvelle collection « {name} »."));
+                (shelf.update_menu)();
+            }
+            Err(e) => shelf.bar.label.set_label(e.message()),
+        });
+    });
+    boxed.append(&new);
 }
 
 /// The wallpapers to list and how many were left out: the questionable and mature ones stay out
@@ -148,6 +371,9 @@ struct Inspector {
     steam: gtk::Box,
     steam_state: gtk::Label,
     steam_button: gtk::Button,
+    /// "Collections": the user's collections this wallpaper is in.
+    shelf: gtk::MenuButton,
+    shelf_box: gtk::Box,
     props: gtk::Box,
 }
 
@@ -165,7 +391,7 @@ fn build(app: &adw::Application) {
         window.present();
         return;
     }
-    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), test: false }));
+    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), view: View::Library, menu: Vec::new() }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -199,12 +425,16 @@ fn build(app: &adw::Application) {
         .build();
     let title = gtk::Label::builder().label("Bibliothèque").css_classes(["title-2"]).build();
     search_row.append(&title);
-    // Temporary: the test base, when `testlibrary` names one in config.json.
+    // The library, the user's collections, and (temporary) the test base when `testlibrary`
+    // names one in config.json. Filled by `update_menu`.
     let test_count = wallora_library::scan_test().len();
-    let which = gtk::DropDown::from_strings(&["Ma bibliothèque", &format!("Base de test ({test_count})")]);
-    which.set_tooltip_text(Some("Base de test : les fonds gardés pour vérifier le moteur (menu temporaire)"));
-    which.set_visible(test_count > 0);
+    let which = gtk::DropDown::from_strings(&["Ma bibliothèque"]);
+    which.set_tooltip_text(Some("Ma bibliothèque ou une de tes collections"));
     search_row.append(&which);
+    let rename = gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text("Renommer cette collection").css_classes(["flat"]).visible(false).build();
+    let delete = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Supprimer cette collection (les fonds restent sur le disque)").css_classes(["flat"]).visible(false).build();
+    search_row.append(&rename);
+    search_row.append(&delete);
     search_row.append(&search);
     search_row.append(&count);
 
@@ -294,7 +524,8 @@ fn build(app: &adw::Application) {
             let ui = ui.borrow();
             let total = ui.library.len();
             let shown = ui.library.iter().filter(|w| matches(w, &ui.search)).count();
-            let mut text = if shown == total { format!("{total} fonds") } else { format!("{shown} / {total} fonds") };
+            let fonds = if total == 1 { "fond" } else { "fonds" };
+            let mut text = if shown == total { format!("{total} {fonds}") } else { format!("{shown} / {total} {fonds}") };
             if ui.hidden > 0 {
                 text.push_str(&format!(" · {} masqué{}", ui.hidden, if ui.hidden > 1 { "s" } else { "" }));
             }
@@ -335,24 +566,71 @@ fn build(app: &adw::Application) {
         });
     }
 
-    // Reads the library again and rebuilds the grid: at startup, on "refresh", when the test base is
-    // picked and when Settings changed what is shown. The wallpaper playing is selected, else the first.
+    // Rebuilds the library menu from the collections on disk and puts it back on what the grid
+    // lists. `menu_busy`: the menu is being rebuilt, its selection is not a choice of the user's.
+    let menu_busy = Rc::new(Cell::new(false));
+    let update_menu: Rc<dyn Fn()> = {
+        let (ui, which, busy, rename, delete) = (ui.clone(), which.clone(), menu_busy.clone(), rename.clone(), delete.clone());
+        Rc::new(move || {
+            let entries = menu_entries(test_count, &collections::load());
+            let view = ui.borrow().view.clone();
+            let labels: Vec<&str> = entries.iter().map(|(_, label)| label.as_str()).collect();
+            let at = entries.iter().position(|(v, _)| *v == view).unwrap_or(0) as u32;
+            busy.set(true);
+            // The list is replaced only when it reads differently: most calls only move it.
+            let shown = which.model().and_downcast::<gtk::StringList>();
+            let same = shown.is_some_and(|m| m.n_items() as usize == labels.len() && labels.iter().enumerate().all(|(i, l)| m.string(i as u32).is_some_and(|s| s == *l)));
+            if !same {
+                which.set_model(Some(&gtk::StringList::new(&labels)));
+            }
+            if which.selected() != at {
+                which.set_selected(at);
+            }
+            busy.set(false);
+            ui.borrow_mut().menu = entries.into_iter().map(|(v, _)| v).collect();
+            let in_collection = matches!(view, View::Collection(_));
+            rename.set_visible(in_collection);
+            delete.set_visible(in_collection);
+        })
+    };
+
+    // Reads the library again and rebuilds the grid: at startup, on "refresh", when the menu picks
+    // something else and when Settings changed what is shown. The wallpaper playing is selected,
+    // else the first.
     let reload: Rc<dyn Fn()> = {
-        let (ui, flow, stack, empty, inspector, update_count) = (ui.clone(), flow.clone(), stack.clone(), empty.clone(), inspector.clone(), update_count.clone());
+        let (ui, flow, stack, empty, inspector, update_count, update_menu) = (ui.clone(), flow.clone(), stack.clone(), empty.clone(), inspector.clone(), update_count.clone(), update_menu.clone());
         Rc::new(move || {
             let content = settings::Content::load();
-            let all = if ui.borrow().test { wallora_library::scan_test() } else { wallora_library::scan() };
+            let shelves = collections::load();
+            let view = {
+                let mut ui = ui.borrow_mut();
+                // The collection on screen was deleted (here or in the file): back to the library.
+                if matches!(&ui.view, View::Collection(name) if !shelves.iter().any(|c| &c.name == name)) {
+                    ui.view = View::Library;
+                }
+                ui.view.clone()
+            };
+            let all = match &view {
+                View::Test => wallora_library::scan_test(),
+                View::Collection(name) => {
+                    let mut available = wallora_library::scan();
+                    available.extend(wallora_library::scan_test());
+                    shelves.iter().find(|c| &c.name == name).map(|c| collections::members(c, available)).unwrap_or_default()
+                }
+                View::Library | View::New => wallora_library::scan(),
+            };
             let (library, hidden) = visible(all, content.show_mature);
             let blur = content.show_mature && content.blur_mature;
-            while let Some(c) = flow.first_child() {
-                flow.remove(&c);
-            }
+            flow.remove_all();
             for w in &library {
                 flow.append(&card(w, blur && w.is_mature()));
             }
             if library.is_empty() && hidden > 0 {
                 empty.set_title("Aucun fond à afficher");
                 empty.set_description(Some(HIDDEN_HINT));
+            } else if matches!(view, View::Collection(_)) {
+                empty.set_title("Collection vide");
+                empty.set_description(Some("Dans « Ma bibliothèque », fais un clic droit sur un fond (ou le bouton « Collections » du panneau de détails) pour le ranger ici."));
             } else {
                 empty.set_title(EMPTY_TITLE);
                 empty.set_description(Some(EMPTY_TEXT));
@@ -376,12 +654,14 @@ fn build(app: &adw::Application) {
                 ui.selected = None;
             }
             update_count();
+            update_menu();
             match flow.child_at_index(start as i32) {
                 Some(child) => flow.select_child(&child),
                 None => clear(&inspector),
             }
         })
     };
+    let shelf = Shelf { ui: ui.clone(), bar: bar.clone(), window: window.clone(), update_menu: update_menu.clone(), reload: reload.clone() };
     {
         let ui = ui.clone();
         let bar = bar.clone();
@@ -495,11 +775,111 @@ fn build(app: &adw::Application) {
         });
     }
     {
-        let ui = ui.clone();
-        let reload = reload.clone();
+        let (shelf, busy) = (shelf.clone(), menu_busy.clone());
         which.connect_selected_notify(move |d| {
-            ui.borrow_mut().test = d.selected() == 1;
-            reload();
+            if busy.get() {
+                return;
+            }
+            let Some(view) = shelf.ui.borrow().menu.get(d.selected() as usize).cloned() else { return };
+            // Acted on once this signal is over: the menu must not be touched (moved back, or its
+            // list replaced) while it is itself telling of its change — that never ends.
+            let shelf = shelf.clone();
+            glib::idle_add_local_once(move || {
+                if view != View::New {
+                    shelf.ui.borrow_mut().view = view;
+                    (shelf.reload)();
+                    return;
+                }
+                // "Nouvelle collection…" is an action: the menu goes back to where it was, and
+                // the grid moves only when the collection exists.
+                (shelf.update_menu)();
+                let shelf2 = shelf.clone();
+                ask_name(&shelf.window, "Nouvelle collection", "", move |name| match new_collection(&name, Vec::new()) {
+                    Ok(name) => {
+                        shelf2.ui.borrow_mut().view = View::Collection(name);
+                        (shelf2.reload)();
+                    }
+                    Err(e) => shelf2.bar.label.set_label(e.message()),
+                });
+            });
+        });
+    }
+    {
+        let shelf = shelf.clone();
+        rename.connect_clicked(move |_| {
+            let View::Collection(old) = shelf.ui.borrow().view.clone() else { return };
+            let shelf = shelf.clone();
+            ask_name(&shelf.window.clone(), "Renommer la collection", &old.clone(), move |name| {
+                let mut all = collections::load();
+                match collections::rename(&mut all, &old, &name) {
+                    Ok(name) => {
+                        collections::save(&all);
+                        shelf.ui.borrow_mut().view = View::Collection(name);
+                        (shelf.update_menu)();
+                    }
+                    Err(e) => shelf.bar.label.set_label(e.message()),
+                }
+            });
+        });
+    }
+    {
+        let shelf = shelf.clone();
+        delete.connect_clicked(move |_| {
+            let View::Collection(name) = shelf.ui.borrow().view.clone() else { return };
+            let dialog = adw::AlertDialog::new(Some(&format!("Supprimer la collection « {name} » ?")), Some("Les fonds restent sur ton disque et dans ta bibliothèque."));
+            dialog.add_responses(&[("cancel", "Annuler"), ("delete", "Supprimer")]);
+            dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let shelf2 = shelf.clone();
+            dialog.connect_response(None, move |_, response| {
+                if response != "delete" {
+                    return;
+                }
+                let mut all = collections::load();
+                collections::remove(&mut all, &name);
+                collections::save(&all);
+                shelf2.ui.borrow_mut().view = View::Library;
+                shelf2.bar.label.set_label(&format!("Collection « {name} » supprimée."));
+                (shelf2.reload)();
+            });
+            dialog.present(Some(&shelf.window));
+        });
+    }
+    if let Some(popover) = inspector.shelf.popover() {
+        // The "Collections" button of the details panel: filled each time it opens.
+        let (shelf, boxed) = (shelf.clone(), inspector.shelf_box.clone());
+        popover.connect_show(move |popover| {
+            let w = shelf.ui.borrow().selected.and_then(|i| shelf.ui.borrow().library.get(i).cloned());
+            fill_shelves(&boxed, popover, w.as_ref(), &shelf);
+        });
+    }
+    {
+        // Right click on a card: the same list, where the pointer is.
+        let boxed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+        let menu = gtk::Popover::builder().child(&boxed).has_arrow(false).halign(gtk::Align::Start).build();
+        // On the scrolling area, not on the grid: emptying the grid removes each of its children
+        // in turn, and would never be done with one that is not a card.
+        menu.set_parent(&scroller);
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        {
+            let (shelf, flow, menu, scroller, apply) = (shelf.clone(), flow.clone(), menu.clone(), scroller.clone(), inspector.apply.clone());
+            click.connect_pressed(move |gesture, _, x, y| {
+                let Some(child) = flow.child_at_pos(x as i32, y as i32) else { return };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                flow.select_child(&child);
+                let Some(w) = shelf.ui.borrow().library.get(child.index() as usize).cloned() else { return };
+                fill_card_menu(&boxed, &menu, &w, &shelf, &apply);
+                let at = flow.compute_point(&scroller, &gtk::graphene::Point::new(x as f32, y as f32)).unwrap_or_else(|| gtk::graphene::Point::new(0.0, 0.0));
+                menu.set_pointing_to(Some(&gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1)));
+                menu.popup();
+            });
+        }
+        flow.add_controller(click);
+        // A popover put on a widget by hand has to be taken off by hand.
+        window.connect_close_request(move |_| {
+            menu.unparent();
+            glib::Propagation::Proceed
         });
     }
 
@@ -709,7 +1089,16 @@ fn card(w: &Wallpaper, blur: bool) -> gtk::Widget {
 }
 
 fn inspector() -> Inspector {
+    let shelf_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
     Inspector {
+        shelf: gtk::MenuButton::builder()
+            .label("Collections")
+            .tooltip_text("Ranger ce fond dans tes collections")
+            .css_classes(["flat"])
+            .halign(gtk::Align::Start)
+            .popover(&gtk::Popover::builder().child(&shelf_box).build())
+            .build(),
+        shelf_box,
         picture: gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .height_request(200)
@@ -760,6 +1149,7 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
     i.steam.append(&i.steam_state);
     i.steam.append(&i.steam_button);
     b.append(&i.steam);
+    b.append(&i.shelf);
     b.append(&i.props);
     b.append(&i.folder);
     b
@@ -773,6 +1163,7 @@ fn clear(i: &Inspector) {
     }
     i.apply.set_sensitive(false);
     i.steam.set_visible(false);
+    i.shelf.set_sensitive(false);
     while let Some(c) = i.props.first_child() {
         i.props.remove(&c);
     }
@@ -786,6 +1177,7 @@ fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
     i.tags.set_visible(!w.tags.is_empty());
     i.folder.set_label(&w.dir.display().to_string());
     let ok = w.kind.supported();
+    i.shelf.set_sensitive(true);
     i.apply.set_sensitive(ok);
     let reason = wallora_library::unsupported_reason(w);
     i.note.set_label(reason.unwrap_or(""));
@@ -819,8 +1211,48 @@ mod tests {
     }
 
     #[test]
+    fn only_wallora_downloads_can_be_deleted() {
+        let root = std::env::temp_dir().join(format!("wallora-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("downloads/123")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere/123")).unwrap();
+        std::fs::create_dir_all(root.join("downloads/deep/456")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere/123"), root.join("downloads/789")).unwrap();
+        let downloads = root.join("downloads");
+        let at = |dir: &str, id: &str, source: Source| {
+            let mut w = wallpaper(id, Rating::Everyone);
+            w.dir = root.join(dir);
+            w.source = source;
+            w
+        };
+        assert_eq!(deletable_in(&downloads, &at("downloads/123", "123", Source::Wallora)), Some(root.join("downloads/123")));
+        // Not Wallora's own download, another folder, a deeper one, a link, a missing one, a name that is not the id.
+        assert_eq!(deletable_in(&downloads, &at("downloads/123", "123", Source::Steam)), None);
+        assert_eq!(deletable_in(&downloads, &at("downloads/123", "123", Source::Local)), None);
+        assert_eq!(deletable_in(&downloads, &at("elsewhere/123", "123", Source::Wallora)), None);
+        assert_eq!(deletable_in(&downloads, &at("downloads/deep/456", "456", Source::Wallora)), None);
+        assert_eq!(deletable_in(&downloads, &at("downloads/789", "789", Source::Wallora)), None);
+        assert_eq!(deletable_in(&downloads, &at("downloads/999", "999", Source::Wallora)), None);
+        assert_eq!(deletable_in(&downloads, &at("downloads/123", "124", Source::Wallora)), None);
+        assert_eq!(deletable_in(&downloads, &at("downloads", "downloads", Source::Wallora)), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn library_menu() {
+        let shelves = [collections::Collection { name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
+        let entries = menu_entries(200, &shelves);
+        let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(labels, ["Ma bibliothèque", "Base de test (200)", "Calme (2)", "Nouvelle collection…"]);
+        assert_eq!(entries[2].0, View::Collection("Calme".into()));
+        // No test base: its entry is gone, and creating a collection stays last.
+        let entries = menu_entries(0, &[]);
+        assert_eq!(entries.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(), [View::Library, View::New]);
+    }
+
+    #[test]
     fn subscription_state_and_outcome() {
-        let mut ui = Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), test: false };
+        let mut ui = Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), view: View::Library, menu: Vec::new() };
         assert_eq!(subscription(&ui, &wallpaper("42", Rating::Everyone)), Some(true));
         assert_eq!(subscription(&ui, &wallpaper("43", Rating::Everyone)), Some(false));
         // A local folder that is not a Workshop number has no Steam line at all.

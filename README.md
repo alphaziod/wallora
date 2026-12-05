@@ -28,6 +28,10 @@ audio visualisers and user settings.
   wallpaper by number or address, and download subscriptions or a whole collection with
   steamcmd into Wallora's own folder, with a speed limit. Your Steam password is handed to
   steamcmd only; Wallora never stores it.
+- **Collections**: your own named sets of wallpapers, picked from the library menu. Right-click
+  a wallpaper to file it, apply it, open its folder or its Workshop page, or delete a download
+  (after confirmation). A Workshop collection can be kept as a local one. Local only: nothing is
+  published to Steam.
 - **Mature content**: wallpapers their author rated Questionable or Mature are hidden by
   default; Settings can list them, with blurred previews if you like.
 
