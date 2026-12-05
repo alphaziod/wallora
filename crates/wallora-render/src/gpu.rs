@@ -100,13 +100,13 @@ struct Bound {
     size: (u32, u32),
     /// Useful image area inside it (textures are often padded to a power of two).
     image: (u32, u32),
-    /// Sampled with clamped edges (the texture's `ClampUVs` flag).
+    /// Sampled with clamped edges: the texture's `ClampUVs` flag, and always for render targets.
     clamp: bool,
 }
 
 impl Target {
     fn bound(&self) -> Bound {
-        Bound { view: self.view.clone(), size: self.size, image: self.size, clamp: false }
+        Bound { view: self.view.clone(), size: self.size, image: self.size, clamp: true }
     }
 }
 
@@ -580,7 +580,8 @@ impl<'a> Frame<'a> {
             layout: &self.simple_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                // Always a region copied whole: sampling past its edge must not bring the other edge in.
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.clamp_sampler) },
             ],
         });
         let mut p = pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT));
