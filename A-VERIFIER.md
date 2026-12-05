@@ -50,3 +50,12 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 |---|---|---|---|
 | 🟡 | Tous | Règle d'ancrage des textes changée pour tous (bord du texte sur l'origine, marge dehors, retour à la ligne `maxwidth`). Validée au pixel sur 麻匪 seulement. | Revérifier l'horloge de Tree Light et 2-3 fonds avec textes alignés à droite/en bas. |
 | 🟡 | Tous | Son : échelle linéaire calée sur les scripts du corpus, pas lue dans WE. | Mesure réelle dans WE (Windows/Wine) un jour. |
+
+## Lot 1 (2026-12-05)
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟡 | Tous | `alignment` des calques image appliqué (top, left, bottomleft…) : 12 fonds du corpus concernés. Validé sur Steam Summer 3000562427 seulement. | Revoir les 11 autres (dont 2169968659, 3047405322, 3577990983) à l'œil. |
+| 🟡 | Tous | Couleur des calques passthrough/compose ignorée (les shaders de WE ne lisent pas g_Color). L'alpha reste appliqué alors que ces shaders ne le lisent pas non plus. | Trouver un fond avec un compose/fullscreen à alpha < 1. |
+| 🟡 | 2067939514 Windows Visualizer | Aperçu = fond blanc, rendu = photo montagne (texture sauvegardée de l'effet blend, propriété `custombackground` vide). Le disque noir (util/black, même mécanisme) donne raison à notre rendu. | Vérifier dans WE réel. Traits noirs fins sur le rendu (barres audio au silence ?). |
+| 🔴 | 3141421197 GraspOfTheAbyss | Passé de tout blanc à tout noir (score 216 → 38 mais pas réparé). | Lot 3. |
+| 🔴 | 3830760058 蕾米埃尔 | Rectangle violet devenu blanc translucide (effet du solide maintenant appliqué) : toujours faux. | Lot 4. |

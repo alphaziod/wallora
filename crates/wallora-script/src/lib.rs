@@ -132,6 +132,10 @@ fn collect(scene: &Scene, user: &UserValues, opts: &Options) -> (Vec<Target>, Op
                 }
             }
         }
+        // The layer's size, read by scripts (`thisScene.getLayer(…).size.x`); changes are not applied back.
+        if let Some(l) = &o.size {
+            fields.insert("size".into(), l.resolve(user));
+        }
         for k in OTHER_FIELDS {
             let Some(l) = o.other.get(k).and_then(|v| serde_json::from_value::<Live>(v.clone()).ok()) else { continue };
             fields.insert(k.into(), l.resolve(user));

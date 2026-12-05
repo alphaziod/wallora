@@ -1,4 +1,5 @@
-//! `.mdl` models (`MDLV0017`, `MDLV0023`): static 3D meshes and skinned 2D "puppets".
+//! `.mdl` models (`MDLV0017`, `MDLV0021`, `MDLV0023`): static 3D meshes and skinned 2D "puppets".
+//! `MDLV0021` puppets are `MDLV0023` without the 4 zero bytes ending the mesh, skeleton tagged `MDLS0003`.
 //!
 //! Puppets add sections after the meshes: `MDLS0004` skeleton, optional `MDAT0001` attachment
 //! points, `MDLA0006` animations, then optional `MDLE0002` extra matrices or `MDMP0001` morph shapes.
@@ -162,7 +163,7 @@ impl Model {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let version = r.tag("MDLV")?;
-        if version != 17 && version != 23 {
+        if version != 17 && version != 21 && version != 23 {
             return Err(Error::Unsupported { what: "model version", value: format!("MDLV{version:04}") });
         }
         let flags = r.u32()?;
@@ -174,7 +175,7 @@ impl Model {
         let groups = r.u32()?;
         let count = r.u32()?;
         ensure(groups == 1 && count > 0, "unexpected mesh header")?;
-        ensure(!puppet || (version == 23 && count == 1), "unknown puppet profile")?;
+        ensure(!puppet || (version >= 21 && count == 1), "unknown puppet profile")?;
 
         let mut meshes = Vec::with_capacity(count as usize);
         for _ in 0..count {
@@ -191,7 +192,9 @@ impl Model {
             morphs: None,
         };
         if puppet {
-            let skel = r.section("MDLS0004", skeleton)?;
+            // MDLV0021 models carry the same skeleton layout under the tag MDLS0003.
+            let tag = if r.next_is("MDLS0003") { "MDLS0003" } else { "MDLS0004" };
+            let skel = r.section(tag, skeleton)?;
             let bone_count = skel.bones.len();
             ensure(bone_count > 0, "empty skeleton")?;
             for m in &model.meshes {
@@ -291,7 +294,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
 
     let mut aux_positions = Vec::new();
     let mut bone_ranges = Vec::new();
-    if version == 23 {
+    if version >= 21 {
         if r.flag()? {
             ensure(puppet, "auxiliary positions on a static model")?;
             for _ in 0..r.u32()? {
@@ -327,7 +330,9 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
             }
             ensure(covered as usize == indices.len(), "bone ranges do not cover all triangles")?;
         }
-        r.zeros(4)?;
+        if version == 23 {
+            r.zeros(4)?;
+        }
     }
     Ok(Mesh { material, bounds, format, vertices, indices, aux_positions, bone_ranges })
 }

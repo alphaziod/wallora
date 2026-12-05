@@ -537,11 +537,18 @@ pub fn compile(
 ) -> Result<Program, String> {
     match compile_with(vertex, fragment, include, combos, false, false) {
         // A store of a wider vector (HLSL truncates): retry with explicit truncation.
-        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") => compile_with(vertex, fragment, include, combos, true, false).map_err(|_| e),
+        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") => compile_with(vertex, fragment, include, combos, true, false).map_err(|e2| format!("{e} (retried with truncation: {e2})")),
         // lerp of mixed sizes (`mix(v4, v3, t)`): retry with the HLSL overloads.
         Err(e) if e.contains("Unknown function 'mix'") => compile_with(vertex, fragment, include, combos, false, true).map_err(|_| e),
         r => r,
     }
+}
+
+/// HLSL takes integers as conditions: a combo expanded to a literal (`INVERT ? 1 - m : m` → `0 ? …`,
+/// `if (0)`) becomes a comparison with 0.
+pub fn int_conditions(text: &str) -> String {
+    let t = rx(r"([=(,:?]\s*)(\d+)(\s*\?)").replace_all(text, "$1($2 != 0)$3").into_owned();
+    rx(r"\b(if|while)(\s*\(\s*)(\d+)(\s*\))").replace_all(&t, "$1$2$3 != 0$4").into_owned()
 }
 
 /// Wraps initialisers and assignments of `float`/`vecN` locals in `wl_trN(…)` (HLSL truncation).
@@ -564,7 +571,27 @@ pub fn bool_arithmetic(text: &str) -> String {
     let after = rx(&format!(r"(^|[^\w\s]|[^\w]\s+){cmp}(\s*[*/+-])"));
     let t = after.replace_all(text, |c: &regex::Captures| format!("{}float({}){}", &c[1], &c[2], &c[3])).into_owned();
     let before = rx(&format!(r"([*/+-]\s*){cmp}"));
-    before.replace_all(&t, |c: &regex::Captures| format!("{}float({})", &c[1], &c[2])).into_owned()
+    let t = before.replace_all(&t, |c: &regex::Captures| format!("{}float({})", &c[1], &c[2])).into_owned();
+    // A bare comparison as the value of a compound assignment (`x += a - b < 0.0;`,
+    // `bar *= x > 0.0 && y < 1.0;`): HLSL adds it as 0 or 1.
+    rx(r"([*/+-]=\s*)([^;?{}]*?(?:[^<>=!]<[^<=]|[^<>-]>[^>=]|<=|>=|==|!=|&&|\|\|)[^;?{}]*);")
+        .replace_all(&t, |c: &regex::Captures| {
+            // Shifts, and spans that leave their parentheses (`i += 2) x = a < b;` after a `for`), stay.
+            let open = c[2].matches('(').count() as i64 - c[2].matches(')').count() as i64;
+            // Only a comparison outside any parentheses (`float(a < b) * 6.0` is already a number).
+            let mut depth = 0;
+            let top: String = c[2].chars().map(|ch| {
+                match ch {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 { ch } else { ' ' }
+            }).collect();
+            let compares = ["<", ">", "==", "!=", "&&", "||"].iter().any(|op| top.contains(op));
+            if c[2].contains("<<") || c[2].contains(">>") || open != 0 || !compares { c[0].to_string() } else { format!("{}float({});", &c[1], c[2].trim()) }
+        })
+        .into_owned()
 }
 
 /// HLSL truncates the wider side of an operation between vectors of different sizes
@@ -791,6 +818,7 @@ fn compile_with(
         let t = widen_overloads(&t);
         let t = bool_arithmetic(&t);
         let t = narrow_mixed(&t);
+        let t = int_conditions(&t);
         if truncate { truncate_stores(&t) } else { t }
     };
     let pv = parse(&fix(run(vertex).map_err(|e| format!("vertex: {e}"))?));
@@ -840,5 +868,9 @@ mod tests {
         assert_eq!(super::narrow_mixed("vec2 a; vec2 b = a - vec2(1.0);"), "vec2 a; vec2 b = a - vec2(1.0);");
         assert_eq!(super::narrow_mixed("vec4 c; float x = c.x * vec2(1.0).y;"), "vec4 c; float x = c.x * vec2(1.0).y;");
         assert_eq!(super::bool_arithmetic("for (int i = -k; i <= k; i++) { o.y = float(i) * s; }"), "for (int i = -k; i <= k; i++) { o.y = float(i) * s; }");
+        assert_eq!(super::bool_arithmetic("x.x += e - s < 0.0;"), "x.x += float(e - s < 0.0);");
+        assert_eq!(super::bool_arithmetic("b *= x > 0.0 && y < 1.0;"), "b *= float(x > 0.0 && y < 1.0);");
+        assert_eq!(super::bool_arithmetic("for (i = 0; i < n; i += 2) x = a < b;"), "for (i = 0; i < n; i += 2) x = a < b;");
+        assert_eq!(super::int_conditions("m = 0 ? 1 - m : m; if (1) x = 2;"), "m = (0 != 0) ? 1 - m : m; if (1 != 0) x = 2;");
     }
 }

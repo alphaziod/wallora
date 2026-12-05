@@ -281,6 +281,7 @@ function __makeLayer(desc) {
 	};
 	for (const [k, v] of Object.entries(desc.fields || {})) layer[k] = __toJs(k, v);
 	for (const k of ['origin', 'scale', 'angles']) if (!(layer[k] instanceof Vec3)) layer[k] = k === 'scale' ? new Vec3(1, 1, 1) : new Vec3(0, 0, 0);
+	if (!(layer.size instanceof Vec2)) layer.size = new Vec2(0, 0);
 	if (layer.visible === undefined) layer.visible = true;
 	if (layer.alpha === undefined) layer.alpha = 1;
 	const effects = (desc.effects || []).map(__makeEffect);

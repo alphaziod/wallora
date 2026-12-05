@@ -30,6 +30,11 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     let c = textureSample(t, s, i.uv) * i.col;
     return vec4<f32>(vec3<f32>(1.0 - c.a) + c.a * c.rgb, 1.0);
 }
+// Refracting particle of an additive material (2370927443 rain splashes): adds colour × background.
+@fragment fn fs_refract_add(i: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(t, s, i.uv) * i.col;
+    return vec4<f32>(vec3<f32>(1.0) + c.a * c.rgb, 1.0);
+}
 "#;
 
 #[repr(C)]
@@ -259,7 +264,7 @@ fn blend_state(b: Blend) -> Option<wgpu::BlendState> {
             },
             alpha: wgpu::BlendComponent::OVER,
         }),
-        Blend::Refract => Some(wgpu::BlendState {
+        Blend::Refract | Blend::RefractAdditive => Some(wgpu::BlendState {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         }),
@@ -352,7 +357,7 @@ struct Frame<'a> {
     puppets: HashMap<i64, Bound>,
     referenced: HashSet<i64>,
     simple_layout: wgpu::BindGroupLayout,
-    simple: [wgpu::RenderPipeline; 4],
+    simple: [wgpu::RenderPipeline; 5],
     report: Report,
 }
 
@@ -402,7 +407,11 @@ impl<'a> Frame<'a> {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some(if blend == Blend::Refract { "fs_refract" } else { "fs" }),
+                    entry_point: Some(match blend {
+                        Blend::Refract => "fs_refract",
+                        Blend::RefractAdditive => "fs_refract_add",
+                        _ => "fs",
+                    }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: blend_state(blend), write_mask: wgpu::ColorWrites::ALL })],
                 }),
@@ -435,7 +444,13 @@ impl<'a> Frame<'a> {
             composites: HashMap::new(),
             puppets: HashMap::new(),
             referenced: HashSet::new(),
-            simple: [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive), pipeline(Blend::Refract)],
+            simple: [
+                pipeline(Blend::Normal),
+                pipeline(Blend::Translucent),
+                pipeline(Blend::Additive),
+                pipeline(Blend::Refract),
+                pipeline(Blend::RefractAdditive),
+            ],
             simple_layout,
             report: Report::default(),
         }
@@ -692,7 +707,9 @@ impl<'a> Frame<'a> {
             self.simple(&mut enc, &scene.view, uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
         } else {
             let (src, uv) = self.layer_image(q);
-            self.simple(&mut enc, &src.view, uv, &buffers[0].view, FULL, [1.0; 4], Blend::Normal, true);
+            // A solid layer (shader `flat`) starts the chain from its colour, as the engine draws it.
+            let color = if q.shader == "flat" { q.color } else { [1.0; 4] };
+            self.simple(&mut enc, &src.view, uv, &buffers[0].view, FULL, color, Blend::Normal, true);
         }
         g.queue.submit([enc.finish()]);
         let scene = scene.bound();
@@ -834,7 +851,10 @@ impl<'a> Frame<'a> {
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
             let t = effected.as_ref().expect("buffered");
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-            self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, q.color, q.blend, false);
+            // The engine's `passthrough` and `composelayer` shaders never read `g_Color`: the layer's
+            // colour changes nothing (2370927443: two grey separators darkened the whole scene by half).
+            let color = [1.0, 1.0, 1.0, q.color[3]];
+            self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, color, q.blend, false);
             self.gpu.queue.submit([enc.finish()]);
             self.report.material_draws += 1;
             return;
@@ -847,14 +867,18 @@ impl<'a> Frame<'a> {
         let [a, b, c, d, tx, ty] = q.transform;
         let model = [a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0];
         let proj = [2.0 / sw, 0.0, 0.0, 0.0, 0.0, 2.0 / sh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0];
+        // `flat` ignores its texture: once effects have run on a solid layer, the result (already
+        // coloured, see `run_effects`) is drawn as a plain image.
+        let flat_effected = effected.is_some() && q.shader == "flat";
+        let (shader, color) = if flat_effected { ("genericimage4", [1.0; 4]) } else { (q.shader.as_str(), q.color) };
         let mut engine = self.engine();
         // The shaders compute `mul(v, M)` = v * M: matrices are sent transposed (row-major order).
         engine.insert("g_ModelViewProjectionMatrix".into(), transpose(&mat_mul(&proj, &model)).to_vec());
         engine.insert("g_ModelMatrix".into(), transpose(&model).to_vec());
         engine.insert("g_ViewProjectionMatrix".into(), transpose(&proj).to_vec());
-        engine.insert("g_Color4".into(), q.color.to_vec());
-        engine.insert("g_Color".into(), q.color[..3].to_vec());
-        engine.insert("g_Alpha".into(), vec![q.color[3]]);
+        engine.insert("g_Color4".into(), color.to_vec());
+        engine.insert("g_Color".into(), color[..3].to_vec());
+        engine.insert("g_Alpha".into(), vec![color[3]]);
         let (hw, hh) = (q.size[0] / 2.0, q.size[1] / 2.0);
         // Sprite-sheet shaders (combo SPRITESHEET) place the frame themselves from these uniforms,
         // with texture coordinates over the whole quad.
@@ -883,11 +907,11 @@ impl<'a> Frame<'a> {
             textures.insert(4, copy.bound());
             _scene_copy = copy;
         }
-        if self.material(&mut enc, &target.view, false, &q.shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts, FORMAT) {
+        if self.material(&mut enc, &target.view, false, shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts, FORMAT) {
             self.report.material_draws += 1;
         } else {
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
-            self.simple(&mut enc, &src.view, uv, &target.view, clip, q.color, q.blend, false);
+            self.simple(&mut enc, &src.view, uv, &target.view, clip, color, q.blend, false);
             self.report.fallback_draws += 1;
         }
         self.gpu.queue.submit([enc.finish()]);

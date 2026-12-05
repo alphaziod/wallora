@@ -15,6 +15,9 @@ pub enum Blend {
     /// Particles that refract: the background under them is multiplied by their colour
     /// (engine `REFRACT` combo; the distortion itself is not done yet).
     Refract,
+    /// Refracting particle of an additive material: the engine adds `colour × background`, so the
+    /// background is multiplied by `1 + alpha × colour` (only ever brighter).
+    RefractAdditive,
 }
 
 /// Decoded image ready for upload, plus the useful area (in 0..1) inside it.
@@ -466,7 +469,11 @@ fn particle_layer(
         _ => Blend::Translucent,
     };
     let refract = pass.get("combos").and_then(|c| c.get("REFRACT")).and_then(Json::as_i64).unwrap_or(0) != 0;
-    let blend = if refract { Blend::Refract } else { blend };
+    let blend = match (refract, blend) {
+        (true, Blend::Additive) => Blend::RefractAdditive,
+        (true, _) => Blend::Refract,
+        (false, b) => b,
+    };
     // g_Overbright multiplies the particle colour.
     let overbright = pass
         .get("constantshadervalues")
@@ -739,7 +746,12 @@ impl Layers {
             (m, visible)
         };
 
+        // Debugging aid: WALLORA_HIDE=id1,id2 leaves layers out (images, texts and particles).
+        let hide = std::env::var("WALLORA_HIDE").unwrap_or_default();
         for o in &scene.objects {
+            if hide.split(',').any(|x| x.trim() == o.id.to_string()) {
+                continue;
+            }
             if o.kind() == ObjectKind::Particle {
                 let (m, visible) = world(o);
                 if visible {
@@ -792,9 +804,7 @@ impl Layers {
                 continue;
             }
             let (m, visible) = world(o);
-            // Debugging aid: WALLORA_HIDE=id1,id2 leaves layers out.
-            let hidden = std::env::var("WALLORA_HIDE").is_ok_and(|h| h.split(',').any(|x| x.trim() == o.id.to_string()));
-            if hidden || (!visible && !read_by_others.contains(&o.id)) {
+            if !visible && !read_by_others.contains(&o.id) {
                 continue;
             }
             let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else {
@@ -840,7 +850,13 @@ impl Layers {
             } else {
                 let def = [(img.uv[2] - img.uv[0]) * img.width as f32, (img.uv[3] - img.uv[1]) * img.height as f32, 0.0];
                 let s = o.size.as_ref().and_then(|l| as_vec3(&l.resolve(user))).unwrap_or(def);
-                (s[0], s[1], m)
+                // `alignment` puts the origin on an edge or a corner of the layer instead of its centre
+                // (scene y up: `top` hangs the layer below the origin). Checked on 3000562427: the
+                // city, aligned `top` at the top of the canvas, fills its upper 1024 / 1440 as in the preview.
+                let al = o.other.get("alignment").and_then(Json::as_str).unwrap_or("center");
+                let dx = if al.contains("left") { s[0] / 2.0 } else if al.contains("right") { -s[0] / 2.0 } else { 0.0 };
+                let dy = if al.contains("top") { -s[1] / 2.0 } else if al.contains("bottom") { s[1] / 2.0 } else { 0.0 };
+                (s[0], s[1], mul(&m, &[1.0, 0.0, 0.0, 1.0, dx, dy]))
             };
             let (hw, hh) = (w / 2.0, h / 2.0);
             let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];
