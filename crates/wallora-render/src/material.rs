@@ -240,3 +240,41 @@ impl Material {
         buf
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mvp_heuristic_observes_translated_real_shaders() {
+        let assets = std::env::var_os("WALLORA_ASSETS").map(std::path::PathBuf::from)
+            .or_else(|| Some(std::env::home_dir()?.join(".local/share/wallora/assets")));
+        let Some(root) = assets.filter(|path| path.join("shaders").is_dir()) else {
+            eprintln!("skipping shader MVP test: Wallpaper Engine assets are unavailable");
+            return;
+        };
+        let vertex = std::fs::read_to_string(root.join("shaders/passthrough.vert")).unwrap();
+        let active = vertex.lines().find(|line| line.contains("gl_Position") && line.contains("g_ModelViewProjectionMatrix")).unwrap();
+        assert!(vertex.contains("#ifdef TRANSFORM"), "the test needs the real shader's inactive branch");
+        let commented = vertex.replacen(active, &format!("gl_Position = vec4(a_Position, 1.0); // {active}"), 1);
+        let included = vertex.replacen(active, "#include \"wallora-test-transform.h\"", 1);
+        let Ok(gpu) = crate::Gpu::new() else {
+            eprintln!("skipping shader MVP test: no wgpu adapter");
+            return;
+        };
+        let check = |source: &str, transform: bool| {
+            let assets = Assets::test_files(&[
+                ("shaders/passthrough.vert", source),
+                ("shaders/wallora-test-transform.h", active),
+            ], Some(root.clone()));
+            let combos = if transform { BTreeMap::from([("TRANSFORM".into(), 1)]) } else { BTreeMap::new() };
+            Material::new(gpu.device(), &assets, "passthrough", &combos, &[0], Blend::Normal, wgpu::TextureFormat::Rgba8Unorm)
+                .unwrap().uses_mvp
+        };
+        assert!(!check(&vertex, false), "a dead #ifdef must not count as a use");
+        assert!(check(&vertex, true), "the corresponding enabled #ifdef must count");
+        assert!(!check(&commented, true), "a comment containing the real source line must not count");
+        assert!(check(&included, true), "the real source line in an active #include must count");
+        assert!(!check(&included, false), "an #include inside a disabled branch must not count");
+    }
+}

@@ -204,6 +204,9 @@ pub struct Screen {
     pub logical: [f64; 4],
     /// True pixels, turned like the screen.
     pub native: (u32, u32),
+    pub scale: f64,
+    pub refresh_hz: Option<f64>,
+    pub transform: u64,
     /// GNOME's main screen (where games open by default).
     pub primary: bool,
     /// Connector name (`DP-1`), as Wayland outputs are named.
@@ -220,19 +223,19 @@ fn parse_state(data: &Value) -> Option<Vec<Screen>> {
     let logical = data.get(2)?.as_array()?;
     // Physical layout (mode 2) puts logical sizes in true pixels.
     let physical = data.get(3).and_then(|p| p["layout-mode"]["data"].as_u64()) == Some(2);
-    let mode_of = |connector: &str| -> Option<(u32, u32)> {
+    let mode_of = |connector: &str| -> Option<(u32, u32, Option<f64>)> {
         let m = monitors.iter().find(|m| m[0][0].as_str() == Some(connector))?;
         let cur = m[1].as_array()?.iter().find(|md| md[6]["is-current"]["data"].as_bool() == Some(true))?;
-        Some((cur[1].as_u64()? as u32, cur[2].as_u64()? as u32))
+        Some((cur[1].as_u64()? as u32, cur[2].as_u64()? as u32, cur[3].as_f64().filter(|hz| *hz > 0.0)))
     };
     let mut out = Vec::new();
     for lm in logical {
         let (x, y, scale, transform, primary) = (lm[0].as_f64()?, lm[1].as_f64()?, lm[2].as_f64()?, lm[3].as_u64()?, lm[4].as_bool().unwrap_or(false));
         let connector = lm[5][0][0].as_str()?.to_string();
-        let (w, h) = mode_of(&connector)?;
+        let (w, h, refresh_hz) = mode_of(&connector)?;
         let native = if transform % 2 == 1 { (h, w) } else { (w, h) };
         let s = if physical { 1.0 } else { scale };
-        out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native, primary, connector });
+        out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native, scale, transform, refresh_hz, primary, connector });
     }
     Some(out)
 }
@@ -281,7 +284,7 @@ mod tests {
         )
         .unwrap();
         let s = parse_state(&data).unwrap();
-        assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440), primary: true, connector: "DP-1".into() });
+        assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440), scale: 1.25, transform: 0, refresh_hz: Some(240.0), primary: true, connector: "DP-1".into() });
         assert!(!s[1].primary);
         assert_eq!(s[1].native, (1080, 1920));
         // Xwayland at scale 2, as measured: windows 4096×2304 at (0,720) and 2160×3840 at (4096,0).

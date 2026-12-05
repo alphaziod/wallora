@@ -56,6 +56,8 @@ pub struct Report {
     pub effect_passes_skipped: usize,
     pub particle_sprites: usize,
     pub errors: Vec<String>,
+    pub shader_refusals: std::collections::BTreeSet<(String, String)>,
+    pub skipped_effects: std::collections::BTreeSet<(i64, String, usize, &'static str)>,
     /// With `Renderer::profile`: milliseconds spent on each layer (CPU work + GPU wait).
     /// (layer, CPU ms, CPU + GPU ms)
     pub layer_ms: Vec<(String, f64, f64)>,
@@ -124,6 +126,7 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wallora"),
             required_limits: limits.clone(),
+            required_features: adapter.features() & crate::timing::FEATURES,
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
@@ -132,6 +135,15 @@ impl Gpu {
 
     pub fn adapter(&self) -> &wgpu::Adapter {
         &self.adapter
+    }
+
+    pub fn vulkan_version(&self) -> Option<[u32; 3]> {
+        // The wgpu adapter keeps the physical device and instance alive for this borrowed guard.
+        let adapter = unsafe { self.adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let instance = adapter.shared_instance().raw_instance();
+        let properties = unsafe { instance.get_physical_device_properties(adapter.raw_physical_device()) };
+        let version = properties.api_version;
+        Some([(version >> 22) & 0x7f, (version >> 12) & 0x3ff, version & 0xfff])
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -360,6 +372,7 @@ struct Frame<'a> {
     simple_layout: wgpu::BindGroupLayout,
     simple: [wgpu::RenderPipeline; 5],
     report: Report,
+    timing: Option<crate::timing::GpuTiming>,
 }
 
 impl<'a> Frame<'a> {
@@ -454,6 +467,7 @@ impl<'a> Frame<'a> {
             ],
             simple_layout,
             report: Report::default(),
+            timing: None,
         }
     }
 
@@ -494,12 +508,29 @@ impl<'a> Frame<'a> {
         if !self.named.contains_key(name) {
             let loaded = self
                 .assets
-                .and_then(|a| a.get(&format!("materials/{name}.tex")))
-                .and_then(|b| decode_texture(&b, self.time).ok())
+                .and_then(|assets| {
+                    let bytes = assets.get(&format!("materials/{name}.tex"))?;
+                    decode_texture(&bytes, self.time)
+                        .map_err(|_| assets.issue("texture", name, "texture could not be decoded"))
+                        .ok()
+                })
                 .map(|img| bound_image(self.gpu, &img));
             self.named.insert(name.to_string(), loaded);
         }
         self.named[name].clone()
+    }
+
+    fn encoder(&mut self) -> (wgpu::CommandEncoder, Option<u32>) {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let query = self.timing.as_mut().and_then(|timing| timing.before_commands(&mut encoder));
+        (encoder, query)
+    }
+
+    fn submit(&self, mut encoder: wgpu::CommandEncoder, query: Option<u32>) {
+        if let (Some(timing), Some(query)) = (&self.timing, query) {
+            timing.after_commands(&mut encoder, query);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
     }
 
     fn engine(&self) -> HashMap<String, Vec<f32>> {
@@ -577,8 +608,10 @@ impl<'a> Frame<'a> {
         // Unbound slots: the texture named by the shader annotation, else white.
         let defaults: Vec<(u32, Option<String>)> = match &*material {
             Err(e) => {
-                let e = e.clone();
-                self.report.error(e);
+                if assets.diagnostics_enabled() {
+                    self.report.shader_refusals.insert((shader.into(), e.lines().next().unwrap_or("").into()));
+                }
+                self.report.error(e.clone());
                 return false;
             }
             Ok(m) => m
@@ -651,27 +684,27 @@ impl<'a> Frame<'a> {
         true
     }
 
-    /// One effect pass; returns whether it was drawn.
+    /// One effect pass, with the reason if it could not be drawn.
     #[allow(clippy::too_many_arguments)]
-    fn effect_pass(&mut self, p: &EffectPass, fbos: &HashMap<String, Target>, input: &Target, output: &Target, layer: i64, scene: &Bound) -> bool {
+    fn effect_pass(&mut self, p: &EffectPass, fbos: &HashMap<String, Target>, input: &Target, output: &Target, layer: i64, scene: &Bound) -> Result<(), &'static str> {
         let dst = match &p.target {
             Some(n) => match fbo(fbos, n) {
                 Some(t) => t,
-                None => return false,
+                None => return Err("render target missing"),
             },
             None => output,
         };
         if let Some(src) = &p.copy_from {
             // `"command": "copy"`: keeps a history buffer for the next frame (motionblur).
-            let Some(src) = (if src == "previous" { Some(input) } else { fbo(fbos, src) }) else { return false };
+            let Some(src) = (if src == "previous" { Some(input) } else { fbo(fbos, src) }) else { return Err("copy source missing") };
             if std::ptr::eq(src, dst) || src.size != dst.size || src.format != dst.format {
-                return false;
+                return Err("incompatible copy source and target");
             }
-            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            let (mut enc, query) = self.encoder();
             let size = wgpu::Extent3d { width: src.size.0, height: src.size.1, depth_or_array_layers: 1 };
             enc.copy_texture_to_texture(src.texture.as_image_copy(), dst.texture.as_image_copy(), size);
-            self.gpu.queue.submit([enc.finish()]);
-            return true;
+            self.submit(enc, query);
+            return Ok(());
         }
         let mut textures = BTreeMap::new();
         for (&slot, name) in &p.textures {
@@ -694,7 +727,7 @@ impl<'a> Frame<'a> {
         }
         let mut engine = self.engine();
         engine.insert("g_ModelViewProjectionMatrix".into(), IDENTITY.to_vec());
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         let ok = self.material(
             &mut enc,
             &dst.view,
@@ -709,8 +742,8 @@ impl<'a> Frame<'a> {
             dst.format,
             Some((dst.size.0 as f32, dst.size.1 as f32)),
         );
-        self.gpu.queue.submit([enc.finish()]);
-        ok
+        self.submit(enc, query);
+        ok.then_some(()).ok_or("shader refused")
     }
 
     /// Runs a layer's effects; returns the buffer holding the result.
@@ -719,7 +752,7 @@ impl<'a> Frame<'a> {
         let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
         let buffers = [g.target(w, h), g.target(w, h)];
         let mut current = 0;
-        let mut enc = g.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         // The scene drawn so far, for composition layers and `_rt_FullFrameBuffer`.
         let scene = g.target(main.size.0, main.size.1);
         let extent = wgpu::Extent3d { width: main.size.0, height: main.size.1, depth_or_array_layers: 1 };
@@ -741,7 +774,7 @@ impl<'a> Frame<'a> {
             let color = if q.shader == "flat" { q.color } else { [1.0; 4] };
             self.simple(&mut enc, &src.view, uv, &buffers[0].view, FULL, color, Blend::Normal, true);
         }
-        g.queue.submit([enc.finish()]);
+        self.submit(enc, query);
         let scene = scene.bound();
         for chain in &q.effects {
             let fbos: HashMap<String, Target> = chain
@@ -764,15 +797,21 @@ impl<'a> Frame<'a> {
                     (f.name.clone(), target.clone())
                 })
                 .collect();
-            for p in &chain.passes {
+            for (index, p) in chain.passes.iter().enumerate() {
                 let (input, output) = (&buffers[current], &buffers[1 - current]);
-                if self.effect_pass(p, &fbos, input, output, q.id, &scene) {
-                    self.report.effect_passes += 1;
-                    if p.target.is_none() {
-                        current = 1 - current;
+                match self.effect_pass(p, &fbos, input, output, q.id, &scene) {
+                    Ok(()) => {
+                        self.report.effect_passes += 1;
+                        if p.target.is_none() {
+                            current = 1 - current;
+                        }
                     }
-                } else {
-                    self.report.effect_passes_skipped += 1;
+                    Err(reason) => {
+                        self.report.effect_passes_skipped += 1;
+                        if self.assets.is_some_and(Assets::diagnostics_enabled) {
+                            self.report.skipped_effects.insert((q.id, chain.file.clone(), index, reason));
+                        }
+                    }
                 }
             }
         }
@@ -803,7 +842,7 @@ impl<'a> Frame<'a> {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        let mut enc = d.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         {
             let mut p = pass(&mut enc, &target.view, None);
             p.set_pipeline(&self.simple[q.blend as usize]);
@@ -811,7 +850,7 @@ impl<'a> Frame<'a> {
             p.set_vertex_buffer(0, vb.slice(..));
             p.draw(0..verts.len() as u32, 0..1);
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.submit(enc, query);
         self.report.particle_sprites += sprites.len();
     }
 
@@ -843,7 +882,7 @@ impl<'a> Frame<'a> {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
-            let mut enc = d.create_command_encoder(&Default::default());
+            let (mut enc, query) = self.encoder();
             {
                 let mut p = pass(&mut enc, &target.view, Some(wgpu::Color::TRANSPARENT));
                 p.set_pipeline(&self.simple[Blend::Translucent as usize]);
@@ -851,7 +890,7 @@ impl<'a> Frame<'a> {
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.draw(0..verts.len() as u32, 0..1);
             }
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, query);
         }
         let b = target.bound();
         self.puppets.insert(q.id, b.clone());
@@ -880,12 +919,12 @@ impl<'a> Frame<'a> {
             let (sw, sh) = (self.width as f32, self.height as f32);
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
             let t = effected.as_ref().expect("buffered");
-            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            let (mut enc, query) = self.encoder();
             // The engine's `passthrough` and `composelayer` shaders never read `g_Color`: the layer's
             // colour changes nothing (2370927443: two grey separators darkened the whole scene by half).
             let color = [1.0, 1.0, 1.0, q.color[3]];
             self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, color, q.blend, false);
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, query);
             self.report.material_draws += 1;
             return;
         }
@@ -930,7 +969,7 @@ impl<'a> Frame<'a> {
         for &(slot, i) in &q.textures {
             textures.insert(slot, self.images[i].clone());
         }
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         // Blend modes read the scene drawn so far (`_rt_FullFrameBuffer`): give them a copy of it.
         let _scene_copy;
         if q.combos.get("BLENDMODE").is_some_and(|&m| m != 0) {
@@ -947,7 +986,7 @@ impl<'a> Frame<'a> {
             self.simple(&mut enc, &src.view, uv, &target.view, clip, color, q.blend, false);
             self.report.fallback_draws += 1;
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.submit(enc, query);
     }
 }
 
@@ -982,6 +1021,19 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
         Self { profile: false, frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
+    }
+
+    pub fn enable_timing(&mut self) {
+        self.frame.timing = crate::timing::GpuTiming::new(self.frame.gpu.device());
+    }
+
+    pub fn take_gpu_ms(&mut self) -> Option<f64> {
+        self.frame.timing.as_mut()?.take_ms(self.frame.gpu.device(), self.frame.gpu.queue())
+    }
+
+    /// The cover transform used by both the screen blit and the report.
+    pub fn cover(&self, surface: (u32, u32)) -> Option<crate::diagnostics::Cover> {
+        Some(crate::diagnostics::Cover::new(self.target.as_ref()?.size, surface))
     }
 
     /// Pointer for the next frame, 0..1 from the top left (None: centre).
@@ -1050,11 +1102,7 @@ impl<'a> Renderer<'a> {
             });
             (pipeline, layout)
         });
-        // Cover: crop the picture's longer side.
-        let (tw, th) = (target.size.0 as f32, target.size.1 as f32);
-        let (sw, sh) = (size.0.max(1) as f32, size.1.max(1) as f32);
-        let (cw, ch) = if tw / th > sw / sh { ((th * sw / sh) / tw, 1.0) } else { (1.0, (tw * sh / sw) / th) };
-        let rect = [(1.0 - cw) / 2.0, (1.0 - ch) / 2.0, cw, ch];
+        let rect = crate::diagnostics::Cover::new(target.size, size).uv;
         let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&rect), usage: wgpu::BufferUsages::UNIFORM });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1091,9 +1139,9 @@ impl<'a> Renderer<'a> {
         let target = self.target.as_ref().expect("target");
         self.frame.begin(layers, time);
         let [r, g, b] = layers.clear.map(f64::from);
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.frame.encoder();
         drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
-        gpu.queue.submit([enc.finish()]);
+        self.frame.submit(enc, query);
         for q in &layers.quads {
             let t = std::time::Instant::now();
             self.frame.draw_layer(q, target);
@@ -1103,6 +1151,105 @@ impl<'a> Renderer<'a> {
                 self.frame.report.layer_ms.push((q.name.clone(), cpu, t.elapsed().as_secs_f64() * 1000.0));
             }
         }
+        if let Some(timing) = &mut self.frame.timing {
+            timing.finish_frame(gpu.device(), gpu.queue());
+        }
         (&target.view, &self.frame.report)
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    use crate::diagnostics::Cover;
+
+    #[test]
+    fn covered_layer_bounds_match_the_blitted_image() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("skipping cover presentation test: no wgpu adapter");
+            return;
+        };
+        let assets = Assets::test_files(&[
+            ("models/layer.json", r#"{"material":"materials/layer.json"}"#),
+            ("materials/layer.json", r#"{"passes":[{"blending":"normal"}]}"#),
+        ], None);
+        assets.enable_diagnostics();
+        let scene: wallora_scene::Scene = serde_json::from_str(r#"{
+            "general":{"orthogonalprojection":{"width":40,"height":20}},
+            "objects":[{"id":1,"image":"models/layer.json","origin":"15 10 0","size":"10 6"}]
+        }"#).unwrap();
+        let layers = Layers::build(&scene, &assets, &wallora_scene::UserValues::new(), 0.0);
+        let mut renderer = Renderer::new(&gpu, None);
+        renderer.render(&layers, 40, 20, 0.0);
+        let output = gpu.target(20, 20);
+        let cover: Cover = renderer.cover(output.size).unwrap();
+        assert_eq!(cover.uv, [0.25, 0.0, 0.5, 1.0]);
+        let bounds = layers.pixel_bounds(cover, true)[0].unwrap();
+        assert_eq!(bounds.clipped(output.size).unwrap().rect(), [0.0, 7.0, 10.0, 6.0]);
+        renderer.present(&output.view, output.format, output.size);
+        let pixels = gpu.read(&output);
+        for y in 0..20 {
+            for x in 0..20 {
+                let red = pixels[(y * 20 + x) * 4];
+                assert_eq!(red > 127, x < 10 && (7..13).contains(&y), "pixel {x},{y}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_passthrough_and_compose_leave_the_background_rgb_untinted() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("skipping offscreen composition test: no wgpu adapter");
+            return;
+        };
+        let assets = Assets::test_files(&[
+            ("models/compose.json", r#"{"material":"materials/compose.json"}"#),
+            ("materials/compose.json", r#"{"passes":[{"shader":"composelayer","blending":"normal","textures":["_rt_FullFrameBuffer"]}]}"#),
+            ("models/passthrough.json", r#"{"material":"materials/passthrough.json","passthrough":true}"#),
+            ("materials/passthrough.json", r#"{"passes":[{"shader":"passthrough","blending":"normal"}]}"#),
+        ], None);
+        let scene: wallora_scene::Scene = serde_json::from_str(r#"{
+            "general":{"orthogonalprojection":{"width":16,"height":16},"clearcolor":"0.25 0.5 0.75"},
+            "objects":[
+                {"id":1,"image":"models/compose.json","color":"1 0 0"},
+                {"id":2,"image":"models/passthrough.json","color":"0 1 0"}
+            ]
+        }"#).unwrap();
+        let user = wallora_scene::UserValues::new();
+        let layers = Layers::build(&scene, &assets, &user, 0.0);
+        assert_eq!(layers.quads.len(), 2);
+        assert!(layers.quads.iter().all(|q| q.passthrough));
+        let (pixels, report) = gpu.render(&layers, 16, 16, Some(&assets), 0.0);
+        assert_eq!(report.material_draws, 2);
+        for pixel in pixels.as_chunks::<4>().0 {
+            assert_eq!(*pixel, [64, 128, 191, 255]);
+        }
+    }
+
+    #[test]
+    fn copy_effect_pass_fills_the_named_history_buffer() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("skipping offscreen effect copy test: no wgpu adapter");
+            return;
+        };
+        let input = gpu.target(4, 4);
+        let output = gpu.target(4, 4);
+        let history = gpu.target(4, 4);
+        let mut clear = gpu.device.create_command_encoder(&Default::default());
+        drop(pass(&mut clear, &input.view, Some(wgpu::Color { r: 0.0, g: 0.25, b: 1.0, a: 1.0 })));
+        gpu.queue.submit([clear.finish()]);
+        let copy = EffectPass {
+            shader: String::new(), blend: Blend::Normal, combos: BTreeMap::new(), constants: BTreeMap::new(),
+            textures: BTreeMap::new(), target: Some("_rt_history".into()), copy_from: Some("previous".into()),
+        };
+        let targets = HashMap::from([("_rt_history".to_owned(), history.clone())]);
+        let mut frame = Frame::new(&gpu, None);
+        assert!(frame.effect_pass(&copy, &targets, &input, &output, 1, &input.bound()).is_ok());
+        assert_eq!(gpu.read(&history), [0, 64, 255, 255].repeat(16));
     }
 }

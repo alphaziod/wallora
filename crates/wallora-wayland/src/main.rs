@@ -32,7 +32,8 @@ use smithay_client_toolkit::{
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
-use wallora_render::{Assets, Cache, Gpu, Layers, Renderer};
+use wallora_render::{Assets, Cache, Gpu, Layers, Renderer, diagnostics::Cover};
+use wallora_report::{Frame as DiagnosticFrame, LiveReport, Reader, RenderTarget, ScreenInfo};
 use wallora_scene::{from_slice, Project, Scene, UserValues};
 use wayland_client::{
     globals::registry_queue_init,
@@ -85,6 +86,7 @@ struct State {
     /// Pauses while a game runs (GameMode); None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
     paused_since: Option<Instant>,
+    diagnostic: LiveReport,
 }
 
 impl State {
@@ -109,7 +111,9 @@ impl State {
         };
         let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).expect("GPU"))));
         println!("screen added ({})", gpu.adapter_name);
-        self.screens.push(Screen { output, layer, viewport, surface, config: None, renderer: Renderer::new(gpu, Some(self.assets)), logical: (0, 0) });
+        let mut renderer = Renderer::new(gpu, Some(self.assets));
+        renderer.enable_timing();
+        self.screens.push(Screen { output, layer, viewport, surface, config: None, renderer, logical: (0, 0) });
     }
 
     /// Buffer size in real pixels: the output's current mode, turned like the screen, when it
@@ -170,11 +174,15 @@ impl State {
             let [nx, ny] = pointer.unwrap_or([0.5, 0.5]);
             let (w, hh) = (self.scene_size.0 as f32, self.scene_size.1 as f32);
             h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], self.left, self.right);
-            for e in h.step(&mut scene, dt).errors.iter().take(3) {
+            let outcome = h.step(&mut scene, dt);
+            self.diagnostic.scripts(&outcome.errors);
+            for e in outcome.errors.iter().take(3) {
                 eprintln!("script error: {}", e.chars().take(160).collect::<String>());
             }
         }
         let layers = Layers::build_with(&scene, self.assets, &self.user, time, &mut self.cache);
+        let mut outputs = Vec::new();
+        let mut gpu_ms = None;
         for s in &mut self.screens {
             let Some(config) = s.config.as_ref() else { continue };
             if let Some(b) = &spectrum {
@@ -185,7 +193,10 @@ impl State {
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
-            s.renderer.render(&layers, tw, th, time);
+            if let Some(sample) = s.renderer.take_gpu_ms() {
+                *gpu_ms.get_or_insert(0.0) += sample;
+            }
+            self.diagnostic.rendered(s.renderer.render(&layers, tw, th, time).1);
             let frame = match s.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 _ => {
@@ -196,12 +207,19 @@ impl State {
             let view = frame.texture.create_view(&Default::default());
             s.renderer.present(&view, config.format, (config.width, config.height));
             gpu.queue().present(frame);
+            let surface = (config.width, config.height);
+            let pixels = self.output_state.info(&s.output).and_then(|output| ScreenInfo::from_wayland(&output)).map_or(surface, |output| output.pixels);
+            outputs.extend(RenderTarget::screen(&s.renderer, surface, pixels));
             if !self.shown {
                 // Launchers wait for this line before stopping the previous wallpaper.
                 self.shown = true;
                 println!("first frame on screen");
             }
         }
+        let screens = self.output_state.outputs().filter_map(|output| ScreenInfo::from_wayland(&self.output_state.info(&output)?)).collect();
+        self.diagnostic.frame(self.assets, gpu, &self.user, DiagnosticFrame {
+            scene, layers, outputs, screens, cpu_ms: begin.elapsed().as_secs_f64() * 1000.0, gpu_ms,
+        });
         self.frames += 1;
         if self.counted_since.elapsed() >= Duration::from_secs(10) {
             println!("{:.0} fps", self.frames as f64 / self.counted_since.elapsed().as_secs_f64());
@@ -214,10 +232,7 @@ impl State {
 /// A point on a screen (logical pixels) as a point of the scene, 0..1 from the top left, through
 /// the cover crop (the scene fills the screen, keeping its proportions).
 fn cover_point(scene: (u32, u32), screen: (u32, u32), p: [f32; 2]) -> [f32; 2] {
-    let (ww, wh) = (screen.0.max(1) as f32, screen.1.max(1) as f32);
-    let (sw, sh) = (scene.0.max(1) as f32, scene.1.max(1) as f32);
-    let (cw, ch) = if sw / sh > ww / wh { ((sh * ww / wh) / sw, 1.0) } else { (1.0, (sw * wh / ww) / sh) };
-    [(1.0 - cw) / 2.0 + p[0] / ww * cw, (1.0 - ch) / 2.0 + p[1] / wh * ch]
+    Cover::new(scene, screen).unproject(p)
 }
 
 impl LayerShellHandler for State {
@@ -352,8 +367,10 @@ fn main() {
     let settings = wallora_desktop::Settings::load();
     let fps: f32 = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(settings.fps);
     let opts = wallora_script::Options { width: scene_size.0, height: scene_size.1, ..Default::default() };
+    let mut diagnostic = LiveReport::new(&dir, &project, assets, Reader::Wayland);
     let host = wallora_script::Host::new(&base, &user, &opts).unwrap_or_else(|e| {
         eprintln!("scripts not started: {e}");
+        diagnostic.scripts(&[e]);
         None
     });
     let audio = if args.iter().any(|a| a == "--no-audio") {
@@ -400,6 +417,7 @@ fn main() {
         counted_since: now,
         playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new(), Vec::new())),
         paused_since: None,
+        diagnostic,
     };
     if fps >= wallora_desktop::settings::SCREEN_RATE {
         println!("{} — fps of the fastest screen", project.title);
@@ -407,6 +425,9 @@ fn main() {
         println!("{} — {} fps", project.title, fps);
     }
 
+    if let Err(error) = wallora_report::watch_shutdown() {
+        eprintln!("cannot watch for shutdown: {error}");
+    }
     let mut event_loop: EventLoop<State> = EventLoop::try_new().expect("event loop");
     WaylandSource::new(conn, event_queue).insert(event_loop.handle()).expect("Wayland source");
     // Outputs are announced after start-up (and can change): the frame period follows the
@@ -429,7 +450,7 @@ fn main() {
             TimeoutAction::ToDuration(period(state))
         })
         .expect("timer");
-    loop {
+    while !wallora_report::shutdown_requested() {
         if let Err(e) = event_loop.dispatch(None, &mut state) {
             eprintln!("{e}");
             break;
@@ -438,4 +459,5 @@ fn main() {
             break;
         }
     }
+    state.diagnostic.finish(state.assets, &state.user);
 }

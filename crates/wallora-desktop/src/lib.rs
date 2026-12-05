@@ -15,6 +15,7 @@
 //! pause the wallpaper (fullscreen Wayland games do, through GameMode).
 
 pub mod gnome;
+pub mod session;
 pub mod settings;
 
 pub use settings::{Action, AppRule, Condition, PostProcessing, Settings};

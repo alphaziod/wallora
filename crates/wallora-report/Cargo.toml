@@ -1,0 +1,20 @@
+[package]
+name = "wallora-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
+libc = "0.2"
+regex = "1"
+serde_json = "1.0.154"
+wallora-desktop = { version = "0.1.0", path = "../wallora-desktop" }
+wallora-library = { version = "0.1.0", path = "../wallora-library" }
+wallora-render = { version = "0.1.0", path = "../wallora-render" }
+wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
+wallora-script = { version = "0.1.0", path = "../wallora-script" }
+wgpu = "30.0.2"
+smithay-client-toolkit = { version = "0.21.1", default-features = false }
+wayland-client = { version = "0.31.15", features = ["system"] }
+x11rb = { version = "0.14.0", features = ["randr"] }
