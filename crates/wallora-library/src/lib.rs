@@ -59,6 +59,9 @@ pub enum Source {
     Wallora,
     /// A folder named in `WALLORA_LIBRARY_DIRS`.
     Local,
+    /// The test base (temporary, for development): the folder named by `testlibrary` in
+    /// `config.json`, shown apart from the user's library.
+    Test,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +191,20 @@ pub fn scan_folders(folders: &[(PathBuf, Source)]) -> Vec<Wallpaper> {
 /// The whole library.
 pub fn scan() -> Vec<Wallpaper> {
     scan_folders(&folders())
+}
+
+/// The test base's folder (key `testlibrary` in `config.json`), when it exists. Temporary:
+/// a set of Workshop wallpapers kept to check the engine, launched like any other.
+pub fn test_folder() -> Option<PathBuf> {
+    let text = std::fs::read_to_string(config_dir().join("config.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let p = PathBuf::from(v.get("testlibrary")?.as_str()?);
+    p.is_dir().then_some(p)
+}
+
+/// The wallpapers of the test base (empty without one).
+pub fn scan_test() -> Vec<Wallpaper> {
+    test_folder().map(|f| scan_folders(&[(f, Source::Test)])).unwrap_or_default()
 }
 
 #[cfg(test)]

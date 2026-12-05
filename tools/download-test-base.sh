@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# download-test-base.sh — downloads Wallora's test base (Wallpaper Engine Workshop wallpapers used to
+# check the engine) with Valve's steamcmd, then shows it in the Wallora app ("Test base" menu).
+#
+#   tools/download-test-base.sh              guided install (asks before doing anything)
+#   tools/download-test-base.sh --uninstall  removes the downloaded test base
+#   tools/download-test-base.sh --help       this help (does nothing else)
+#
+# Options: --with-dev / --without-dev (developer's picks, asked otherwise), --yes (no questions
+# except the Steam login), --throttle KBIT (download limit in kbit/s, 0 = none),
+# --dir DIR (where to put it; default ~/.local/share/wallora/test-base).
+#
+# The Steam password and Steam Guard code are typed into steamcmd itself (Valve's tool); this script
+# never sees them. steamcmd keeps its login in its own folder, never in the Steam client's.
+set -u
+
+APP=431960
+LIST="$(cd "$(dirname "$0")" && pwd)/test-base.tsv"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/wallora"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/wallora/config.json"
+DEST="$DATA/test-base"
+STEAMCMD_DIR="$DATA/steamcmd"
+STEAMCMD_HOME="$DATA/steamcmd-home"
+STEAMCMD_URL="https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz"
+
+case "${LANG:-}${LC_ALL:-}" in *fr*) FR=1 ;; *) FR=0 ;; esac
+t() { if [ "$FR" = 1 ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
+say() { printf '\n\033[1m%s\033[0m\n' "$(t "$1" "$2")"; }
+fail() { printf '\n\033[31m%s\033[0m\n' "$(t "$1" "$2")" >&2; exit 1; }
+ask() { # ask "fr" "en" default(o/n) -> 0 = yes
+	local d=$3 r
+	[ "$YES" = 1 ] && { [ "$d" = o ]; return; }
+	if [ "$FR" = 1 ]; then printf '%s %s ' "$1" "$([ "$d" = o ] && echo '[O/n]' || echo '[o/N]')"; else printf '%s %s ' "$2" "$([ "$d" = o ] && echo '[Y/n]' || echo '[y/N]')"; fi
+	read -r r </dev/tty || r=""
+	r=${r:-$d}
+	case "$r" in [oOyY]*) return 0 ;; *) return 1 ;; esac
+}
+
+UNINSTALL=0 YES=0 DEV="" THROTTLE=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--uninstall) UNINSTALL=1 ;;
+	--yes | -y) YES=1 ;;
+	--with-dev) DEV=1 ;;
+	--without-dev) DEV=0 ;;
+	--throttle) shift; THROTTLE=${1:-0} ;;
+	--dir) shift; DEST=${1:?} ;;
+	--help | -h) sed -n '2,/^set -u/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
+	*) fail "Option inconnue : $1 (voir --help)" "Unknown option: $1 (see --help)" ;;
+	esac
+	shift
+done
+CONTENT="$DEST/steamapps/workshop/content/$APP"
+
+# ---- config.json: the app finds the test base through the key "testlibrary" ----
+set_config() { # set_config PATH | set_config "" (removes the key)
+	if ! command -v python3 >/dev/null; then
+		if [ -n "$1" ]; then t "Ajoute à la main dans $CONFIG : \"testlibrary\": \"$1\"" "Add by hand to $CONFIG: \"testlibrary\": \"$1\""
+		else t "Retire à la main la ligne \"testlibrary\" de $CONFIG" "Remove the \"testlibrary\" line from $CONFIG by hand"; fi
+		return
+	fi
+	python3 -I - "$CONFIG" "$1" <<'PY'
+import json, os, sys
+path, value = sys.argv[1], sys.argv[2]
+try:
+    with open(path) as f: c = json.load(f)
+except (OSError, ValueError):
+    c = {}
+if value: c["testlibrary"] = value
+else: c.pop("testlibrary", None)
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path + ".tmp", "w") as f: json.dump(c, f, indent=2, ensure_ascii=False)
+os.replace(path + ".tmp", path)
+PY
+}
+
+# ---- uninstall ----
+if [ "$UNINSTALL" = 1 ]; then
+	[ -d "$DEST" ] || fail "Pas de base de test dans $DEST." "No test base in $DEST."
+	size=$(du -sh "$DEST" 2>/dev/null | cut -f1)
+	say "Désinstallation de la base de test" "Uninstalling the test base"
+	t "Dossier : $DEST ($size)" "Folder: $DEST ($size)"
+	ask "Le supprimer ?" "Delete it?" n || exit 0
+	rm -rf -- "$DEST" && set_config ""
+	t "Supprimé. steamcmd reste dans $STEAMCMD_DIR (et sa connexion dans $STEAMCMD_HOME) : supprime ces dossiers si tu n'en veux plus." \
+	  "Deleted. steamcmd stays in $STEAMCMD_DIR (its login in $STEAMCMD_HOME): delete those folders if you no longer want them."
+	exit 0
+fi
+
+{ : </dev/tty; } 2>/dev/null || fail "Lance ce script dans un terminal (il pose des questions et steamcmd demande le mot de passe)." \
+	"Run this script in a terminal (it asks questions and steamcmd asks for the password)."
+[ -f "$LIST" ] || fail "Liste introuvable : $LIST" "List not found: $LIST"
+
+say "Wallora — base de test" "Wallora — test base"
+count() { awk -F'\t' -v g="$1" '$2==g' "$LIST" | wc -l; }
+base_n=$(count base); dev_n=$(count dev)
+mb() { awk -F'\t' -v g="$1" '$2==g {s+=$3} END {printf "%.1f", s/1000}' "$LIST"; }
+t "Des fonds du Workshop de Wallpaper Engine pour tester Wallora : $base_n fonds de base ($(mb base) Go)," \
+  "Wallpaper Engine Workshop wallpapers to test Wallora: $base_n base wallpapers ($(mb base) GB),"
+t "plus, si tu veux, la sélection du développeur : $dev_n fonds ($(mb dev) Go). Tous classés « Everyone » (pas de NSFW)." \
+  "plus, if you want, the developer's picks: $dev_n wallpapers ($(mb dev) GB). All rated \"Everyone\" (no NSFW)."
+t "Ils iront dans : $DEST" "They go to: $DEST"
+
+say "Ce qu'il faut" "What you need"
+t "1. Un compte Steam qui possède Wallpaper Engine (le Workshop ne s'ouvre qu'à ses propriétaires)." \
+  "1. A Steam account that owns Wallpaper Engine (its Workshop only opens to owners)."
+t "2. steamcmd, l'outil de téléchargement officiel de Valve (installé ci-dessous si absent)." \
+  "2. steamcmd, Valve's official download tool (installed below if missing)."
+t "3. curl ou wget, et tar (presque toujours déjà là)." "3. curl or wget, and tar (almost always there already)."
+ask "On continue ?" "Continue?" o || exit 0
+
+# ---- steamcmd ----
+STEAMCMD=""
+for c in "${WALLORA_STEAMCMD:-}" "$STEAMCMD_DIR/steamcmd.sh" "$(command -v steamcmd 2>/dev/null)" /usr/games/steamcmd; do
+	[ -n "$c" ] && [ -x "$c" ] && { STEAMCMD=$c; break; }
+done
+if [ -z "$STEAMCMD" ]; then
+	say "steamcmd n'est pas installé" "steamcmd is not installed"
+	t "Je peux télécharger la version officielle de Valve dans $STEAMCMD_DIR (~3 Mo, puis il se met à jour seul, ~60 Mo)." \
+	  "I can download Valve's official build into $STEAMCMD_DIR (~3 MB, then it updates itself, ~60 MB)."
+	t "Ou installe-le avec ta distribution (Arch : AUR « steamcmd » ; Debian/Ubuntu : « steamcmd » dans non-free/multiverse), puis relance ce script." \
+	  "Or install it from your distribution (Arch: AUR \"steamcmd\"; Debian/Ubuntu: \"steamcmd\" in non-free/multiverse), then run this script again."
+	ask "Télécharger steamcmd maintenant ?" "Download steamcmd now?" o || exit 0
+	mkdir -p "$STEAMCMD_DIR" || exit 1
+	if command -v curl >/dev/null; then curl -fsSL "$STEAMCMD_URL"; elif command -v wget >/dev/null; then wget -qO- "$STEAMCMD_URL"; else fail "Ni curl ni wget : installe l'un des deux." "Neither curl nor wget: install one of them."; fi \
+		| tar -xz -C "$STEAMCMD_DIR" || fail "Téléchargement de steamcmd raté." "steamcmd download failed."
+	STEAMCMD="$STEAMCMD_DIR/steamcmd.sh"
+fi
+mkdir -p "$STEAMCMD_HOME" "$DEST"
+# Its own HOME: steamcmd would otherwise write into the Steam client's files (login, library list).
+scmd() { HOME="$STEAMCMD_HOME" "$STEAMCMD" "$@"; }
+
+say "Vérification de steamcmd (la première fois il se met à jour, ~1 min)…" "Checking steamcmd (the first time it updates itself, ~1 min)…"
+if ! scmd +quit >/dev/null 2>&1; then
+	t "steamcmd ne démarre pas. Il lui faut souvent les bibliothèques 32 bits :" "steamcmd does not start. It often needs 32-bit libraries:"
+	t "  Arch / EndeavourOS / CachyOS : sudo pacman -S lib32-gcc-libs   (dépôt multilib activé)" "  Arch / EndeavourOS / CachyOS: sudo pacman -S lib32-gcc-libs   (multilib repository enabled)"
+	t "  Debian / Ubuntu : sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install lib32gcc-s1" "  Debian / Ubuntu: sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install lib32gcc-s1"
+	t "  Fedora : sudo dnf install glibc.i686 libstdc++.i686" "  Fedora: sudo dnf install glibc.i686 libstdc++.i686"
+	fail "Installe-les puis relance ce script." "Install them, then run this script again."
+fi
+
+# ---- Steam login ----
+say "Connexion à Steam" "Steam login"
+t "Ton mot de passe et ton code Steam Guard se tapent dans steamcmd (l'outil de Valve) ; ce script ne les voit jamais." \
+  "Your password and Steam Guard code are typed into steamcmd (Valve's tool); this script never sees them."
+t "La connexion est gardée dans $STEAMCMD_HOME : les fois suivantes, seul le nom de compte est demandé." \
+  "The login is kept in $STEAMCMD_HOME: next time, only the account name is asked."
+ACCOUNT="${WALLORA_STEAM_ACCOUNT:-}"
+while [ -z "$ACCOUNT" ]; do
+	printf '%s ' "$(t 'Nom de compte Steam :' 'Steam account name:')"
+	read -r ACCOUNT </dev/tty || exit 1
+done
+logged_in() { scmd +login "$ACCOUNT" +quit </dev/null 2>&1 | grep -q -E 'Steam Public\.\.\.OK|Logged in OK'; }
+if ! logged_in; then
+	t "steamcmd va demander le mot de passe, puis le code Steam Guard (appli Steam ou e-mail)." \
+	  "steamcmd will ask for the password, then the Steam Guard code (Steam app or e-mail)."
+	scmd +login "$ACCOUNT" +quit </dev/tty
+fi
+logged_in || fail "La connexion n'a pas abouti. Relance le script et vérifie le compte, le mot de passe et le code Steam Guard." \
+	        "The login did not succeed. Run the script again and check the account, password and Steam Guard code."
+t "Connecté ✓" "Logged in ✓"
+
+# ---- what to download ----
+if [ -z "$DEV" ]; then
+	if ask "Ajouter aussi la sélection du développeur ($dev_n fonds, $(mb dev) Go) ?" "Also add the developer's picks ($dev_n wallpapers, $(mb dev) GB)?" o; then DEV=1; else DEV=0; fi
+fi
+groups="base"; [ "$DEV" = 1 ] && groups="base dev"
+mapfile -t TODO < <(awk -F'\t' -v g=" $groups " '!/^#/ && index(g, " " $2 " ") {print $1 "\t" $4}' "$LIST" | head -n "${WALLORA_TEST_LIMIT:-100000}")
+WANT=()
+declare -A TITLE
+for row in "${TODO[@]}"; do
+	id=${row%%$'\t'*}; TITLE[$id]=${row#*$'\t'}
+	[ -f "$CONTENT/$id/project.json" ] || WANT+=("$id")
+done
+total=${#TODO[@]}; left=${#WANT[@]}
+t "$((total - left)) / $total déjà là, $left à télécharger." "$((total - left)) / $total already there, $left to download."
+
+# ---- download (two passes: big items sometimes time out the first time) ----
+download() {
+	local args=() id n=0
+	for id in "$@"; do args+=(+workshop_download_item "$APP" "$id"); done
+	scmd +force_install_dir "$DEST" +login "$ACCOUNT" +set_download_throttle "$THROTTLE" "${args[@]}" +quit 2>&1 \
+		| sed -u 's/\x1b\[[0-9;]*m//g' | grep --line-buffered -o -E 'Success\. Downloaded item [0-9]+|ERROR! Download item [0-9]+ failed[^.]*' \
+		| while read -r line; do
+			id=$(grep -o -E '[0-9]{6,}' <<<"$line" | head -1); n=$((n + 1))
+			case "$line" in Success*) printf '  [%d/%d] ✓ %s\n' "$n" "$#" "${TITLE[$id]:-$id}" ;; *) printf '  [%d/%d] ✗ %s (%s)\n' "$n" "$#" "${TITLE[$id]:-$id}" "$(t 'réessai plus tard' 'retried later')" ;; esac
+		done
+}
+if [ "$left" -gt 0 ]; then
+	say "Téléchargement (Ctrl+C pour arrêter ; relancer reprend où ça s'est arrêté)" "Downloading (Ctrl+C to stop; running again resumes)"
+	download "${WANT[@]}"
+	AGAIN=()
+	for id in "${WANT[@]}"; do [ -f "$CONTENT/$id/project.json" ] || AGAIN+=("$id"); done
+	if [ ${#AGAIN[@]} -gt 0 ]; then
+		say "Nouvel essai pour ${#AGAIN[@]} fond(s)…" "Retrying ${#AGAIN[@]} wallpaper(s)…"
+		download "${AGAIN[@]}"
+	fi
+fi
+
+# ---- done ----
+have=0 missing=()
+for row in "${TODO[@]}"; do id=${row%%$'\t'*}; if [ -f "$CONTENT/$id/project.json" ]; then have=$((have + 1)); else missing+=("$id"); fi; done
+set_config "$CONTENT"
+say "Fini : $have / $total fonds." "Done: $have / $total wallpapers."
+[ ${#missing[@]} -gt 0 ] && t "Manquants (retirés du Workshop ou erreur réseau ; relance le script pour réessayer) : ${missing[*]}" \
+	"Missing (removed from the Workshop or a network error; run the script again to retry): ${missing[*]}"
+t "Dans Wallora : en haut de la bibliothèque, choisis « Base de test » (relance l'appli si elle était ouverte)." \
+  "In Wallora: at the top of the library, choose \"Test base\" (restart the app if it was open)."
+t "Pour tout enlever : $0 --uninstall" "To remove it all: $0 --uninstall"

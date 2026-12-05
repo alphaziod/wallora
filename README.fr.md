@@ -42,6 +42,14 @@ cargo build --release
 Programmes : `wallora-app` (bibliothèque et réglages), `wallora-view` (lecteur, GNOME et X11),
 `wallora-wayland` (lecteur, layer-shell).
 
+## Base de test (testeurs)
+
+`tools/download-test-base.sh` télécharge les fonds qui servent à vérifier le moteur (188, 3,2 Go, plus
+53 en option choisis par le développeur, 2,9 Go ; tous classés « Everyone »). Il faut un compte Steam qui
+possède Wallpaper Engine ; le script installe steamcmd (l'outil de Valve) s'il manque, et ton mot de passe
+se tape dans steamcmd, jamais dans le script. Ensuite, choisis « Base de test » en haut de la bibliothèque.
+`--uninstall` l'enlève, `--help` liste les options.
+
 ## Mentions légales
 
 Wallora est un projet indépendant et libre sous licence **GPL-3.0-or-later**. Il n'est ni affilié,

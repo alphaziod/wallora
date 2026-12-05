@@ -42,6 +42,14 @@ cargo build --release
 Binaries: `wallora-app` (library and settings), `wallora-view` (player, GNOME and X11),
 `wallora-wayland` (player, layer-shell).
 
+## Test base (testers)
+
+`tools/download-test-base.sh` downloads the wallpapers used to check the engine (188, 3.2 GB, plus
+53 optional developer picks, 2.9 GB; all rated "Everyone"). It needs a Steam account that owns
+Wallpaper Engine and installs Valve's steamcmd if missing; your password is typed into steamcmd,
+never into the script. Then pick "Base de test" at the top of the app's library.
+`--uninstall` removes it, `--help` lists the options.
+
 ## Project layout
 
 | Crate | Role |

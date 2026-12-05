@@ -91,6 +91,8 @@ struct Ui {
     library: Vec<Wallpaper>,
     selected: Option<usize>,
     search: String,
+    /// Showing the test base instead of the user's library (temporary menu).
+    test: bool,
 }
 
 #[derive(Clone)]
@@ -115,7 +117,7 @@ struct Bar {
 
 fn build(app: &adw::Application) {
     let library = wallora_library::scan();
-    let ui = Rc::new(RefCell::new(Ui { library, selected: None, search: String::new() }));
+    let ui = Rc::new(RefCell::new(Ui { library, selected: None, search: String::new(), test: false }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -161,6 +163,12 @@ fn build(app: &adw::Application) {
         .build();
     let title = gtk::Label::builder().label("Bibliothèque").css_classes(["title-2"]).build();
     search_row.append(&title);
+    // Temporary: the test base, when `testlibrary` names one in config.json.
+    let test_count = wallora_library::scan_test().len();
+    let which = gtk::DropDown::from_strings(&["Ma bibliothèque", &format!("Base de test ({test_count})")]);
+    which.set_tooltip_text(Some("Base de test : les fonds gardés pour vérifier le moteur (menu temporaire)"));
+    which.set_visible(test_count > 0);
+    search_row.append(&which);
     search_row.append(&search);
     search_row.append(&count);
 
@@ -358,13 +366,14 @@ fn build(app: &adw::Application) {
             });
         });
     }
+    let ui_for_menu = ui.clone();
     {
         let ui = ui.clone();
         let flow = flow.clone();
         let stack = stack.clone();
         let update_count = update_count.clone();
-        refresh.connect_clicked(move |_| {
-            let library = wallora_library::scan();
+        let reload = move || {
+            let library = if ui.borrow().test { wallora_library::scan_test() } else { wallora_library::scan() };
             while let Some(c) = flow.first_child() {
                 flow.remove(&c);
             }
@@ -378,7 +387,19 @@ fn build(app: &adw::Application) {
             ui.selected = None;
             drop(ui);
             update_count(n);
-        });
+        };
+        let reload = Rc::new(reload);
+        {
+            let reload = reload.clone();
+            refresh.connect_clicked(move |_| reload());
+        }
+        {
+            let ui = ui_for_menu.clone();
+            which.connect_selected_notify(move |d| {
+                ui.borrow_mut().test = d.selected() == 1;
+                reload();
+            });
+        }
     }
 
     // Initial state: what is playing, and that wallpaper selected.
@@ -423,6 +444,7 @@ fn source_label(s: Source) -> &'static str {
         Source::Steam => "Steam",
         Source::Wallora => "Wallora",
         Source::Local => "Local",
+        Source::Test => "Base de test",
     }
 }
 
