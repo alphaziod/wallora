@@ -139,7 +139,31 @@ pub fn pose(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f
         positions.push([px, py]);
         uvs.push([v.uv[0] * uv_scale[0], v.uv[1] * uv_scale[1]]);
     }
-    Some(PuppetMesh { positions, uvs, indices: mesh.indices.iter().map(|&i| i as u32).collect() })
+    // Parts whose bone is faded out at this frame (eyes that blink, swapped expressions) are left out.
+    let indices = match opacity(model, layers, user, time) {
+        Some(op) => mesh
+            .bone_ranges
+            .iter()
+            .filter(|r| op.get(r.bone as usize).is_none_or(|&o| o >= 0.5))
+            .flat_map(|r| &mesh.indices[r.first_index as usize..(r.first_index + r.index_count) as usize])
+            .map(|&i| i as u32)
+            .collect(),
+        None => mesh.indices.iter().map(|&i| i as u32).collect(),
+    };
+    Some(PuppetMesh { positions, uvs, indices })
+}
+
+/// Opacity of every bone at `time` in the animation played, when it has opacity tracks.
+fn opacity(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f32) -> Option<Vec<f32>> {
+    let l = layers.iter().find(|l| l.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true))?;
+    let a = model.animations.iter().find(|a| a.id == l.animation).filter(|a| !a.opacity.is_empty())?;
+    let f = frame_at(a, time, l.rate.as_ref().and_then(|r| r.f32(user)).unwrap_or(1.0));
+    let (i, t) = (f.floor() as usize, f.fract());
+    Some(a.opacity.iter().map(|track| {
+        let v0 = track.get(i).or(track.last()).copied().unwrap_or(1.0);
+        let v1 = track.get(i + 1).copied().unwrap_or(v0);
+        v0 + (v1 - v0) * t
+    }).collect())
 }
 
 /// Where the attachment point `name` of the puppet is at `time`, as a 2D affine transform

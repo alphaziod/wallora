@@ -133,6 +133,8 @@ pub struct Animation {
     /// Bone tracks first, then target tracks; each holds `frame_count` keys.
     pub tracks: Vec<Vec<Key>>,
     pub morph_groups: Vec<MorphGroup>,
+    /// Opacity of each bone's part, one value per frame (empty: every part always shown).
+    pub opacity: Vec<Vec<f32>>,
 }
 
 impl Animation {
@@ -220,7 +222,10 @@ impl Model {
                 model.attachments = r.section("MDAT0001", |r| attachments(r, bone_count))?;
             }
             let targets = skel.targets.len();
-            model.animations = r.section("MDLA0006", |r| animations(r, bone_count, targets))?;
+            // Puppets without any animation end right after the skeleton (no MDLA0006 at all).
+            if r.next_is("MDLA0006") {
+                model.animations = r.section("MDLA0006", |r| animations(r, bone_count, targets))?;
+            }
             if r.next_is("MDLE0002") {
                 model.extra_matrices = r.section("MDLE0002", |r| extra_matrices(r, bone_count))?;
             }
@@ -266,7 +271,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
         .ok_or_else(|| Error::Unsupported { what: "vertex flags", value: format!("{vflags:#010x}") })?;
     ensure(
         (format != VertexFormat::Static) == puppet
-            && mesh_flags == if format == VertexFormat::SkinnedMorph { 0x1000 } else { 0 },
+            && (mesh_flags & 0x1000 != 0) == (format == VertexFormat::SkinnedMorph),
         "material and vertex flags disagree",
     )?;
     let size = r.u32()? as usize;
@@ -474,7 +479,8 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize) -> Result<
             let keys: Vec<Key> = (0..frame_count).map(|_| r.f32s()).collect::<Result<_>>()?;
             tracks.push(keys);
         }
-        r.zeros(5)?;
+        r.zeros(4)?;
+        let opacity = if r.flag()? { float_tracks(r, tracks_n, frame_count)? } else { Vec::new() };
         let mut morph_groups = Vec::new();
         if r.flag()? {
             for _ in 0..r.u32()? {
@@ -490,10 +496,26 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize) -> Result<
                 morph_groups.push(MorphGroup { scale, channels });
             }
         }
-        r.zeros(29)?;
-        out.push(Animation { id, name, mode, fps, frame_count, tracks, morph_groups });
+        r.zeros(24)?;
+        // A second per-bone float track (values seen: 0 to 1200), not used yet.
+        if r.flag()? {
+            float_tracks(r, tracks_n, frame_count)?;
+        }
+        r.zeros(4)?;
+        out.push(Animation { id, name, mode, fps, frame_count, tracks, morph_groups, opacity });
     }
     Ok(out)
+}
+
+/// `count` tracks of one float per frame, each: u32 0, u32 byte size, the values.
+fn float_tracks(r: &mut Reader, count: usize, frame_count: usize) -> Result<Vec<Vec<f32>>> {
+    (0..count)
+        .map(|_| {
+            r.u32()?;
+            ensure(r.u32()? as usize == frame_count * 4, "bad float track size")?;
+            (0..frame_count).map(|_| r.f32()).collect()
+        })
+        .collect()
 }
 
 fn extra_matrices(r: &mut Reader, bone_count: usize) -> Result<Vec<[f32; 16]>> {
