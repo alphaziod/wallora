@@ -332,8 +332,13 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
     for v in list {
         let (loc, sent) = &varyings[&v.name];
         let flat = if is_integer(&v.ty) { "flat " } else { "" };
-        if stage == Stage::Fragment && sent.ty != v.ty && array(v).is_empty() && array(sent).is_empty() {
-            if let (Some(to), Some(from)) = (vector_size(&v.ty), vector_size(&sent.ty)) {
+        if stage == Stage::Fragment
+            && sent.ty != v.ty
+            && array(v).is_empty()
+            && array(sent).is_empty()
+            && let (Some(to), Some(from)) = (vector_size(&v.ty), vector_size(&sent.ty))
+        {
+            {
                 h += &format!("layout(location = {loc}) {flat}in {} wl_in_{};\n{} {};\n", sent.ty, v.name, v.ty, v.name);
                 let value = if to < from {
                     format!("wl_tr{to}(wl_in_{})", v.name)
