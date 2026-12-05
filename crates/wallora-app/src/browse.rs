@@ -1,0 +1,609 @@
+//! The "Parcourir le Workshop" window: Wallpaper Engine's Workshop as a grid, with a search, an
+//! order and a type, page by page. A wallpaper picked there can be subscribed to, downloaded or
+//! filed in one of the user's collections.
+//!
+//! The list comes from the running Steam client (`wallora-steam browse`); the preview pictures are
+//! fetched from Steam's picture servers and kept in the cache folder.
+
+use crate::collections;
+use crate::settings;
+use crate::steam::{self, Failure};
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+use wallora_library::Rating;
+use wallora_library::steam::{self as workshop, WorkshopItem, WorkshopPage};
+
+/// The orders offered, as the menu shows them and as `wallora-steam browse` names them.
+const SORTS: [(&str, &str); 5] = [("Tendances", "trend"), ("Plus récents", "recent"), ("Plus d'abonnés", "subscribed"), ("Mis à jour", "updated"), ("Mieux notés", "votes")];
+/// The types offered and the Workshop tag of each (none: every type Wallora can play).
+const KINDS: [(&str, Option<&str>); 3] = [("Scènes et vidéos", None), ("Scènes", Some("Scene")), ("Vidéos", Some("Video"))];
+/// Types Wallora cannot play: never listed.
+const UNPLAYABLE: [&str; 2] = ["Web", "Application"];
+/// How much of a preview is fetched first. Most previews are animated GIFs of about a megabyte;
+/// their first picture, the only one a card shows, sits in the first tens of kilobytes.
+const PREVIEW_START: u64 = 128 * 1024;
+/// A still preview (never a GIF) larger than `PREVIEW_START` is fetched whole, up to this size.
+const PREVIEW_MAX: u64 = 2 * 1024 * 1024;
+
+/// Called when subscriptions or collections changed, with the ids subscribed to just now.
+pub type Changed = Rc<dyn Fn(&[String])>;
+/// Called to download wallpapers: opens the Workshop window over the given widget.
+pub type Download = Rc<dyn Fn(&gtk::Widget, Vec<String>)>;
+
+/// What the window asks of the main window.
+#[derive(Clone)]
+pub struct Hooks {
+    pub changed: Changed,
+    pub download: Download,
+}
+
+struct State {
+    page: u32,
+    pages: u32,
+    items: Vec<(WorkshopItem, Option<String>)>,
+    selected: Option<usize>,
+    subscribed: HashSet<String>,
+    present: HashSet<String>,
+    /// Mature wallpapers are left out of the list, or listed with a blurred preview.
+    hide_mature: bool,
+    blur_mature: bool,
+    /// Counts the requests sent: an answer to an older one is dropped.
+    request: u64,
+}
+
+#[derive(Clone)]
+struct Widgets {
+    dialog: adw::Dialog,
+    search: gtk::SearchEntry,
+    sort: gtk::DropDown,
+    kind: gtk::DropDown,
+    status: gtk::Label,
+    flow: gtk::FlowBox,
+    previous: gtk::Button,
+    next: gtk::Button,
+    page: gtk::Label,
+    side: gtk::Box,
+    picture: gtk::Picture,
+    title: gtk::Label,
+    tags: gtk::Label,
+    place: gtk::Label,
+    subscribe: gtk::Button,
+    download: gtk::Button,
+    shelf: gtk::MenuButton,
+    shelf_box: gtk::Box,
+    steam_page: gtk::Button,
+    note: gtk::Label,
+}
+
+/// The arguments of `wallora-steam browse` for what the window shows.
+fn request(sort: usize, kind: usize, text: &str, page: u32, hide_mature: bool) -> Vec<String> {
+    let mut args = vec!["browse".to_owned(), SORTS.get(sort).map_or("trend", |s| s.1).to_owned(), page.max(1).to_string()];
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !text.is_empty() {
+        args.push(format!("text={text}"));
+    }
+    if let Some(tag) = KINDS.get(kind).and_then(|k| k.1) {
+        args.push(format!("tag={tag}"));
+    }
+    // Every wallpaper of the Workshop carries its author's age rating as a tag.
+    if hide_mature {
+        args.push("tag=Everyone".to_owned());
+    }
+    args.extend(UNPLAYABLE.iter().map(|t| format!("not={t}")));
+    args
+}
+
+/// "2 713 554": a count with its thousands apart (narrow no-break spaces).
+fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The line under a title: the tags that tell what the wallpaper is (not its size or approval).
+fn tag_line(item: &WorkshopItem) -> String {
+    let dull = ["Wallpaper", "Approved", "Everyone", "Questionable", "Mature", "Customizable", "Audio responsive"];
+    let mut tags: Vec<&str> = item.tags.iter().map(String::as_str).filter(|t| !dull.contains(t) && !t.contains(" x ") && !t.contains("resolution")).take(4).collect();
+    if item.rating() != Rating::Everyone {
+        tags.push(item.rating().label());
+    }
+    tags.join(" · ")
+}
+
+/// Where the preview pictures are kept (`$XDG_CACHE_HOME/wallora/workshop-previews`).
+fn preview_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("wallora/workshop-previews")
+}
+
+/// Whether a partial answer (`Content-Range: bytes 0-131071/1009978`) holds the whole file.
+fn is_whole(content_range: Option<&str>, received: usize) -> bool {
+    let Some(total) = content_range.and_then(|r| r.rsplit('/').next()).and_then(|t| t.trim().parse::<usize>().ok()) else { return true };
+    received >= total
+}
+
+/// The preview picture of `id`, fetched once from `url` then read from the cache folder.
+/// Only the start of an animated preview is fetched. Blocking: call it off the main thread.
+fn fetch_preview(id: &str, url: &str) -> Option<PathBuf> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let path = preview_dir().join(id);
+    if path.metadata().is_ok_and(|m| m.len() > 0) {
+        return Some(path);
+    }
+    let url = workshop::preview_address(url)?;
+    // Steam's picture servers scale still pictures on request: a card needs a small one.
+    let small = format!("{url}{}imw=384&imh=384&ima=fit&impolicy=Letterbox&letterbox=false", if url.contains('?') { '&' } else { '?' });
+    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).https_only(true).max_redirects(3).tls_config(tls).build().into();
+    let mut answer = agent.get(&small).header("Range", format!("bytes=0-{}", PREVIEW_START - 1)).call().ok()?;
+    let range = answer.headers().get("content-range").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let partial = answer.status().as_u16() == 206;
+    let mut bytes = answer.body_mut().with_config().limit(PREVIEW_MAX).read_to_vec().ok()?;
+    // A cut GIF still shows its first picture; a cut still picture shows nothing: fetched whole.
+    if partial && !is_whole(range.as_deref(), bytes.len()) && !bytes.starts_with(b"GIF8") {
+        bytes = agent.get(&small).call().ok()?.body_mut().with_config().limit(PREVIEW_MAX).read_to_vec().ok()?;
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    let temp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, &path)).ok()?;
+    Some(path)
+}
+
+/// The picture kept at `path`: the first picture of a GIF (cut or not), else the whole picture.
+fn preview_texture(path: &std::path::Path, blur: bool) -> Option<gdk::Texture> {
+    use image::AnimationDecoder;
+    let first_of_gif = || {
+        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let frame = image::codecs::gif::GifDecoder::new(file).ok()?.into_frames().next()?.ok()?.into_buffer();
+        let (w, h) = frame.dimensions();
+        let bytes = glib::Bytes::from_owned(frame.into_raw());
+        Some(gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4).upcast::<gdk::Texture>())
+    };
+    let texture = first_of_gif().or_else(|| gdk::Texture::from_filename(path).ok())?;
+    if blur { crate::blurred(&texture) } else { Some(texture) }
+}
+
+/// Shows the preview of `id` in `picture` once it is there.
+fn show_preview(picture: &gtk::Picture, id: &str, url: Option<&str>, blur: bool) {
+    picture.set_paintable(None::<&gdk::Paintable>);
+    let Some(url) = url else { return };
+    let (weak, id, url) = (picture.downgrade(), id.to_owned(), url.to_owned());
+    glib::spawn_future_local(async move {
+        let texture = gio::spawn_blocking(move || fetch_preview(&id, &url).and_then(|path| preview_texture(&path, blur))).await.ok().flatten();
+        if let (Some(picture), Some(texture)) = (weak.upgrade(), texture) {
+            picture.set_paintable(Some(&texture));
+        }
+    });
+}
+
+fn ids_on_disk() -> HashSet<String> {
+    wallora_library::scan().into_iter().map(|w| w.id).collect()
+}
+
+/// Opens the window over `parent`.
+pub fn open(parent: &impl IsA<gtk::Widget>, hooks: Hooks) {
+    let content = settings::Content::load();
+    let state = Rc::new(RefCell::new(State {
+        page: 1,
+        pages: 1,
+        items: Vec::new(),
+        selected: None,
+        subscribed: workshop::subscriptions(),
+        present: ids_on_disk(),
+        hide_mature: !content.show_mature,
+        blur_mature: content.show_mature && content.blur_mature,
+        request: 0,
+    }));
+
+    // --- what to list ---
+    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher dans le Workshop").hexpand(true).search_delay(700).build();
+    let sort = gtk::DropDown::from_strings(&SORTS.map(|s| s.0));
+    let kind = gtk::DropDown::from_strings(&KINDS.map(|k| k.0));
+    let controls = gtk::Box::builder().spacing(8).margin_top(10).margin_start(12).margin_end(12).build();
+    controls.append(&search);
+    controls.append(&sort);
+    controls.append(&kind);
+    let status = gtk::Label::builder().xalign(0.0).wrap(true).margin_start(12).margin_end(12).margin_top(6).css_classes(["dim-label", "caption"]).build();
+
+    // --- the grid ---
+    let flow = gtk::FlowBox::builder()
+        .valign(gtk::Align::Start)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(8)
+        .row_spacing(6)
+        .column_spacing(6)
+        .selection_mode(gtk::SelectionMode::Single)
+        .margin_top(8)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).hexpand(true).child(&flow).build();
+
+    // --- the wallpaper picked ---
+    let shelf_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    let w = Widgets {
+        dialog: adw::Dialog::builder().title("Parcourir le Workshop").content_width(1180).content_height(780).build(),
+        search,
+        sort,
+        kind,
+        status,
+        flow,
+        previous: gtk::Button::builder().label("Page précédente").build(),
+        next: gtk::Button::builder().label("Page suivante").build(),
+        page: gtk::Label::builder().css_classes(["dim-label"]).build(),
+        side: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(8).margin_bottom(12).margin_start(6).margin_end(12).width_request(300).visible(false).build(),
+        picture: gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).height_request(200).css_classes(["wallora-inspector-thumb"]).overflow(gtk::Overflow::Hidden).build(),
+        title: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["title-3"]).build(),
+        tags: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption"]).build(),
+        place: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build(),
+        subscribe: gtk::Button::builder().label("S'abonner").css_classes(["suggested-action", "pill"]).build(),
+        download: gtk::Button::builder().label("Télécharger").css_classes(["pill"]).build(),
+        shelf: gtk::MenuButton::builder().label("Ranger dans une collection").css_classes(["flat"]).halign(gtk::Align::Start).popover(&gtk::Popover::builder().child(&shelf_box).build()).build(),
+        shelf_box,
+        steam_page: gtk::Button::builder().label("Voir la page sur Steam").css_classes(["flat"]).halign(gtk::Align::Start).build(),
+        note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
+    };
+    for widget in [w.picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
+        w.side.append(widget);
+    }
+
+    let body = gtk::Box::builder().spacing(0).vexpand(true).build();
+    body.append(&scroller);
+    body.append(&w.side);
+    let pager = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).margin_top(6).margin_bottom(10).build();
+    pager.append(&w.previous);
+    pager.append(&w.page);
+    pager.append(&w.next);
+    let page_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page_box.append(&controls);
+    page_box.append(&w.status);
+    page_box.append(&body);
+    page_box.append(&pager);
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&page_box));
+    w.dialog.set_child(Some(&toolbar));
+
+    // --- behaviour ---
+    // Asks Steam for the page on screen.
+    let load: Rc<dyn Fn()> = {
+        let (w, state) = (w.clone(), state.clone());
+        Rc::new(move || {
+            let (args, id) = {
+                let mut s = state.borrow_mut();
+                s.request += 1;
+                (request(w.sort.selected() as usize, w.kind.selected() as usize, &w.search.text(), s.page, s.hide_mature), s.request)
+            };
+            w.status.set_label("Question posée à Steam…");
+            w.previous.set_sensitive(false);
+            w.next.set_sensitive(false);
+            let (w, state) = (w.clone(), state.clone());
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+                if state.borrow().request != id {
+                    return;
+                }
+                match result {
+                    Ok(output) => fill(&w, &state, WorkshopPage::parse(&output)),
+                    Err(failure) => {
+                        w.status.set_label(&failure.message());
+                        let page = state.borrow().page;
+                        w.previous.set_sensitive(page > 1);
+                    }
+                }
+            });
+        })
+    };
+    // A new search, order or type starts again at the first page.
+    let restart: Rc<dyn Fn()> = {
+        let (state, load) = (state.clone(), load.clone());
+        Rc::new(move || {
+            state.borrow_mut().page = 1;
+            load();
+        })
+    };
+    {
+        let restart = restart.clone();
+        w.search.connect_search_changed(move |_| restart());
+    }
+    {
+        let restart = restart.clone();
+        w.sort.connect_selected_notify(move |_| restart());
+    }
+    {
+        let restart = restart.clone();
+        w.kind.connect_selected_notify(move |_| restart());
+    }
+    for (button, step) in [(&w.previous, -1i64), (&w.next, 1)] {
+        let (state, load) = (state.clone(), load.clone());
+        button.connect_clicked(move |_| {
+            {
+                let mut s = state.borrow_mut();
+                s.page = (s.page as i64 + step).clamp(1, s.pages as i64) as u32;
+            }
+            load();
+        });
+    }
+    {
+        let (w2, state) = (w.clone(), state.clone());
+        w.flow.connect_selected_children_changed(move |flow| {
+            let at = flow.selected_children().into_iter().next().map(|c| c.index() as usize);
+            state.borrow_mut().selected = at;
+            show_picked(&w2, &state.borrow());
+        });
+    }
+    {
+        // Subscribe to the wallpaper picked.
+        let (w2, state, hooks) = (w.clone(), state.clone(), hooks.clone());
+        w.subscribe.connect_clicked(move |button| {
+            let Some(item) = picked(&state.borrow()) else { return };
+            button.set_sensitive(false);
+            w2.note.set_label("Abonnement sur Steam…");
+            let (w3, state, hooks) = (w2.clone(), state.clone(), hooks.clone());
+            glib::spawn_future_local(async move {
+                let args = vec!["subscribe".to_owned(), item.id.clone()];
+                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+                let (done, note) = match &result {
+                    Ok(output) | Err(Failure::Partial(output)) => {
+                        let (done, failed) = workshop::parse_changes(output);
+                        let note = match failed.first() {
+                            Some((_, why)) => format!("Steam a refusé : {why}"),
+                            None if done.is_empty() => "Steam n'a rien répondu.".to_owned(),
+                            None => format!("Abonné à « {} ». Pour l'avoir sur ce disque : « Télécharger ».", item.title),
+                        };
+                        (done, note)
+                    }
+                    Err(failure) => (Vec::new(), failure.message()),
+                };
+                state.borrow_mut().subscribed.extend(done.iter().cloned());
+                show_picked(&w3, &state.borrow());
+                w3.note.set_label(&note);
+                if !done.is_empty() {
+                    (hooks.changed)(&done);
+                }
+            });
+        });
+    }
+    {
+        let (state, hooks) = (state.clone(), hooks.clone());
+        w.download.connect_clicked(move |button| {
+            if let Some(item) = picked(&state.borrow()) {
+                (hooks.download)(button.upcast_ref(), vec![item.id]);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        w.steam_page.connect_clicked(move |button| {
+            let Some(item) = picked(&state.borrow()) else { return };
+            let window = button.root().and_downcast::<gtk::Window>();
+            gtk::UriLauncher::new(&format!("https://steamcommunity.com/sharedfiles/filedetails/?id={}", item.id)).launch(window.as_ref(), gio::Cancellable::NONE, |_| {});
+        });
+    }
+    if let Some(popover) = w.shelf.popover() {
+        // The collections: one line each, and the one that creates a collection.
+        let (w2, state, hooks) = (w.clone(), state.clone(), hooks.clone());
+        popover.connect_show(move |popover| fill_shelf(&w2, popover, &state, &hooks));
+    }
+    load();
+    w.dialog.present(Some(parent));
+}
+
+/// The wallpaper picked in the grid.
+fn picked(s: &State) -> Option<WorkshopItem> {
+    s.selected.and_then(|i| s.items.get(i)).map(|(item, _)| item.clone())
+}
+
+/// What the status line says of a page.
+fn page_summary(total: u32, page: u32, pages: u32, hide_mature: bool) -> String {
+    if total == 0 {
+        return "Aucun fond ne correspond.".to_owned();
+    }
+    let mut text = format!("{} {} · page {} sur {}", thousands(total), if total == 1 { "fond" } else { "fonds" }, thousands(page), thousands(pages));
+    if hide_mature {
+        text.push_str(" · contenu mature masqué (Réglages → Bibliothèque)");
+    }
+    text
+}
+
+/// Puts a page of the Workshop on screen.
+fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
+    let (blur, summary, at, pages) = {
+        let mut s = state.borrow_mut();
+        s.pages = page.pages();
+        s.page = s.page.min(s.pages);
+        s.selected = None;
+        (s.blur_mature, page_summary(page.total, s.page, s.pages, s.hide_mature), s.page, s.pages)
+    };
+    w.flow.remove_all();
+    for (item, preview) in &page.items {
+        w.flow.append(&card(item, preview.as_deref(), blur && item.rating() != Rating::Everyone));
+    }
+    state.borrow_mut().items = page.items;
+    w.status.set_label(&summary);
+    w.page.set_label(&format!("{} / {}", thousands(at), thousands(pages)));
+    w.previous.set_sensitive(at > 1);
+    w.next.set_sensitive(at < pages);
+    match w.flow.child_at_index(0) {
+        Some(first) => w.flow.select_child(&first),
+        None => w.side.set_visible(false),
+    }
+}
+
+/// A wallpaper of the Workshop in the grid.
+fn card(item: &WorkshopItem, preview: Option<&str>, blur: bool) -> gtk::Widget {
+    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).width_request(crate::CARD_W).height_request(crate::CARD_W).css_classes(["wallora-thumb"]).overflow(gtk::Overflow::Hidden).build();
+    show_preview(&picture, &item.id, preview, blur);
+    let title = gtk::Label::builder().label(&item.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).css_classes(["heading"]).build();
+    let tags = gtk::Label::builder().label(tag_line(item)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).css_classes(["caption", "dim-label"]).build();
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    b.append(&picture);
+    b.append(&title);
+    b.append(&tags);
+    b.upcast()
+}
+
+/// Shows the wallpaper picked in the side panel.
+fn show_picked(w: &Widgets, s: &State) {
+    let Some((item, preview)) = s.selected.and_then(|i| s.items.get(i)) else {
+        w.side.set_visible(false);
+        return;
+    };
+    w.side.set_visible(true);
+    show_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
+    w.title.set_label(&item.title);
+    w.tags.set_label(&item.tags.join(" · "));
+    // The download folder is looked at again: a download may have ended since the window opened.
+    let here = s.present.contains(&item.id) || wallora_library::wallora_workshop_dir().join(&item.id).is_dir();
+    let subscribed = s.subscribed.contains(&item.id);
+    w.place.set_label(match (here, subscribed) {
+        (true, true) => "Déjà sur ce disque · abonné",
+        (true, false) => "Déjà sur ce disque",
+        (false, true) => "Abonné · pas encore sur ce disque",
+        (false, false) => "Pas sur ce disque",
+    });
+    w.subscribe.set_label(if subscribed { "Abonné ✓" } else { "S'abonner" });
+    w.subscribe.set_sensitive(!subscribed);
+    w.download.set_visible(!here);
+    w.note.set_label("");
+}
+
+/// Fills the "Ranger dans une collection" menu for the wallpaper picked.
+fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, hooks: &Hooks) {
+    while let Some(c) = w.shelf_box.first_child() {
+        w.shelf_box.remove(&c);
+    }
+    let Some(item) = picked(&state.borrow()) else { return };
+    let all = collections::load();
+    let here = state.borrow().present.contains(&item.id);
+    let filed = move |name: &str| if here { format!("Rangé dans « {name} ».") } else { format!("Rangé dans « {name} » : il y apparaîtra une fois téléchargé.") };
+    for c in &all {
+        let line = crate::menu_line(&if c.ids.contains(&item.id) { format!("{} ✓", c.name) } else { c.name.clone() });
+        line.set_sensitive(!c.ids.contains(&item.id));
+        let (name, id, w, popover, hooks, filed) = (c.name.clone(), item.id.clone(), w.clone(), popover.clone(), hooks.clone(), filed);
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            let mut all = collections::load();
+            if collections::set_member(&mut all, &name, &id, true) {
+                collections::save(&all);
+            }
+            w.note.set_label(&filed(&name));
+            (hooks.changed)(&[]);
+        });
+        w.shelf_box.append(&line);
+    }
+    let new = crate::menu_line("Nouvelle collection…");
+    let (id, w2, popover, hooks) = (item.id.clone(), w.clone(), popover.clone(), hooks.clone());
+    new.connect_clicked(move |_| {
+        popover.popdown();
+        let (id, w3, hooks, filed) = (id.clone(), w2.clone(), hooks.clone(), filed);
+        crate::ask_name(&w2.dialog, "Nouvelle collection", "", move |name| match crate::new_collection(&name, vec![id.clone()]) {
+            Ok(name) => {
+                w3.note.set_label(&filed(&name));
+                (hooks.changed)(&[]);
+            }
+            Err(e) => w3.note.set_label(e.message()),
+        });
+    });
+    w.shelf_box.append(&new);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests() {
+        // Trends, every playable type, mature hidden: only wallpapers rated for everyone.
+        assert_eq!(request(0, 0, "", 1, true), ["browse", "trend", "1", "tag=Everyone", "not=Web", "not=Application"]);
+        // A search among scenes, third page, mature shown.
+        assert_eq!(request(2, 1, "  night   city ", 3, false), ["browse", "subscribed", "3", "text=night city", "tag=Scene", "not=Web", "not=Application"]);
+        assert_eq!(request(1, 2, "", 0, false), ["browse", "recent", "1", "tag=Video", "not=Web", "not=Application"]);
+        // Out of range (never from the menus): the first entries.
+        assert_eq!(request(99, 99, "", 2, false), ["browse", "trend", "2", "not=Web", "not=Application"]);
+    }
+
+    #[test]
+    fn sentences() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1\u{202f}000");
+        assert_eq!(thousands(2713554), "2\u{202f}713\u{202f}554");
+        assert_eq!(page_summary(0, 1, 1, true), "Aucun fond ne correspond.");
+        assert_eq!(page_summary(1, 1, 1, false), "1 fond · page 1 sur 1");
+        assert_eq!(page_summary(12416, 2, 249, true), "12\u{202f}416 fonds · page 2 sur 249 · contenu mature masqué (Réglages → Bibliothèque)");
+    }
+
+    #[test]
+    fn tags_under_a_card() {
+        let item = |tags: &[&str]| WorkshopItem { id: "1".into(), collection: false, children: 0, tags: tags.iter().map(|t| t.to_string()).collect(), title: "T".into() };
+        assert_eq!(tag_line(&item(&["Scene", "Anime", "Wallpaper", "Audio responsive", "Customizable", "3840 x 2160", "Puppet Warp", "Everyone", "Approved"])), "Scene · Anime · Puppet Warp");
+        assert_eq!(tag_line(&item(&["Video", "Dynamic resolution", "Mature"])), "Video · Mature");
+        assert_eq!(tag_line(&item(&["Scene", "Questionable"])), "Scene · Sensible");
+        assert_eq!(tag_line(&item(&[])), "");
+    }
+
+    #[test]
+    fn partial_answers() {
+        assert!(!is_whole(Some("bytes 0-131071/1009978"), 131072));
+        assert!(is_whole(Some("bytes 0-40999/41000"), 41000));
+        // No usable header: taken as whole rather than fetched twice.
+        assert!(is_whole(None, 10));
+        assert!(is_whole(Some("bytes 0-9/*"), 10));
+    }
+
+    #[test]
+    fn a_cut_gif_still_shows_its_first_picture() {
+        // A two-picture GIF built here, then cut inside its second picture.
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for shade in [200u8, 40] {
+                let picture = image::RgbaImage::from_pixel(64, 64, image::Rgba([shade, shade, shade, 255]));
+                encoder.encode_frame(image::Frame::new(picture)).unwrap();
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("wallora-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cut");
+        std::fs::write(&path, &gif[..gif.len() - 20]).unwrap();
+        let texture = preview_texture(&path, false).expect("first picture");
+        assert_eq!((texture.width(), texture.height()), (64, 64));
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        texture.download(&mut pixels, 64 * 4);
+        assert!(pixels[0] > 150, "the first picture is the light one, got {}", pixels[0]);
+        // Not a picture at all: nothing, and no panic.
+        std::fs::write(&path, b"not a picture").unwrap();
+        assert!(preview_texture(&path, false).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn previews_are_kept_by_number_only() {
+        // No request is sent for something that is not a Workshop number or not a Steam picture.
+        assert_eq!(fetch_preview("../../etc", "https://images.steamusercontent.com/ugc/1/A/"), None);
+        assert_eq!(fetch_preview("", "https://images.steamusercontent.com/ugc/1/A/"), None);
+        assert_eq!(fetch_preview("999999999999999999", "https://example.org/a.jpg"), None);
+    }
+}

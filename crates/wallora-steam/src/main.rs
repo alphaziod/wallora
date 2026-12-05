@@ -6,6 +6,9 @@
 //! wallora-steam unsubscribe <id>…    ok <id>  |  fail <id> <reason>
 //! wallora-steam details <id>…        item <id> <kind> <children> <tags> <title>      (tab-separated)
 //! wallora-steam collection <id>      collection <id> <title>, then one "item …" line per wallpaper in it
+//! wallora-steam browse <sort> <page> [text=…] [tag=…]… [not=…]…
+//!                                    total <n>, then per wallpaper an "item …" line and "preview <id> <url>"
+//!                                    sort: trend | recent | subscribed | updated | votes ; pages start at 1
 //! ```
 //!
 //! Exit status: 0 done, 1 Steam cannot be reached (not running, not logged in, or the account does
@@ -17,7 +20,7 @@
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use steamworks::{AppId, Client, ClientManager, FileType, ItemState, PublishedFileId, SingleClient};
+use steamworks::{AppIDs, AppId, Client, ClientManager, FileType, ItemState, PublishedFileId, SingleClient, UGCQueryType, UGCType};
 
 /// Wallpaper Engine's Steam app id.
 const APP: u32 = 431960;
@@ -35,7 +38,7 @@ const NO_ANSWER: u8 = 4;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = Command::parse(&args) else {
-        eprintln!("usage: wallora-steam list | subscribe ID… | unsubscribe ID… | details ID… | collection ID");
+        eprintln!("usage: wallora-steam list | subscribe ID… | unsubscribe ID… | details ID… | collection ID | browse SORT PAGE [text=…] [tag=…]… [not=…]…");
         return ExitCode::from(USAGE);
     };
     let (client, single) = match Client::init_app(AppId(APP)) {
@@ -55,11 +58,80 @@ enum Command {
     Unsubscribe(Vec<u64>),
     Details(Vec<u64>),
     Collection(u64),
+    Browse(Browse),
+}
+
+/// How a page of the Workshop is ordered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sort {
+    Trend,
+    Recent,
+    Subscribed,
+    Updated,
+    Votes,
+}
+
+/// A page of the Workshop: what to list and in what order.
+#[derive(Debug, PartialEq)]
+struct Browse {
+    sort: Sort,
+    /// Starts at 1, as Steam counts.
+    page: u32,
+    /// Words to look for; empty: everything.
+    text: String,
+    /// Tags every wallpaper listed must have, and tags none may have.
+    tags: Vec<String>,
+    not: Vec<String>,
+}
+
+impl Browse {
+    fn parse(args: &[String]) -> Option<Self> {
+        let [sort, page, filters @ ..] = args else { return None };
+        let sort = match sort.as_str() {
+            "trend" => Sort::Trend,
+            "recent" => Sort::Recent,
+            "subscribed" => Sort::Subscribed,
+            "updated" => Sort::Updated,
+            "votes" => Sort::Votes,
+            _ => return None,
+        };
+        let page = page.parse().ok().filter(|p| *p >= 1)?;
+        let mut browse = Browse { sort, page, text: String::new(), tags: Vec::new(), not: Vec::new() };
+        for filter in filters {
+            let (key, value) = filter.split_once('=')?;
+            // Steam takes these as C strings: no NUL inside, and an empty one filters nothing.
+            if value.is_empty() || value.contains('\0') {
+                return None;
+            }
+            match key {
+                "text" => browse.text = value.to_owned(),
+                "tag" => browse.tags.push(value.to_owned()),
+                "not" => browse.not.push(value.to_owned()),
+                _ => return None,
+            }
+        }
+        Some(browse)
+    }
+
+    /// Steam's ordering: words typed are ranked by how well they match unless another order was asked.
+    fn query_type(&self) -> UGCQueryType {
+        match (self.sort, self.text.is_empty()) {
+            (Sort::Trend, false) => UGCQueryType::RankedByTextSearch,
+            (Sort::Trend, true) => UGCQueryType::RankedByTrend,
+            (Sort::Recent, _) => UGCQueryType::RankedByPublicationDate,
+            (Sort::Subscribed, _) => UGCQueryType::RankedByTotalUniqueSubscriptions,
+            (Sort::Updated, _) => UGCQueryType::RankedByLastUpdatedDate,
+            (Sort::Votes, _) => UGCQueryType::RankedByVote,
+        }
+    }
 }
 
 impl Command {
     fn parse(args: &[String]) -> Option<Self> {
         let (name, rest) = args.split_first()?;
+        if name == "browse" {
+            return Browse::parse(rest).map(Command::Browse);
+        }
         let ids: Option<Vec<u64>> = rest.iter().map(|a| a.parse().ok()).collect();
         let ids = ids?;
         match (name.as_str(), ids.as_slice()) {
@@ -90,6 +162,7 @@ impl Command {
                 }
                 Err(code) => code,
             },
+            Command::Browse(what) => browse(client, single, &what),
             Command::Collection(id) => {
                 let found = match details(client, single, &[id]) {
                     Ok(items) => items.into_iter().next(),
@@ -249,6 +322,59 @@ fn details(client: &Client<ClientManager>, single: &SingleClient<ClientManager>,
     Ok(items)
 }
 
+/// One page of the Workshop's wallpapers.
+fn browse(client: &Client<ClientManager>, single: &SingleClient<ClientManager>, what: &Browse) -> u8 {
+    let query = match client.ugc().query_all(what.query_type(), UGCType::Items, AppIDs::ConsumerAppId(AppId(APP)), what.page) {
+        Ok(query) => query,
+        Err(e) => {
+            eprintln!("steam refused the request: {e}");
+            return SOME_FAILED;
+        }
+    };
+    let mut query = if what.sort == Sort::Trend && what.text.is_empty() { query.set_ranked_by_trend_days(7) } else { query };
+    if !what.text.is_empty() {
+        query = query.set_search_text(&what.text);
+    }
+    for tag in &what.tags {
+        query = query.add_required_tag(tag);
+    }
+    for tag in &what.not {
+        query = query.add_excluded_tag(tag);
+    }
+    let (tx, rx) = mpsc::channel();
+    query.fetch(move |results| {
+        let page = results.map_err(|e| e.to_string()).map(|results| {
+            let items: Vec<(Item, String)> = (0..results.returned_results())
+                .filter_map(|i| {
+                    let r = results.get(i)?;
+                    let item = Item { id: r.published_file_id.0, collection: matches!(r.file_type, FileType::Collection), children: Vec::new(), tags: r.tags, title: r.title };
+                    Some((item, results.preview_url(i).unwrap_or_default()))
+                })
+                .collect();
+            (results.total_results(), items)
+        });
+        let _ = tx.send(page);
+    });
+    match wait(single, &rx, 1).pop() {
+        Some(Ok((total, items))) => {
+            println!("total {total}");
+            for (item, preview) in items.iter().filter(|(item, _)| !item.collection) {
+                item.print();
+                println!("preview {}\t{}", item.id, one_line(preview));
+            }
+            DONE
+        }
+        Some(Err(why)) => {
+            eprintln!("steam: {why}");
+            SOME_FAILED
+        }
+        None => {
+            eprintln!("steam did not answer");
+            NO_ANSWER
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +392,27 @@ mod tests {
         assert_eq!(Command::parse(&args(&["collection", "99"])), Some(Command::Collection(99)));
         // Wrong: nothing, an unknown word, a missing or extra id, an id that is not a number.
         for wrong in [&[][..], &["play"], &["subscribe"], &["list", "1"], &["collection", "1", "2"], &["subscribe", "abc"], &["subscribe", "1", "-2"]] {
+            assert_eq!(Command::parse(&args(wrong)), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn browsing() {
+        let Some(Command::Browse(b)) = Command::parse(&args(&["browse", "trend", "2", "text=night city", "tag=Scene", "tag=Everyone", "not=Mature"])) else { panic!("not parsed") };
+        assert_eq!(b, Browse { sort: Sort::Trend, page: 2, text: "night city".into(), tags: vec!["Scene".into(), "Everyone".into()], not: vec!["Mature".into()] });
+        // Words typed: ranked by how well they match, unless another order is asked.
+        assert!(matches!(b.query_type(), UGCQueryType::RankedByTextSearch));
+        let plain = |sort: &str| match Command::parse(&args(&["browse", sort, "1"])) {
+            Some(Command::Browse(b)) => b,
+            other => panic!("{sort}: {other:?}"),
+        };
+        assert!(matches!(plain("trend").query_type(), UGCQueryType::RankedByTrend));
+        assert!(matches!(plain("recent").query_type(), UGCQueryType::RankedByPublicationDate));
+        assert!(matches!(plain("subscribed").query_type(), UGCQueryType::RankedByTotalUniqueSubscriptions));
+        assert!(matches!(plain("updated").query_type(), UGCQueryType::RankedByLastUpdatedDate));
+        assert!(matches!(plain("votes").query_type(), UGCQueryType::RankedByVote));
+        // Wrong: no page, page 0, an unknown order, an unknown or empty filter, a filter without "=".
+        for wrong in [&["browse", "trend"][..], &["browse", "trend", "0"], &["browse", "best", "1"], &["browse", "trend", "1", "colour=red"], &["browse", "trend", "1", "text="], &["browse", "trend", "1", "Scene"]] {
             assert_eq!(Command::parse(&args(wrong)), None, "{wrong:?}");
         }
     }

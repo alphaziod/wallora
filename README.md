@@ -28,6 +28,9 @@ audio visualisers and user settings.
   wallpaper by number or address, and download subscriptions or a whole collection with
   steamcmd into Wallora's own folder, with a speed limit. Your Steam password is handed to
   steamcmd only; Wallora never stores it.
+- **Browse the Workshop**: search, trends, newest, most subscribed, by type, page by page, with
+  previews; subscribe, download or file a wallpaper in a collection from there. Needs the Steam
+  client running. Only the start of each animated preview is fetched (128 KB at most).
 - **Collections**: your own named sets of wallpapers, picked from the library menu. Right-click
   a wallpaper to file it, apply it, open its folder or its Workshop page, or delete a download
   (after confirmation). A Workshop collection can be kept as a local one. Local only: nothing is

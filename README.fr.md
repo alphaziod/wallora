@@ -28,6 +28,10 @@ scripts, visualiseurs audio et réglages.
   par son numéro ou son adresse, et télécharger les abonnements ou une collection entière avec
   steamcmd dans le dossier de Wallora, avec une limite de débit. Ton mot de passe Steam est
   donné à steamcmd seulement ; Wallora ne l'enregistre jamais.
+- **Parcourir le Workshop** : recherche, tendances, nouveautés, plus d'abonnés, par type, page
+  par page, avec les aperçus ; s'abonner, télécharger ou ranger un fond dans une collection
+  depuis cette page. Il faut le client Steam lancé. Seul le début de chaque aperçu animé est
+  téléchargé (128 Ko au plus).
 - **Collections** : tes propres ensembles de fonds, avec un nom, à choisir dans le menu de la
   bibliothèque. Clic droit sur un fond pour le ranger, l'appliquer, ouvrir son dossier ou sa
   page du Workshop, ou supprimer un téléchargement (après confirmation). Une collection du

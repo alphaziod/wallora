@@ -6,6 +6,7 @@
 //! Mature content: wallpapers rated questionable or mature are left out of the grid unless Settings
 //! says otherwise, and can be listed with a blurred preview.
 
+mod browse;
 mod collections;
 mod launch;
 mod props;
@@ -501,6 +502,8 @@ fn build(app: &adw::Application) {
     header.pack_end(&prefs);
     let shop = gtk::Button::builder().icon_name("folder-download-symbolic").tooltip_text("Workshop (abonnements Steam, collections, téléchargement)").build();
     header.pack_end(&shop);
+    let explore = gtk::Button::builder().icon_name("system-search-symbolic").tooltip_text("Parcourir le Workshop (recherche, tendances, nouveautés)").build();
+    header.pack_end(&explore);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -739,10 +742,31 @@ fn build(app: &adw::Application) {
         let (ui, reload) = (ui.clone(), reload.clone());
         shop.connect_clicked(move |b| {
             let (ui, reload) = (ui.clone(), reload.clone());
-            workshop::open(b, move |subscribed_now| {
+            workshop::open(b, Vec::new(), move |subscribed_now| {
                 ui.borrow_mut().changes.extend(subscribed_now.iter().map(|id| (id.clone(), true)));
                 reload();
             });
+        });
+    }
+    {
+        // The Workshop as a grid; what is picked there is downloaded by the Workshop window.
+        let (ui, reload) = (ui.clone(), reload.clone());
+        explore.connect_clicked(move |b| {
+            let changed: browse::Changed = {
+                let (ui, reload) = (ui.clone(), reload.clone());
+                Rc::new(move |subscribed_now| {
+                    ui.borrow_mut().changes.extend(subscribed_now.iter().map(|id| (id.clone(), true)));
+                    reload();
+                })
+            };
+            let download: browse::Download = {
+                let changed = changed.clone();
+                Rc::new(move |over, ids| {
+                    let changed = changed.clone();
+                    workshop::open(over, ids, move |subscribed_now| changed(subscribed_now));
+                })
+            };
+            browse::open(b, browse::Hooks { changed, download });
         });
     }
     {

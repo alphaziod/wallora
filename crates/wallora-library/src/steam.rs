@@ -105,6 +105,54 @@ pub fn parse_changes(output: &str) -> (Vec<String>, Vec<(String, String)>) {
     (done, failed)
 }
 
+/// A page of the Workshop as `wallora-steam browse` prints it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorkshopPage {
+    /// How many wallpapers answer the request, over all its pages.
+    pub total: u32,
+    /// The wallpapers of this page, each with the address of its preview picture when it has one.
+    pub items: Vec<(WorkshopItem, Option<String>)>,
+}
+
+/// Steam's answer holds this many wallpapers per page.
+pub const WORKSHOP_PAGE: u32 = 50;
+
+impl WorkshopPage {
+    /// Reads `total <n>`, then per wallpaper an `item …` line and a `preview <id> <url>` line.
+    pub fn parse(output: &str) -> Self {
+        let mut page = WorkshopPage::default();
+        for line in output.lines() {
+            if let Some(total) = line.strip_prefix("total ") {
+                page.total = total.trim().parse().unwrap_or(0);
+            } else if let Some(item) = WorkshopItem::parse(line) {
+                page.items.push((item, None));
+            } else if let Some(rest) = line.strip_prefix("preview ") {
+                let (id, url) = rest.split_once('\t').unwrap_or((rest, ""));
+                if let Some((_, preview)) = page.items.iter_mut().find(|(item, _)| item.id == id) {
+                    *preview = preview_address(url);
+                }
+            }
+        }
+        page
+    }
+
+    /// How many pages the request has (at least one).
+    pub fn pages(&self) -> u32 {
+        self.total.div_ceil(WORKSHOP_PAGE).max(1)
+    }
+}
+
+/// The address of a preview picture, when it is one Wallora will fetch: https, on one of Steam's
+/// picture servers. Anything else (another site, another scheme, a local path) is refused: the
+/// address comes from the Workshop, not from the user.
+pub fn preview_address(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    let known = ["steamusercontent.com", "steamuserimages-a.akamaihd.net", "steamstatic.com", "steamcommunity.com"];
+    let trusted = !host.contains(['@', ':']) && known.iter().any(|k| host == *k || host.ends_with(&format!(".{k}")));
+    (trusted && url.len() < 2000 && !url.contains(char::is_whitespace)).then(|| url.trim().to_owned())
+}
+
 // ---------- steamcmd ----------
 
 /// Valve's steamcmd, when installed: the copy next to Wallora's data (`~/.local/share/steamcmd`,
@@ -271,6 +319,41 @@ fn plain(text: &str) -> String {
 mod tests {
     use super::*;
     use SteamcmdEvent::*;
+
+    #[test]
+    fn workshop_page() {
+        let output = "total 1234\nitem 12\twallpaper\t0\tScene,Everyone\tBMO\npreview 12\thttps://images.steamusercontent.com/ugc/1/ABC/\nitem 34\twallpaper\t0\tVideo,Mature\tNuit\npreview 34\t\npreview 99\thttps://images.steamusercontent.com/ugc/9/\n";
+        let page = WorkshopPage::parse(output);
+        assert_eq!(page.total, 1234);
+        assert_eq!(page.pages(), 25);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].1.as_deref(), Some("https://images.steamusercontent.com/ugc/1/ABC/"));
+        assert_eq!((page.items[1].0.title.as_str(), &page.items[1].1), ("Nuit", &None));
+        assert_eq!(WorkshopPage::parse("").pages(), 1);
+        assert_eq!(WorkshopPage { total: 50, items: vec![] }.pages(), 1);
+        assert_eq!(WorkshopPage { total: 51, items: vec![] }.pages(), 2);
+    }
+
+    #[test]
+    fn only_steam_pictures_are_fetched() {
+        for good in ["https://images.steamusercontent.com/ugc/1/A/", "https://steamuserimages-a.akamaihd.net/ugc/1/A/", "https://shared.fastly.steamstatic.com/x.jpg"] {
+            assert_eq!(preview_address(good).as_deref(), Some(good), "{good}");
+        }
+        for bad in [
+            "",
+            "http://images.steamusercontent.com/ugc/1/A/",
+            "file:///etc/passwd",
+            "/home/me/picture.png",
+            "https://example.org/steamusercontent.com/a.jpg",
+            "https://steamusercontent.com.example.org/a.jpg",
+            "https://evilsteamusercontent.com/a.jpg",
+            "https://user@images.steamusercontent.com/a.jpg",
+            "https://images.steamusercontent.com:8443/a.jpg",
+            "https://images.steamusercontent.com/a b.jpg",
+        ] {
+            assert_eq!(preview_address(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn subscriptions_file() {

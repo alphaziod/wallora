@@ -27,6 +27,8 @@ struct State {
     /// Ids already on this disk (every source, hidden wallpapers included).
     present: HashSet<String>,
     /// The wallpapers of the collection looked up last.
+    /// Wallpapers picked in the "Parcourir le Workshop" window, to download.
+    asked: Vec<String>,
     collection: Vec<WorkshopItem>,
     /// Its title on the Workshop (the name a local collection made from it gets).
     collection_title: String,
@@ -49,6 +51,8 @@ struct Running {
 #[derive(Clone)]
 struct Widgets {
     dialog: adw::Dialog,
+    asked: adw::ActionRow,
+    get_asked: gtk::Button,
     subscriptions: adw::ActionRow,
     get_missing: gtk::Button,
     entry: adw::EntryRow,
@@ -117,12 +121,14 @@ fn ids_on_disk() -> HashSet<String> {
 
 /// Opens the Workshop window over `parent`. `on_library_change` runs each time wallpapers were
 /// added to the disk or the subscriptions changed, with the ids subscribed to just now (Steam's
-/// own list on disk follows a moment later).
-pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]) + 'static) {
+/// own list on disk follows a moment later). `asked`: wallpapers to download at once (picked in
+/// the "Parcourir le Workshop" window).
+pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_change: impl Fn(&[String]) + 'static) {
     let cfg = settings::load();
     let state = Rc::new(RefCell::new(State {
         subscribed: workshop::subscriptions(),
         present: ids_on_disk(),
+        asked,
         collection: Vec::new(),
         collection_title: String::new(),
         hide_mature: !settings::Content::load().show_mature,
@@ -132,6 +138,14 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
     let on_library_change: Changed = Rc::new(on_library_change);
 
     let page = adw::PreferencesPage::new();
+
+    // --- picked in the browse window ---
+    let group = adw::PreferencesGroup::builder().title("Fonds choisis").visible(!state.borrow().asked.is_empty()).build();
+    let asked_row = adw::ActionRow::builder().build();
+    let get_asked = gtk::Button::builder().label("Télécharger").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    asked_row.add_suffix(&get_asked);
+    group.add(&asked_row);
+    page.add(&group);
 
     // --- subscriptions ---
     let group = adw::PreferencesGroup::builder().title("Abonnements Steam").description("Les fonds auxquels ton compte Steam est abonné sur le Workshop de Wallpaper Engine.").build();
@@ -189,12 +203,22 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
     toolbar.set_content(Some(&page));
     let dialog = adw::Dialog::builder().title("Workshop").content_width(620).content_height(640).child(&toolbar).build();
 
-    let w = Widgets { dialog, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, throttle, status, progress, cancel };
+    let w = Widgets { dialog, asked: asked_row, get_asked, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, throttle, status, progress, cancel };
     if workshop::steamcmd().is_none() {
         w.status.set_label("steamcmd n'est pas installé : le téléchargement est indisponible (paquet « steamcmd » de ta distribution, ou tools/download-test-base.sh qui l'installe).");
     }
     refresh(&w, &state.borrow());
 
+    {
+        let (w2, state, changed) = (w.clone(), state.clone(), on_library_change.clone());
+        w.get_asked.connect_clicked(move |_| {
+            let ids = {
+                let s = state.borrow();
+                still_to_get(&s.asked, &s.present)
+            };
+            start_download(&w2, &state, ids, &changed);
+        });
+    }
     {
         let (w2, state, changed) = (w.clone(), state.clone(), on_library_change.clone());
         w.get_missing.connect_clicked(move |_| {
@@ -301,6 +325,21 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_library_change: impl Fn(&[String]
         w.dialog.connect_closed(move |_| stop(&state));
     }
     w.dialog.present(Some(parent));
+    // Wallpapers picked in the browse window: downloaded at once when the account is known
+    // (without it, the line "Fonds choisis" waits for the name to be written).
+    let ids = {
+        let s = state.borrow();
+        still_to_get(&s.asked, &s.present)
+    };
+    if !ids.is_empty() && workshop::steamcmd().is_some() && !w.account.text().trim().is_empty() {
+        start_download(&w, &state, ids, &on_library_change);
+    }
+}
+
+/// The wallpapers asked for that are not on this disk yet, each once.
+fn still_to_get(asked: &[String], present: &HashSet<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    asked.iter().filter(|id| !present.contains(*id) && seen.insert((*id).clone())).cloned().collect()
 }
 
 /// Updates the rows and buttons from the state.
@@ -315,6 +354,13 @@ fn refresh(w: &Widgets, s: &State) {
         (_, n) => format!("{n} ne sont pas encore sur ce disque."),
     });
     w.get_missing.set_sensitive(can_download && absent > 0);
+    let to_get = still_to_get(&s.asked, &s.present).len();
+    w.asked.set_title(&count(s.asked.len(), "fond choisi dans le Workshop", "fonds choisis dans le Workshop"));
+    w.asked.set_subtitle(&match to_get {
+        0 => "Déjà sur ce disque.".to_owned(),
+        n => format!("{} à télécharger.", count(n, "fond", "fonds")),
+    });
+    w.get_asked.set_sensitive(can_download && to_get > 0);
 
     let (kept, _) = wanted(&s.collection, s.hide_mature);
     let to_get = kept.iter().filter(|i| !s.present.contains(&i.id)).count();
@@ -587,6 +633,13 @@ mod tests {
     }
 
     #[test]
+    fn wallpapers_asked_for() {
+        let asked: Vec<String> = ["5", "1", "5", "7"].iter().map(|i| i.to_string()).collect();
+        assert_eq!(still_to_get(&asked, &set(&["1"])), ["5", "7"]);
+        assert!(still_to_get(&asked, &set(&["1", "5", "7"])).is_empty());
+    }
+
+    #[test]
     fn keeping_a_collection() {
         assert_eq!(kept("Anime", true, 88, 1), "Collection « Anime » créée : 88 fonds. 1 sur ce disque pour l'instant ; les autres apparaîtront une fois téléchargés.");
         assert!(kept("Anime", false, 0, 88).starts_with("La collection « Anime » avait déjà tous ces fonds."));
@@ -599,7 +652,7 @@ mod tests {
         assert_eq!(count(0, "fond", "fonds"), "0 fonds");
         assert_eq!(refusal("Invalid Password"), "mot de passe refusé");
         assert_eq!(refusal("Something New"), "Something New");
-        let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], collection_title: String::new(), hide_mature: true, download: None, question: None };
+        let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), asked: Vec::new(), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], collection_title: String::new(), hide_mature: true, download: None, question: None };
         assert_eq!(collection_summary(&state), "2 fonds · 2 déjà sur ce disque · 1 déjà en abonnement · 1 au contenu mature laissé de côté (masqué dans les Réglages)");
     }
 }

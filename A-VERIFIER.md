@@ -52,6 +52,9 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | Tous | Pendant chaque question posée à Steam (1 à 3 s), Steam affiche le compte « en jeu : Wallpaper Engine ». | Inévitable avec Steamworks ; les appels sont courts. |
 | 🟡 | Tous | Téléchargement steamcmd : la connexion complète (mot de passe, Steam Guard, puis téléchargement réel) n'a pas été jouée depuis l'appli, seulement jusqu'à la demande de mot de passe puis l'annulation. Le reste est testé avec un faux steamcmd. | À jouer une fois par l'utilisateur : Workshop → Télécharger. |
 | 🟡 | Tous | steamcmd absent : l'appli le dit et grise « Télécharger », mais ne l'installe pas elle-même (`tools/download-test-base.sh` sait le faire). | Proposer l'installation depuis l'appli. |
+| 🟡 | Paquets | La page « Parcourir le Workshop » télécharge les aperçus avec `ureq` + le TLS du système (`native-tls`, donc OpenSSL à la compilation et à l'exécution). | À inscrire dans les dépendances des paquets (AUR, Nix, AppImage). |
+| 🟡 | Tous | Aperçus du Workshop gardés dans `~/.cache/wallora/workshop-previews` (~90 Ko par fond vu) : jamais vidé. | Limiter la taille ou l'âge du cache ; bouton « Vider » dans les Réglages. |
+| 🟡 | Tous | Aperçus du Workshop : première image du GIF seulement (128 premiers Ko). Un GIF dont la première image dépasse 128 Ko reste sans aperçu (non rencontré sur 138 aperçus). | Reprendre la suite du fichier si la première image est incomplète. |
 | 🟡 | Tous | Désabonnement d'un fond du dossier de Steam : Steam supprime ses fichiers ; si ce fond est en cours de lecture, comportement non testé. | À tester avec un fond du dossier Steam. |
 
 ## Textes (2026-12-05)
