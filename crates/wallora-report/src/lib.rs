@@ -157,7 +157,13 @@ impl DiagnosticReport {
         }
         self.0["engine"]["performance"] = saved["engine"]["performance"].clone();
         self.0["machine"]["screens"] = saved["machine"]["screens"].clone();
-        self.0["measured_on_screens"] = json!(format!("by {}, {minutes} min ago", saved["wallora"]["reader"].as_str().unwrap_or("a player")));
+        // A measure taken by another build may predate a fix: say so, the user replays it.
+        let older = saved["wallora"]["commit"].as_str().filter(|c| Some(*c) != option_env!("WALLORA_BUILD_COMMIT"));
+        self.0["measured_on_screens"] = json!(format!(
+            "by {}, {minutes} min ago{}",
+            saved["wallora"]["reader"].as_str().unwrap_or("a player"),
+            older.map(|c| format!(", with an older build ({}): apply the wallpaper again to measure this one", &c[..c.len().min(7)])).unwrap_or_default()
+        ));
         self.refresh_findings();
     }
 
@@ -350,7 +356,7 @@ fn vector(value: &Value, dims: usize) -> String {
 /// Texture facts, as the report keeps them.
 fn textures(all: &std::collections::BTreeMap<String, wallora_render::diagnostics::TextureInfo>) -> Value {
     Value::Object(all.iter().map(|(path, t)| {
-        let format = match t.format { 0 => "RGBA8888".to_owned(), 4 => "DXT5".into(), 6 => "DXT3".into(), 7 => "DXT1".into(), 8 => "RG88".into(), 9 => "R8".into(), n => format!("format {n}") };
+        let format = match t.format { 0 => "RGBA8888".to_owned(), 4 => "DXT5".into(), 6 => "DXT3".into(), 7 => "DXT1".into(), 8 => "RG88".into(), 9 => "R8".into(), 12 => "BC7".into(), n => format!("format {n}") };
         let mut info = json!({"format": format, "size": t.size, "image": t.image, "flags": t.flag_names()});
         if let Some((frames, seconds)) = t.frames {
             info["frames"] = json!(frames);

@@ -58,6 +58,7 @@ pub(crate) fn findings(report: &Value) -> Vec<String> {
     }
 
     // Speed (the players' own measure; offscreen reports have one frame only).
+    let stale = report["measured_on_screens"].as_str().is_some_and(|m| m.contains("older build"));
     if performance["period_seconds"].is_number() {
         let slow_fps = fps.is_some_and(|f| f < 30.0);
         let slow_cpu = cpu.is_some_and(|c| c > 16.0);
@@ -70,7 +71,8 @@ pub(crate) fn findings(report: &Value) -> Vec<String> {
                 _ => "",
             };
             out.push(format!(
-                "Slow: {} fps, {} ms CPU per frame, {} ms GPU.{side}",
+                "Slow{}: {} fps, {} ms CPU per frame, {} ms GPU.{side}",
+                if stale { " (measured with an older build)" } else { "" },
                 fps.map_or("?".into(), |f| format!("{f:.0}")),
                 cpu.map_or("?".into(), |c| format!("{c:.1}")),
                 gpu.map_or("?".into(), |g| format!("{g:.1}"))
