@@ -182,6 +182,9 @@ pub struct Texture<'a> {
     /// One entry per image, each a list of mip levels (largest first).
     pub images: Vec<Vec<Mip<'a>>>,
     pub animation: Option<Animation>,
+    /// TEXB0004 textures with a variant: the user property that switches it on, as stored
+    /// (`{"condition":{"condition":"1","name":"…"}}`). The images hold the default look.
+    pub condition: Option<String>,
 }
 
 impl<'a> Texture<'a> {
@@ -206,12 +209,19 @@ impl<'a> Texture<'a> {
                 encoding = Encoding::FreeImage(fi);
             }
         }
-        if container_version >= 4 {
-            r.u32()?; // unknown, 0 in every sample (not the video flag)
-        }
+        // TEXB0004: 1 when the texture has a variant (a patch drawn over each mip when a user
+        // property has a given value); 0 otherwise.
+        let variant = container_version >= 4 && r.u32()? == 1;
+        let mut condition = None;
 
         let mut images = Vec::with_capacity(image_count.min(4096) as usize);
         for _ in 0..image_count {
+            if variant {
+                r.u32()?;
+                r.u32()?;
+                r.u32()?;
+                condition = Some(r.cstr()?.to_string());
+            }
             let mip_count = r.u32()?;
             let mut mips = Vec::with_capacity(mip_count.min(32) as usize);
             for _ in 0..mip_count {
@@ -223,6 +233,15 @@ impl<'a> Texture<'a> {
                 let size = r.u32()? as usize;
                 let raw = r.bytes(size)?;
                 mips.push(Mip { width, height, depth, lz4, decompressed_size, raw });
+                if variant {
+                    // The patches of this mip (default look: not drawn): 3 words, x, y, width,
+                    // height, FreeImage format, size, encoded image.
+                    for _ in 0..r.u32()? {
+                        r.bytes(4 * 8)?;
+                        let size = r.u32()? as usize;
+                        r.bytes(size)?;
+                    }
+                }
             }
             images.push(mips);
         }
@@ -267,6 +286,7 @@ impl<'a> Texture<'a> {
             encoding,
             images,
             animation,
+            condition,
         })
     }
 
