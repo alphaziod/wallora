@@ -7,7 +7,7 @@
 
 use crate::assets::Assets;
 use crate::layers::{decode_texture, Blend, EffectPass, Layers, MeshDraw, Quad};
-use crate::material::{Material, Vertex as MatVertex, QUAD_LAYOUT};
+use crate::material::{Material, Raster, Vertex as MatVertex, DEPTH_FORMAT, QUAD_LAYOUT};
 use wallora_scene::VertexAttribute;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,6 +15,8 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Floating point scenes (HDR 3D scenes, before bloom).
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FLOAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Our own small shader: copies a texture region onto clip-space corners (fallback and buffer copies).
@@ -314,7 +316,8 @@ const FULL: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
 /// What a material draws: the layer's quad, or a script model's triangles.
 enum Geometry<'g> {
     Quad(&'g [MatVertex; 6]),
-    Mesh { vertices: &'g [f32], indices: &'g [u16], layout: &'g [VertexAttribute] },
+    /// `depth`: the pass's depth buffer (3D scenes), cleared beforehand.
+    Mesh { vertices: &'g Arc<Vec<f32>>, count: usize, indices: &'g Arc<Vec<u16>>, layout: &'g [VertexAttribute], raster: Raster, depth: Option<&'g wgpu::TextureView> },
 }
 
 /// Orthographic projection of a `w`×`h` target, scene pixels y up; `centred`: origin in the
@@ -377,6 +380,8 @@ struct Frame<'a> {
     sampler: wgpu::Sampler,
     clamp_sampler: wgpu::Sampler,
     white: Bound,
+    /// Transparent black (a texture slot that must add nothing).
+    black: Bound,
     images: Vec<Bound>,
     named: HashMap<String, Option<Bound>>,
     /// Unique effect targets belong to one layer and effect for the life of this renderer.
@@ -386,6 +391,8 @@ struct Frame<'a> {
     /// Posed puppets drawn flat, by layer id.
     puppets: HashMap<i64, Bound>,
     referenced: HashSet<i64>,
+    /// Model and script meshes on the GPU, by address of their shared vertices, with the last frame used.
+    mesh_buffers: HashMap<usize, (Arc<Vec<f32>>, Arc<Vec<u16>>, wgpu::Buffer, wgpu::Buffer, u64)>,
     simple_layout: wgpu::BindGroupLayout,
     simple: [wgpu::RenderPipeline; 5],
     report: Report,
@@ -463,6 +470,7 @@ impl<'a> Frame<'a> {
             }),
             clamp_sampler: d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
             white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1), clamp: false },
+            black: Bound { view: gpu.upload(1, 1, &[0; 4]), size: (1, 1), image: (1, 1), clamp: false },
             images: Vec::new(),
             uploads: HashMap::new(),
             pointer: [0.5, 0.5],
@@ -476,6 +484,7 @@ impl<'a> Frame<'a> {
             composites: HashMap::new(),
             puppets: HashMap::new(),
             referenced: HashSet::new(),
+            mesh_buffers: HashMap::new(),
             simple: [
                 pipeline(Blend::Normal),
                 pipeline(Blend::Translucent),
@@ -519,6 +528,17 @@ impl<'a> Frame<'a> {
             })
             .collect();
         self.uploads.retain(|_, e| e.2 == n);
+        // Meshes unused for a few frames leave the GPU.
+        self.mesh_buffers.retain(|_, e| e.4 + 2 >= n);
+    }
+
+    /// A render target a model's material names: another layer's result
+    /// (`_rt_imageLayerComposite_<id>_a`), else a texture by name.
+    fn target_texture(&mut self, name: &str) -> Option<Bound> {
+        match composite_id(name) {
+            Some(id) => self.composites.get(&id).cloned(),
+            None => self.named(name),
+        }
     }
 
     /// A texture by name (`materials/<name>.tex`), loaded once.
@@ -644,14 +664,14 @@ impl<'a> Frame<'a> {
     ) -> bool {
         let Some(assets) = self.assets else { return false };
         let bound: Vec<u32> = textures.keys().copied().collect();
-        let layout = match &geometry {
-            Geometry::Quad(_) => QUAD_LAYOUT,
-            Geometry::Mesh { layout, .. } => layout,
+        let (layout, raster) = match &geometry {
+            Geometry::Quad(_) => (QUAD_LAYOUT, Raster::default()),
+            Geometry::Mesh { layout, raster, .. } => (*layout, *raster),
         };
-        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}|{format:?}|{layout:?}");
+        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}|{format:?}|{layout:?}|{raster:?}");
         let material = {
             let mut shared = self.gpu.materials.lock().unwrap_or_else(|e| e.into_inner());
-            shared.entry(key).or_insert_with(|| Arc::new(Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format, layout))).clone()
+            shared.entry(key).or_insert_with(|| Arc::new(Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format, layout, raster))).clone()
         };
         // Unbound slots: the texture named by the shader annotation, else white.
         let defaults: Vec<(u32, Option<String>)> = match &*material {
@@ -683,7 +703,7 @@ impl<'a> Frame<'a> {
         // Passes writing raw `a_Position` keep the clip-space quad.
         let (verts, mesh) = match geometry {
             Geometry::Quad(v) => (v, None),
-            Geometry::Mesh { vertices, indices, .. } => (&fullscreen(), Some((vertices, indices))),
+            Geometry::Mesh { vertices, count, indices, depth, .. } => (&fullscreen(), Some((vertices, count, indices, depth))),
         };
         let mut px_verts = *verts;
         if let Some((w, h)) = effect_px.filter(|_| m.uses_mvp && mesh.is_none()) {
@@ -726,20 +746,47 @@ impl<'a> Frame<'a> {
             e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(b)) });
         }
         let g1 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group1, entries: &e1 });
-        if let Some((vertices, indices)) = mesh {
-            // Index buffers are padded to 4 bytes (a copy requirement); the padding is never drawn.
-            let mut idx = indices.to_vec();
-            if idx.len() % 2 == 1 {
-                idx.push(0);
+        if let Some((vertices, count, indices, depth)) = mesh {
+            // Uploaded once while the same buffers are drawn (models, unchanged script meshes).
+            let key = Arc::as_ptr(vertices) as usize;
+            let fresh = self.mesh_buffers.get(&key).is_none_or(|e| !Arc::ptr_eq(&e.0, vertices) || !Arc::ptr_eq(&e.1, indices));
+            if fresh {
+                // Index buffers are padded to 4 bytes (a copy requirement); the padding is never drawn.
+                let mut idx = indices.to_vec();
+                if idx.len() % 2 == 1 {
+                    idx.push(0);
+                }
+                let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&vertices[..count]), usage: wgpu::BufferUsages::VERTEX });
+                let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX });
+                self.mesh_buffers.insert(key, (vertices.clone(), indices.clone(), vb, ib, self.frame_no));
             }
-            let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
-            let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX });
-            let mut p = pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT));
+            let e = self.mesh_buffers.get_mut(&key).expect("mesh buffers");
+            e.4 = self.frame_no;
+            let mut p = match depth {
+                Some(depth) => enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: dst,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                }),
+                None => pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT)),
+            };
             p.set_pipeline(&m.pipeline);
             p.set_bind_group(0, &g0, &[]);
             p.set_bind_group(1, &g1, &[]);
-            p.set_vertex_buffer(0, vb.slice(..));
-            p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint16);
+            p.set_vertex_buffer(0, e.2.slice(..));
+            p.set_index_buffer(e.3.slice(..), wgpu::IndexFormat::Uint16);
             p.draw_indexed(0..indices.len() as u32, 0, 0..1);
             return true;
         }
@@ -774,14 +821,133 @@ impl<'a> Frame<'a> {
             textures.insert(slot, self.images[i].clone());
         }
         for (slot, name) in &mesh.targets {
-            if let Some(b) = self.named(name) {
-                textures.insert(*slot, b);
-            }
+        if let Some(b) = self.target_texture(name) {
+            textures.insert(*slot, b);
         }
+    }
         let (mut enc, query) = self.encoder();
-        let geometry = Geometry::Mesh { vertices: &mesh.vertices[..count * stride], indices: &mesh.indices, layout: &mesh.format };
+        let geometry = Geometry::Mesh { vertices: &mesh.vertices, count: count * stride, indices: &mesh.indices, layout: &mesh.format, raster: mesh.raster, depth: None };
         if self.material_geometry(&mut enc, dst, false, &mesh.shader, &mesh.combos, mesh.blend, &mesh.constants, &textures, engine, geometry, FORMAT, None) {
             self.report.material_draws += 1;
+        }
+        self.submit(enc, query);
+    }
+
+    /// HDR scenes: bloom of `scene` (floating point) through `levels` (half size, quarter…),
+    /// then the result brought to the screen's range into `target`, as the engine's
+    /// `hdr_downsample` / `hdr_upsample` / `combine_hdr` passes do.
+    fn bloom_and_combine(&mut self, s: &crate::scene3d::Scene3d, scene: &Target, levels: &[Target], target: &Target) {
+        let quad = fullscreen();
+        let (mut enc, query) = self.encoder();
+        let texel = |t: &Target| [1.0 / t.size.0 as f32, 1.0 / t.size.1 as f32];
+        let mut bloomed = false;
+        if let (Some(b), false) = (s.bloom, levels.is_empty()) {
+            let knee = (b.threshold * b.feather).max(1e-4);
+            let mut consts = BTreeMap::new();
+            consts.insert("bloomstrength".to_string(), Json::from(b.strength));
+            consts.insert("blend".to_string(), Json::from(format!("{} {} {} {}", b.threshold, b.threshold - knee, 2.0 * knee, 0.25 / knee)));
+            consts.insert("bloomtint".to_string(), Json::from(format!("{} {} {}", b.tint[0], b.tint[1], b.tint[2])));
+            consts.insert("scatter".to_string(), Json::from(b.scatter));
+            // Down: the first pass keeps what is brighter than the threshold.
+            let mut src = scene;
+            for (i, dst) in levels.iter().enumerate() {
+                let [tx, ty] = texel(src);
+                let mut engine = self.engine();
+                engine.insert("g_RenderVar0".into(), vec![-tx, -ty, tx, ty]);
+                let combos = if i == 0 { BTreeMap::from([("BLOOM".to_string(), 1)]) } else { BTreeMap::new() };
+                let textures = BTreeMap::from([(0, src.bound())]);
+                self.material(&mut enc, &dst.view, true, "hdr_downsample", &combos, Blend::Normal, &consts, &textures, engine, &quad, dst.format, None);
+                src = dst;
+            }
+            // Up: each level adds the smaller one, spread by `scatter`.
+            for i in (0..levels.len() - 1).rev() {
+                let [tx, ty] = texel(&levels[i + 1]);
+                let mut engine = self.engine();
+                engine.insert("g_RenderVar0".into(), vec![-0.5 * tx, -0.5 * ty, 0.5 * tx, 0.5 * ty]);
+                let combos = BTreeMap::from([("UPSAMPLE".to_string(), 1)]);
+                let textures = BTreeMap::from([(0, levels[i + 1].bound())]);
+                self.material(&mut enc, &levels[i].view, false, "hdr_downsample", &combos, Blend::Additive, &consts, &textures, engine, &quad, levels[i].format, None);
+            }
+            bloomed = true;
+        }
+        let mut textures = BTreeMap::from([(0, scene.bound())]);
+        let mut engine = self.engine();
+        if bloomed {
+            textures.insert(1, levels[0].bound());
+            engine.insert("g_TexelSize".into(), texel(&levels[0]).to_vec());
+        } else {
+            // No bloom: a black second texture adds nothing.
+            textures.insert(1, self.black.clone());
+        }
+        engine.insert("g_RenderVar0".into(), vec![1.0, 0.0, 0.0, 0.0]);
+        // Written as is (the target is not sRGB), clamped to the screen's range.
+        let combos = BTreeMap::from([("LINEAR".to_string(), 1)]);
+        if !self.material(&mut enc, &target.view, true, "combine_hdr", &combos, Blend::Normal, &BTreeMap::new(), &textures, engine, &quad, target.format, None) {
+            self.report.error("combine_hdr: HDR scene not brought back to the screen".into());
+        }
+        self.submit(enc, query);
+    }
+
+    /// The 3D pass: models with depth, lit by the scene's directional lights.
+    fn draw_scene3d(&mut self, s: &crate::scene3d::Scene3d, target: &Target, depth: &wgpu::TextureView) {
+        {
+            let (mut enc, query) = self.encoder();
+            let [r, g, b] = s.clear.map(f64::from);
+            drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            }));
+            self.submit(enc, query);
+        }
+        let mut base = self.engine();
+        base.insert("g_ViewProjectionMatrix".into(), transpose(&s.view_projection).to_vec());
+        base.insert("g_EyePosition".into(), s.eye.to_vec());
+        base.insert("g_LightAmbientColor".into(), s.ambient.to_vec());
+        base.insert("g_LightSkylightColor".into(), s.skylight.to_vec());
+        base.insert("g_LDirectional_Color".into(), s.lights.iter().flat_map(|(_, c)| [c[0], c[1], c[2], 1.0]).collect());
+        base.insert("g_LDirectional_Direction".into(), s.lights.iter().flat_map(|(d, _)| [d[0], d[1], d[2], 0.0]).collect());
+        let (mut enc, query) = self.encoder();
+        for mesh in &s.meshes {
+            let stride: usize = mesh.format.iter().map(|a| a.floats()).sum();
+            let count = mesh.vertices.len().checked_div(stride).unwrap_or(0);
+            if count == 0 || mesh.indices.iter().any(|&i| i as usize >= count) {
+                self.report.error(format!("{}: model indices out of range", mesh.name));
+                continue;
+            }
+            let mut engine = base.clone();
+            engine.insert("g_ModelMatrix".into(), transpose(&mesh.model).to_vec());
+            engine.insert("g_ModelViewProjectionMatrix".into(), transpose(&mat_mul(&s.view_projection, &mesh.model)).to_vec());
+            // Row-vector shaders: the normal matrix transposed.
+            let n = crate::scene3d::normal_matrix(&mesh.model);
+            engine.insert("g_NormalModelMatrix".into(), vec![n[0], n[3], n[6], n[1], n[4], n[7], n[2], n[5], n[8]]);
+            let mut textures = BTreeMap::new();
+            for &(slot, i) in &mesh.textures {
+                textures.insert(slot, self.images[i].clone());
+            }
+            for (slot, name) in &mesh.targets {
+                if let Some(b) = self.target_texture(name) {
+                    textures.insert(*slot, b);
+                }
+            }
+            let mut combos = mesh.combos.clone();
+            combos.insert("WALLORA_DIRECTIONAL".into(), s.lights.len() as i64);
+            let geometry = Geometry::Mesh { vertices: &mesh.vertices, count: count * stride, indices: &mesh.indices, layout: &mesh.format, raster: mesh.raster, depth: Some(depth) };
+            if self.material_geometry(&mut enc, &target.view, false, &mesh.shader, &combos, mesh.blend, &mesh.constants, &textures, engine, geometry, target.format, None) {
+                self.report.material_draws += 1;
+            }
         }
         self.submit(enc, query);
     }
@@ -1117,6 +1283,10 @@ pub struct Renderer<'a> {
     pub profile: bool,
     frame: Frame<'a>,
     target: Option<Target>,
+    /// Depth buffer of 3D scenes, the size of the target.
+    depth: Option<(wgpu::TextureView, (u32, u32))>,
+    /// HDR 3D scenes: the floating point scene and its bloom levels (half size, quarter…).
+    hdr: Option<(Target, Vec<Target>)>,
     blits: HashMap<wgpu::TextureFormat, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
 }
 
@@ -1140,7 +1310,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
-        Self { profile: false, frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
+        Self { profile: false, frame: Frame::new(gpu, assets), target: None, depth: None, hdr: None, blits: HashMap::new() }
     }
 
     pub fn enable_timing(&mut self) {
@@ -1269,6 +1439,41 @@ impl<'a> Renderer<'a> {
                 let cpu = t.elapsed().as_secs_f64() * 1000.0;
                 let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
                 self.frame.report.layer_ms.push((q.name.clone(), cpu, t.elapsed().as_secs_f64() * 1000.0));
+            }
+        }
+        if let Some(s) = &layers.scene3d {
+            let size = target.size;
+            if self.depth.as_ref().is_none_or(|d| d.1 != size) {
+                let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("depth"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                self.depth = Some((texture.create_view(&Default::default()), size));
+            }
+            let depth = &self.depth.as_ref().expect("depth").0;
+            if s.hdr {
+                let levels = s.bloom.map_or(0, |b| b.iterations) as usize;
+                if self.hdr.as_ref().is_none_or(|(t, l)| t.size != size || l.len() != levels) {
+                    let scene = gpu.target_as(size.0, size.1, HDR_FORMAT);
+                    let mut list = Vec::new();
+                    let (mut w, mut h) = size;
+                    for _ in 0..levels {
+                        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+                        list.push(gpu.target_as(w, h, HDR_FORMAT));
+                    }
+                    self.hdr = Some((scene, list));
+                }
+                let (scene, levels) = self.hdr.as_ref().expect("hdr targets");
+                self.frame.draw_scene3d(s, scene, depth);
+                self.frame.bloom_and_combine(s, scene, levels, target);
+            } else {
+                self.frame.draw_scene3d(s, target, depth);
             }
         }
         if let Some(timing) = &mut self.frame.timing {

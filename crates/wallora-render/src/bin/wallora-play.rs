@@ -21,7 +21,8 @@ fn main() {
     let dir = PathBuf::from(dir);
     let assets = Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper");
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
-    let base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
+    let mut base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
+    wallora_render::scene3d::attach_model_materials(&mut base, &assets);
     let mut user = project.default_values();
     // WALLORA_VALUES=file.json: the user's own settings (as saved by the app) over the defaults.
     if let Some(saved) = std::env::var_os("WALLORA_VALUES").and_then(|p| std::fs::read(p).ok())

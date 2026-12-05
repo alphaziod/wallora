@@ -175,6 +175,7 @@ fn run(options: Args, reader: Reader) -> Result<Option<DiagnosticReport>, Box<dy
     let mut diagnostic = make_report.then(|| (Privacy::system(), Engine::default()));
     let scene_data = assets.get("scene.json").ok_or("scene.json is missing")?;
     let mut scene: Scene = from_slice(&scene_data)?;
+    wallora_render::scene3d::attach_model_materials(&mut scene, &assets);
     let mut user = project.default_values();
     if report_only && let Some(source) = &source {
         user.extend(source.saved());
@@ -240,6 +241,7 @@ fn run(options: Args, reader: Reader) -> Result<Option<DiagnosticReport>, Box<dy
     {
         // Seed cached effects that only draw when dirty. For the full history, use wallora-play.
         let mut initial: Scene = from_slice(&scene_data)?;
+        wallora_render::scene3d::attach_model_materials(&mut initial, &assets);
         initial.animate(&user, 0.0);
         if !options.no_scripts {
             let init = wallora_script::apply(

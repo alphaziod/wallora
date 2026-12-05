@@ -46,6 +46,14 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | Tous | Dossier de Wallpaper Engine cherché dans `WALLORA_ASSETS`, puis chaque bibliothèque Steam (`steamapps/common/wallpaper_engine/assets`), puis `~/.local/share/wallora/assets`. Sans lui, seuls les fonds vidéo marchent. | Proposer le téléchargement de WE par steamcmd (`+@sSteamCmdForcePlatformType windows +app_update 431960`). |
 
 
+## Scènes 3D (2026-12-06)
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟡 | Tous | Scènes en perspective (sans `orthogonalprojection`) : rien n'était dessiné (蓮之空 3800262433 : 2 calques sur 14). | Passe 3D (`scene3d.rs`) : caméra (objet caméra ou `camera` eye/center), profondeur, modèles `.mdl` fixes avec leur matériau (`generic4`), lumières directionnelles (LightingV1 généré comme le moteur), dégradé cartoon, HDR flottant + halo (`hdr_downsample` / `combine_hdr`). Scripts des matériaux de modèles, de `intensity` des lumières et des réglages généraux exécutés. Angles en degrés pour les scripts. 蓮之空 : 74 maillages, 156 scripts, 60 i/s sur niri ; écart à l'aperçu 78 → 71 (58 sans halo). |
+| 🔴 | Tous | Pas encore en 3D : ombres, lumières ponctuelles/spot, particules et images placées dans l'espace (neige de 蓮之空 absente), modèles animés (squelette 3D), cartes de normales non vérifiées. | Une étape chacun. |
+| 🟡 | Tous | Non confirmés contre le moteur : ordre des rotations (X puis Y puis Z), axe d'une lumière (−Z local), réglages du halo (`blend` = seuil, seuil − genou, 2 genou, 0,25/genou ; genou = seuil × feather), FOV vertical. Le halo augmente l'écart à l'aperçu de 蓮之空 (58 → 71). | Désassembler le calcul du halo et des lumières dans wallpaper64.exe ; `WALLORA_3D_DEBUG` / `WALLORA_EULER` / `WALLORA_LIGHT_AXIS` / `WALLORA_3D_ONLY` pour comparer. |
+| 🟡 | 蓮之空 | Décor très sombre : ses scripts mettent `brightness` = `globalThis.stageBri` = 0,07 ; l'aperçu montre un décor plus clair (bords ~85 contre ~30). | Vérifier dans le moteur si `brightness` des modèles s'applique ainsi en HDR. |
+
 ## Scripts (2026-12-05 soir)
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|

@@ -21,6 +21,35 @@ pub struct Vertex {
 /// The layout of `Vertex`, the vertices of every quad and sprite.
 pub const QUAD_LAYOUT: &[VertexAttribute] = &[VertexAttribute::Position, VertexAttribute::Uv, VertexAttribute::Color];
 
+/// How triangles are rasterised: depth buffer (3D scenes) and face culling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Raster {
+    /// The pass has a depth buffer (every pipeline of a 3D pass must say so).
+    pub depth: bool,
+    pub depth_test: bool,
+    pub depth_write: bool,
+    /// 0 none, 1 back faces, 2 front faces.
+    pub cull: u8,
+}
+
+/// Format of the depth buffer of 3D passes.
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Engine-written lighting code (`#require LightingV1`) for `directional` lights without shadows,
+/// as the engine generates it for the scene's lights.
+pub fn lighting_v1(directional: usize) -> String {
+    let mut s = String::new();
+    if directional > 0 {
+        s += &format!("uniform vec4 g_LDirectional_Color[{directional}];\nuniform vec4 g_LDirectional_Direction[{directional}];\n");
+    }
+    s += "vec3 PerformLighting_V1(vec3 worldPos, vec3 color, vec3 normal, vec3 viewVector, vec3 specularTint, vec3 ambient, float roughness, float metallic)\n{\n\tvec3 light = CAST3(0.0);\n";
+    for i in 0..directional {
+        s += &format!("\tlight += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[{i}].xyz, viewVector, color, g_LDirectional_Color[{i}].rgb, specularTint, ambient, roughness, metallic, 1.0);\n");
+    }
+    s += "\treturn light;\n}\n";
+    s
+}
+
 pub struct Material {
     pub pipeline: wgpu::RenderPipeline,
     pub group0: wgpu::BindGroupLayout,
@@ -56,6 +85,7 @@ impl Material {
         blend: Blend,
         format: wgpu::TextureFormat,
         layout: &[VertexAttribute],
+        raster: Raster,
     ) -> Result<Self, String> {
         let t0 = std::time::Instant::now();
         // Combo names are matched without case, as the engine does: a material's
@@ -66,7 +96,11 @@ impl Material {
         let fs = text(format!("shaders/{shader}.frag")).ok_or_else(|| format!("shaders/{shader}.frag missing"))?;
         let include = |n: &str| {
             if n == "<require>LightingV1" {
-                return Some(REQUIRE_LIGHTING_V1.to_string());
+                // 3D passes say how many directional lights the scene has.
+                return Some(match combos.get("WALLORA_DIRECTIONAL") {
+                    Some(&n) => lighting_v1(n.max(0) as usize),
+                    None => REQUIRE_LIGHTING_V1.to_string(),
+                });
             }
             text(format!("shaders/{n}"))
         };
@@ -211,8 +245,21 @@ impl Material {
                     attributes: &attrs,
                 })],
             },
-            primitive: Default::default(),
-            depth_stencil: None,
+            primitive: wgpu::PrimitiveState {
+                cull_mode: match raster.cull {
+                    1 => Some(wgpu::Face::Back),
+                    2 => Some(wgpu::Face::Front),
+                    _ => None,
+                },
+                ..Default::default()
+            },
+            depth_stencil: raster.depth.then(|| wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(raster.depth_write),
+                depth_compare: Some(if raster.depth_test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &fm,
@@ -291,7 +338,7 @@ mod tests {
                 ("shaders/wallora-test-transform.h", active),
             ], Some(root.clone()));
             let combos = if transform { BTreeMap::from([("TRANSFORM".into(), 1)]) } else { BTreeMap::new() };
-            Material::new(gpu.device(), &assets, "passthrough", &combos, &[0], Blend::Normal, wgpu::TextureFormat::Rgba8Unorm, QUAD_LAYOUT)
+            Material::new(gpu.device(), &assets, "passthrough", &combos, &[0], Blend::Normal, wgpu::TextureFormat::Rgba8Unorm, QUAD_LAYOUT, Raster::default())
                 .unwrap().uses_mvp
         };
         assert!(!check(&vertex, false), "a dead #ifdef must not count as a use");

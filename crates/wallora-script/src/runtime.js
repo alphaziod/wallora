@@ -216,6 +216,11 @@ function __toJs(field, v) {
 	}
 	return v;
 }
+// Angles: radians in the scene file, degrees for scripts (as in the engine).
+const __RAD = Math.PI / 180;
+function __angles(field, v, k) {
+	return field === 'angles' && v instanceof Vec3 ? new Vec3(v.x * k, v.y * k, v.z * k) : v;
+}
 function __toJson(v) {
 	if (v instanceof Vec4 || v instanceof Vec3 || v instanceof Vec2) return v.toString();
 	if (v && typeof v === 'object' && 'x' in v && 'y' in v) return 'w' in v ? `${v.x} ${v.y} ${v.z} ${v.w}` : 'z' in v ? `${v.x} ${v.y} ${v.z}` : `${v.x} ${v.y}`;
@@ -279,7 +284,7 @@ function __makeLayer(desc) {
 		name: desc.name, id: desc.id, debug: false, solid: true, horizontalalign: 'center', verticalalign: 'center',
 		pointsize: 32, rate: 1, perspective: false,
 	};
-	for (const [k, v] of Object.entries(desc.fields || {})) layer[k] = __toJs(k, v);
+	for (const [k, v] of Object.entries(desc.fields || {})) layer[k] = __angles(k, __toJs(k, v), 1 / __RAD);
 	for (const k of ['origin', 'scale', 'angles']) if (!(layer[k] instanceof Vec3)) layer[k] = k === 'scale' ? new Vec3(1, 1, 1) : new Vec3(0, 0, 0);
 	if (!(layer.size instanceof Vec2)) layer.size = new Vec2(0, 0);
 	if (layer.visible === undefined) layer.visible = true;
@@ -443,7 +448,7 @@ function __walloraInit(json) {
 			if (ex.scriptProperties && sc.properties && typeof sc.properties === 'object') {
 				for (const [k, v] of Object.entries(sc.properties)) ex.scriptProperties[k] = __toJs(k, v);
 			}
-			runs.push({ index, sc, layer, ex, value: __toJs(sc.field, sc.value), failed: false });
+			runs.push({ index, sc, layer, ex, value: __angles(sc.field, __toJs(sc.field, sc.value), 1 / __RAD), failed: false });
 		} catch (e) {
 			errors.push(`script ${index} (${layer.name}.${sc.field}): ${e && e.message || e}`);
 		}
@@ -506,13 +511,13 @@ function __walloraStep(dt, collect, audio, pointer) {
 	st.frames += 1;
 	if (!collect) return '';
 	const out = { values: [], layers: [], log: __log.splice(0), errors: st.errors.splice(0), frames: st.frames };
-	for (const r of st.runs) out.values.push({ index: r.index, value: __toJson(r.value) });
+	for (const r of st.runs) out.values.push({ index: r.index, value: __toJson(__angles(r.sc.field, r.value, __RAD)) });
 	for (const l of __layers) {
 		if (l.__created) continue;
 		const changed = {};
 		for (const [k, v0] of Object.entries(l.__initial)) {
 			const v = __toJson(l[k]);
-			if (v !== undefined && JSON.stringify(v) !== JSON.stringify(v0)) changed[k] = v;
+			if (v !== undefined && JSON.stringify(v) !== JSON.stringify(v0)) changed[k] = __toJson(__angles(k, l[k], __RAD));
 		}
 		if (l.visible !== undefined && l.__initial.visible === undefined) changed.visible = !!l.visible;
 		const effects = [];

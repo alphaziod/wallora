@@ -122,10 +122,17 @@ pub(crate) fn findings(report: &Value) -> Vec<String> {
 
     // What the scene holds that Wallora does not play yet.
     let counts = &wallpaper["object_counts"];
-    for (kind, what) in [("sound", "scene sounds are not played yet"), ("model", "3D models are not drawn yet"), ("unknown", "objects of an unknown kind are skipped")] {
+    for (kind, what) in [("sound", "scene sounds are not played yet"), ("unknown", "objects of an unknown kind are skipped")] {
         if let Some(n) = counts[kind].as_u64().filter(|n| *n > 0) {
             out.push(format!("{n} {kind} object(s): {what}."));
         }
+    }
+    // Models are drawn in 3D scenes (perspective camera); flat scenes still leave them out.
+    let undrawn_models = engine["ignored_objects"].as_array().into_iter().flatten().filter(|o| o["reason"] == "3D model not rendered").count();
+    if undrawn_models > 0 {
+        out.push(format!("{undrawn_models} model object(s): 3D models in flat (orthographic) scenes are not drawn yet."));
+    } else if counts["model"].as_u64().is_some_and(|n| n > 0) {
+        out.push("3D scene: models, directional lights and HDR bloom are drawn; shadows, point and spot lights, and particles or images placed in 3D are not yet.".into());
     }
 
     // Engine problems.

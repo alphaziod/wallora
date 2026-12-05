@@ -112,6 +112,20 @@ pub struct Scene {
     /// `thisScene.createModelData`), written by the script host at every frame.
     #[serde(skip)]
     pub script_layers: Vec<ScriptLayer>,
+    /// Shader constants of the 3D models' materials (files of the wallpaper), filled when the
+    /// scene is loaded so scripts in them run (`brightness` = `globalThis.stageBri`…).
+    #[serde(skip)]
+    pub model_materials: Vec<ModelMaterial>,
+}
+
+/// The constants of one material of one model object.
+#[derive(Debug, Clone)]
+pub struct ModelMaterial {
+    /// The model object's id.
+    pub object: i64,
+    /// The material file (`materials/models/…json`).
+    pub path: String,
+    pub constants: BTreeMap<String, Live>,
 }
 
 /// A layer a script created, drawing its own triangles with a material.

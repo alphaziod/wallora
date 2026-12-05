@@ -129,6 +129,8 @@ pub struct MeshDraw {
     /// Model matrix (column-major, scene pixels y up): origin, angles, scale of the layer.
     pub model: [f32; 16],
     pub color: [f32; 4],
+    /// Depth buffer and culling (models of 3D scenes).
+    pub raster: crate::material::Raster,
 }
 
 pub struct Layers {
@@ -141,6 +143,8 @@ pub struct Layers {
     pub skipped: Vec<(String, &'static str)>,
     pub visibility: Vec<bool>,
     pub ignored: Vec<(usize, &'static str)>,
+    /// 3D scenes: the perspective pass drawn after the layers.
+    pub scene3d: Option<crate::scene3d::Scene3d>,
 }
 
 /// 2D affine transform `[a, b, c, d, tx, ty]`: x' = a x + c y + tx, y' = b x + d y + ty.
@@ -165,7 +169,7 @@ fn vec3(l: &Option<Live>, user: &UserValues, default: [f32; 3]) -> [f32; 3] {
     l.as_ref().and_then(|l| l.vec3(user)).unwrap_or(default)
 }
 
-fn blend_of(pass: &Json) -> Blend {
+pub(crate) fn blend_of(pass: &Json) -> Blend {
     match pass.get("blending").and_then(Json::as_str) {
         Some("additive") => Blend::Additive,
         Some("normal") | Some("disabled") => Blend::Normal,
@@ -173,7 +177,7 @@ fn blend_of(pass: &Json) -> Blend {
     }
 }
 
-fn json_map(v: Option<&Json>) -> BTreeMap<String, Json> {
+pub(crate) fn json_map(v: Option<&Json>) -> BTreeMap<String, Json> {
     v.and_then(Json::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default()
 }
 
@@ -653,6 +657,8 @@ pub struct Cache {
     runs: HashMap<(i64, usize), crate::particles::Run>,
     texts: HashMap<String, usize>,
     models: HashMap<String, Option<Arc<wallora_formats::mdl::Model>>>,
+    /// 3D models' meshes, flattened for the GPU, by model path.
+    model_meshes: HashMap<String, Option<crate::scene3d::ModelMeshes>>,
     /// Mouse pointer over the wallpaper, 0..1 from the top left; None: not over it (centre).
     pub pointer: Option<[f32; 2]>,
     /// Point the parallax camera looks at, in scene pixels (y up), smoothed between frames.
@@ -708,6 +714,27 @@ impl Cache {
         Some((cam, amount))
     }
 
+    pub(crate) fn image(&self, i: usize) -> &Image {
+        &self.images[i]
+    }
+
+    /// The meshes of a 3D model, flattened once.
+    pub(crate) fn model_meshes(&mut self, assets: &Assets, path: &str) -> Option<crate::scene3d::ModelMeshes> {
+        if let Some(m) = self.model_meshes.get(path) {
+            return m.clone();
+        }
+        let meshes = self.model(assets, path).map(|m| {
+            Arc::new(
+                m.meshes
+                    .iter()
+                    .map(|mesh| (Arc::new(crate::scene3d::flatten(mesh)), Arc::new(mesh.indices.clone()), mesh.material.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        self.model_meshes.insert(path.to_string(), meshes.clone());
+        meshes
+    }
+
     fn model(&mut self, assets: &Assets, path: &str) -> Option<Arc<wallora_formats::mdl::Model>> {
         self.models
             .entry(path.to_string())
@@ -720,7 +747,7 @@ impl Cache {
     }
 }
 
-fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usize> {
+pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usize> {
     if let Some(&i) = cache.names.get(name) {
         return i;
     }
@@ -844,6 +871,7 @@ fn script_meshes(sl: &wallora_scene::ScriptLayer, assets: &Assets, cache: &mut C
             indices: shape.indices.clone(),
             model,
             color: [sl.color[0], sl.color[1], sl.color[2], sl.alpha],
+            raster: Default::default(),
         });
     }
     out
@@ -930,7 +958,9 @@ impl Layers {
             width, height, clear, images: vec![], quads: vec![], skipped: vec![],
             visibility: if diagnostic { Vec::with_capacity(scene.objects.len()) } else { Vec::new() },
             ignored: Vec::new(),
+            scene3d: None,
         };
+        let three_d = crate::scene3d::is_3d(scene);
 
         let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
         // Layers whose result another layer's effect reads: kept even when hidden (a default album
@@ -942,6 +972,10 @@ impl Layers {
             .flat_map(|e| e.passes.iter())
             .flat_map(|p| p.textures.iter().flatten())
             .filter_map(|n| n.strip_prefix("_rt_imageLayerComposite_")?.split('_').next()?.parse().ok())
+            // Layers a 3D model draws with (`dependencies`: its materials read their composite).
+            .chain(scene.objects.iter().filter(|o| o.kind() == ObjectKind::Model).flat_map(|o| {
+                o.other.get("dependencies").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_i64)
+            }))
             .collect();
         let parallax = cache.parallax(scene, user, (width, height), time);
         // Layers attached to a puppet's attachment point (`attachment`): that point's frame, in
@@ -1052,7 +1086,9 @@ impl Layers {
                 continue;
             }
             if o.kind() != ObjectKind::Image {
-                if o.kind() != ObjectKind::Group {
+                // 3D scenes draw models and directional lights in their own pass.
+                let in_3d = three_d && (o.kind() == ObjectKind::Model || (o.kind() == ObjectKind::Light && o.light.as_deref().is_some_and(|l| l.contains("directional"))));
+                if o.kind() != ObjectKind::Group && !in_3d {
                     out.ignore(index, o, match o.kind() {
                         ObjectKind::Model => "3D model not rendered",
                         ObjectKind::Sound => "scene sound not played",
@@ -1195,6 +1231,15 @@ impl Layers {
         }
         // Hidden image layers read by others go first, so their result exists when it is read.
         // Hidden composition layers stay where they are: they copy the scene drawn under them.
+        if three_d {
+            // Image layers of a 3D scene stand in 3D space: until they are drawn there, they only
+            // make the pictures models read; particles and texts are not placed in 3D yet.
+            out.quads.retain(|q| q.sprites.is_none() && q.meshes.is_empty());
+            for q in &mut out.quads {
+                q.offscreen = true;
+            }
+            out.scene3d = Some(crate::scene3d::build(scene, assets, user, cache, (width, height), time));
+        }
         out.quads.sort_by_key(|q| !(q.offscreen && !q.passthrough));
         out.images = cache.images.clone();
         out

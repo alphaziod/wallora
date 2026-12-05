@@ -24,10 +24,15 @@ enum Target {
     Override { object: usize, key: String },
     /// A text layer property kept as raw JSON (`pointsize`, `horizontalalign`…).
     Other { object: usize, key: &'static str },
+    /// A shader constant of a 3D model's material.
+    Material { index: usize, key: String },
+    /// A global setting of the scene (`bloomhdrstrength`…).
+    General { key: String },
 }
 
 /// Text layer properties scripts change (clock and date layouts move their text around).
-const OTHER_FIELDS: [&str; 3] = ["pointsize", "horizontalalign", "verticalalign"];
+/// Also a light's `intensity`.
+const OTHER_FIELDS: [&str; 4] = ["pointsize", "horizontalalign", "verticalalign", "intensity"];
 
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -177,6 +182,22 @@ fn collect(scene: &Scene, user: &UserValues, opts: &Options) -> (Vec<Target>, Op
             }
         }
     }
+    for (k, l) in &scene.general {
+        if let Some(s) = &l.script {
+            targets.push(Target::General { key: k.clone() });
+            scripts.push(json!({"layer": -1, "field": k, "value": l.resolve(user),
+                "properties": script_properties(&s.properties, user), "source": s.source}));
+        }
+    }
+    for (index, m) in scene.model_materials.iter().enumerate() {
+        for (k, l) in &m.constants {
+            if let Some(s) = &l.script {
+                targets.push(Target::Material { index, key: k.clone() });
+                scripts.push(json!({"layer": m.object, "field": k, "value": l.resolve(user),
+                    "properties": script_properties(&s.properties, user), "source": s.source}));
+            }
+        }
+    }
     if scripts.is_empty() {
         return (targets, None);
     }
@@ -228,6 +249,22 @@ fn write_back(scene: &mut Scene, targets: &[Target], out: &Json, outcome: &mut O
             Some(Target::Field(o, f)) => {
                 if let Some(slot) = field_mut(&mut scene.objects[*o], f) {
                     set(slot, value.clone());
+                }
+            }
+            Some(Target::General { key }) => {
+                let mut slot = scene.general.remove(key);
+                set(&mut slot, value.clone());
+                if let Some(l) = slot {
+                    scene.general.insert(key.clone(), l);
+                }
+            }
+            Some(Target::Material { index, key }) => {
+                if let Some(l) = scene.model_materials.get_mut(*index).and_then(|m| m.constants.get_mut(key)) {
+                    let mut slot = Some(l.clone());
+                    set(&mut slot, value.clone());
+                    if let Some(v) = slot {
+                        *l = v;
+                    }
                 }
             }
             Some(Target::Constant { object, effect, pass, key }) => {

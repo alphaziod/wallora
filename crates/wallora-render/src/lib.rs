@@ -9,6 +9,7 @@ pub mod layers;
 pub mod material;
 pub mod particles;
 pub mod puppet;
+pub mod scene3d;
 pub mod text;
 pub mod video;
 
