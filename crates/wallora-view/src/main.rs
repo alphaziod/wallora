@@ -129,11 +129,8 @@ impl App {
                         .find(|s| s.connector == name)
                         .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
                         .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
-                    // Full screen on its monitor: GNOME gives it the monitor's exact size (a normal
-                    // window is kept under the top bar). It stays minimized and out of every window
-                    // list, so GNOME does not treat the screen as taken by a full-screen window.
-                    let full = winit::window::Fullscreen::Borderless(Some(m.clone()));
-                    Some(base.clone().with_title(format!("@wallora@{name}")).with_decorations(false).with_inner_size(size).with_fullscreen(Some(full)))
+                    // This window provides a background texture, so it must not compete with fullscreen apps.
+                    Some(base.clone().with_title(format!("@wallora@{name}")).with_decorations(false).with_inner_size(size).with_active(false))
                 })
                 .collect();
         }
@@ -158,6 +155,9 @@ impl App {
         for attrs in self.window_attributes(el) {
             let connector = attrs.title.strip_prefix("@wallora@").map(str::to_string);
             let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+            if self.gnome_ext {
+                window.set_cursor_hittest(false).map_err(|e| format!("cannot make GNOME wallpaper ignore pointer input: {e}"))?;
+            }
             let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
             made.push((window, surface, connector));
         }
@@ -216,12 +216,12 @@ impl App {
             None
         });
         println!("{} on {}", self.wp.title, gpu.adapter_name);
-        // More frames than the fastest screen shows are never seen.
-        if let Some(hz) = el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0)
-            && self.max_fps > hz.round()
-        {
-            self.max_fps = hz.round();
-            println!("fps capped at {} (fastest screen)", self.max_fps);
+        // More frames than the fastest screen shows are never seen (ULTRA follows it exactly).
+        let hz = el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0);
+        let rate = wallora_desktop::settings::frame_rate(self.max_fps, hz);
+        if rate < self.max_fps {
+            self.max_fps = rate;
+            println!("fps capped at {} (fastest screen{})", self.max_fps, if hz.is_some() { "" } else { " unknown" });
         }
         let audio = self.audio.as_ref().and_then(|src| {
             let c = match src {
@@ -351,7 +351,7 @@ impl App {
         // GNOME shows its own desktop picture where Wallora is not drawn: in the overview without
         // the extension, and between two wallpapers with it. It gets a still of the wallpaper
         // once it has settled, so it is never an old one (a still left by an earlier wallpaper).
-        if (self.desktop || self.gnome_ext) && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
+        if self.desktop && !self.gnome_ext && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
             l.picture_set = true;
             let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?))).collect();
             if shots.len() == l.wins.len() {
