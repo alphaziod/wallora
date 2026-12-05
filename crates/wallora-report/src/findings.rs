@@ -59,7 +59,11 @@ pub(crate) fn findings(report: &Value) -> Vec<String> {
 
     // Speed (the players' own measure; offscreen reports have one frame only).
     let stale = report["measured_on_screens"].as_str().is_some_and(|m| m.contains("older build"));
-    if performance["period_seconds"].is_number() {
+    // Judged on 30 frames at least: the first ones carry the loading.
+    let frames = performance["frames"].as_u64().unwrap_or(0);
+    if performance["period_seconds"].is_number() && frames < 30 {
+        out.push(format!("Speed not measured yet ({frames} frame(s), the loading included): apply the wallpaper for a minute, then make the report again."));
+    } else if performance["period_seconds"].is_number() {
         let slow_fps = fps.is_some_and(|f| f < 30.0);
         let slow_cpu = cpu.is_some_and(|c| c > 16.0);
         let slow_gpu = gpu.is_some_and(|g| g > 16.0);
@@ -185,7 +189,7 @@ mod tests {
                  "outputs": [{"rect_px": [3000.0, 10.0, 50.0, 20.0], "clipped_rect_px": null}]},
                 {"id": 8, "name": "hidden", "type": "image", "visible": false, "parallax_depth": [9.0, 9.0, 0.0], "outputs": []},
             ]},
-            "engine": {"performance": {"period_seconds": 60.0, "fps": 12.0, "cpu_ms_per_frame": 70.0, "gpu_ms_per_sample": 5.0},
+            "engine": {"performance": {"period_seconds": 60.0, "frames": 700, "fps": 12.0, "cpu_ms_per_frame": 70.0, "gpu_ms_per_sample": 5.0},
                        "script_errors": [{"error": "SyntaxError: Unexpected token '}'", "count": 1}]},
         });
         let all = super::findings(&report).join("\n");
@@ -193,6 +197,8 @@ mod tests {
             assert!(all.contains(expected), "{expected} missing in:\n{all}");
         }
         assert!(!all.contains("hidden") && !all.contains("fire.tex"));
+        let first = super::findings(&json!({"engine": {"performance": {"period_seconds": 0.0, "frames": 1, "cpu_ms_per_frame": 656.0}}})).join("\n");
+        assert!(first.contains("not measured yet") && !first.contains("Slow"), "{first}");
         assert_eq!(super::findings(&json!({})), ["No known cause spotted: the screenshot and the description are the main clues."]);
     }
 }
