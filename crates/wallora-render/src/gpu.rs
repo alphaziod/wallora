@@ -362,6 +362,9 @@ fn fbo<'t>(fbos: &'t HashMap<String, Target>, name: &str) -> Option<&'t Target> 
     }
 }
 
+/// A mesh on the GPU: its shared vertices and indices, their buffers, the last frame it was drawn.
+type MeshBuffers = (Arc<Vec<f32>>, Arc<Vec<u16>>, wgpu::Buffer, wgpu::Buffer, u64);
+
 struct Frame<'a> {
     gpu: &'a Gpu,
     /// Scene size in pixels (the layers' coordinate space).
@@ -392,7 +395,7 @@ struct Frame<'a> {
     puppets: HashMap<i64, Bound>,
     referenced: HashSet<i64>,
     /// Model and script meshes on the GPU, by address of their shared vertices, with the last frame used.
-    mesh_buffers: HashMap<usize, (Arc<Vec<f32>>, Arc<Vec<u16>>, wgpu::Buffer, wgpu::Buffer, u64)>,
+    mesh_buffers: HashMap<usize, MeshBuffers>,
     simple_layout: wgpu::BindGroupLayout,
     simple: [wgpu::RenderPipeline; 5],
     report: Report,
