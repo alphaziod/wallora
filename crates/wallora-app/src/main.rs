@@ -7,6 +7,7 @@
 //! says otherwise, and can be listed with a blurred preview.
 
 mod account;
+mod bugs;
 mod browse;
 mod collections;
 mod filters;
@@ -384,6 +385,9 @@ struct Inspector {
     steam: gtk::Box,
     steam_state: gtk::Label,
     steam_button: gtk::Button,
+    /// « Fond bugué » ; `bug_busy`: the box is being set for the wallpaper shown, not by the user.
+    bug: gtk::CheckButton,
+    bug_busy: Rc<Cell<bool>>,
     /// "Collections": the user's collections this wallpaper is in.
     shelf: gtk::MenuButton,
     shelf_box: gtk::Box,
@@ -799,6 +803,18 @@ fn build(app: &adw::Application) {
         }
     }
     {
+        // « Fond bugué » : ticked or unticked for the wallpaper shown (its folder name is its id).
+        let (folder, busy) = (inspector.folder.clone(), inspector.bug_busy.clone());
+        inspector.bug.connect_toggled(move |b| {
+            if busy.get() {
+                return;
+            }
+            if let Some(id) = Path::new(folder.text().as_str()).file_name() {
+                bugs::set(&id.to_string_lossy(), b.is_active());
+            }
+        });
+    }
+    {
         // « Signaler un problème » : the report page takes the place of the library until « Bibliothèque ».
         let chrome = [tabs.clone().upcast::<gtk::Widget>(), toggle.clone().upcast(), refresh.clone().upcast()];
         let (pages2, chrome2) = (pages.clone(), chrome.clone());
@@ -1168,6 +1184,8 @@ fn inspector() -> Inspector {
             .popover(&gtk::Popover::builder().child(&shelf_box).build())
             .build(),
         shelf_box,
+        bug: gtk::CheckButton::builder().label("Fond bugué").tooltip_text("À corriger plus tard : la liste est gardée dans bugs.json").build(),
+        bug_busy: Rc::default(),
         picture: gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .height_request(200)
@@ -1219,6 +1237,7 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
     i.steam.append(&i.steam_button);
     b.append(&i.steam);
     b.append(&i.shelf);
+    b.append(&i.bug);
     b.append(&i.props);
     b.append(&i.folder);
     b
@@ -1245,6 +1264,9 @@ fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
     i.tags.set_label(&w.tags.join(" · "));
     i.tags.set_visible(!w.tags.is_empty());
     i.folder.set_label(&w.dir.display().to_string());
+    i.bug_busy.set(true);
+    i.bug.set_active(bugs::load().contains(&w.id));
+    i.bug_busy.set(false);
     let ok = w.kind.supported();
     i.shelf.set_sensitive(true);
     i.apply.set_sensitive(ok);
