@@ -138,6 +138,8 @@ enum View {
     Library,
     /// The test base (temporary: shown when `testlibrary` names one in config.json).
     Test,
+    /// The wallpapers ticked « Fond bugué » (bugs.json).
+    Bugs,
     /// One of the user's collections, by name.
     Collection(String),
     /// "Nouvelle collection…": an action rather than a place.
@@ -146,11 +148,12 @@ enum View {
 
 /// The library menu: the library, the test base when there is one, the user's collections, then
 /// the entry that creates one.
-fn menu_entries(test_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
+fn menu_entries(test_count: usize, bug_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
     let mut entries = vec![(View::Library, "Ma bibliothèque".to_owned())];
     if test_count > 0 {
         entries.push((View::Test, format!("Base de test ({test_count})")));
     }
+    entries.push((View::Bugs, format!("Fonds bugués ({bug_count})")));
     entries.extend(shelves.iter().map(|c| (View::Collection(c.name.clone()), collections::label(c))));
     entries.push((View::New, "Nouvelle collection…".to_owned()));
     entries
@@ -593,7 +596,7 @@ fn build(app: &adw::Application) {
     let update_menu: Rc<dyn Fn()> = {
         let (ui, which, busy, rename, delete) = (ui.clone(), which.clone(), menu_busy.clone(), rename.clone(), delete.clone());
         Rc::new(move || {
-            let entries = menu_entries(test_count, &collections::load());
+            let entries = menu_entries(test_count, bugs::load().len(), &collections::load());
             let view = ui.borrow().view.clone();
             let labels: Vec<&str> = entries.iter().map(|(_, label)| label.as_str()).collect();
             let at = entries.iter().position(|(v, _)| *v == view).unwrap_or(0) as u32;
@@ -638,6 +641,13 @@ fn build(app: &adw::Application) {
                     available.extend(wallora_library::scan_test());
                     shelves.iter().find(|c| &c.name == name).map(|c| collections::members(c, available)).unwrap_or_default()
                 }
+                View::Bugs => {
+                    let marked = bugs::load();
+                    let mut all = wallora_library::scan();
+                    all.extend(wallora_library::scan_test());
+                    let mut seen = HashSet::new();
+                    all.into_iter().filter(|w| marked.contains(&w.id) && seen.insert(w.id.clone())).collect()
+                }
                 View::Library | View::New => wallora_library::scan(),
             };
             let (library, hidden) = visible(all, content.show_mature);
@@ -649,6 +659,9 @@ fn build(app: &adw::Application) {
             if library.is_empty() && hidden > 0 {
                 empty.set_title("Aucun fond à afficher");
                 empty.set_description(Some(HIDDEN_HINT));
+            } else if view == View::Bugs {
+                empty.set_title("Aucun fond bugué");
+                empty.set_description(Some("Coche « Fond bugué » dans le panneau de détails d'un fond qui s'affiche mal : il est rangé ici. Décoche-le quand il est réparé."));
             } else if matches!(view, View::Collection(_)) {
                 empty.set_title("Collection vide");
                 empty.set_description(Some("Dans « Ma bibliothèque », fais un clic droit sur un fond (ou le bouton « Collections » du panneau de détails) pour le ranger ici."));
@@ -805,6 +818,7 @@ fn build(app: &adw::Application) {
     {
         // « Fond bugué » : ticked or unticked for the wallpaper shown (its folder name is its id).
         let (folder, busy) = (inspector.folder.clone(), inspector.bug_busy.clone());
+        let (ui, update_menu, reload) = (ui.clone(), update_menu.clone(), reload.clone());
         inspector.bug.connect_toggled(move |b| {
             if busy.get() {
                 return;
@@ -812,6 +826,11 @@ fn build(app: &adw::Application) {
             if let Some(id) = Path::new(folder.text().as_str()).file_name() {
                 bugs::set(&id.to_string_lossy(), b.is_active());
             }
+            // The count in the menu follows; in « Fonds bugués » a wallpaper unticked leaves the grid
+            // (once this signal is over: the reload rebuilds the panel holding this box).
+            let (update_menu, reload) = (update_menu.clone(), reload.clone());
+            let in_bugs = ui.borrow().view == View::Bugs;
+            glib::idle_add_local_once(move || if in_bugs { reload() } else { update_menu() });
         });
     }
     {
@@ -1332,13 +1351,13 @@ mod tests {
     #[test]
     fn library_menu() {
         let shelves = [collections::Collection { name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
-        let entries = menu_entries(200, &shelves);
+        let entries = menu_entries(200, 3, &shelves);
         let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels, ["Ma bibliothèque", "Base de test (200)", "Calme (2)", "Nouvelle collection…"]);
-        assert_eq!(entries[2].0, View::Collection("Calme".into()));
+        assert_eq!(labels, ["Ma bibliothèque", "Base de test (200)", "Fonds bugués (3)", "Calme (2)", "Nouvelle collection…"]);
+        assert_eq!(entries[3].0, View::Collection("Calme".into()));
         // No test base: its entry is gone, and creating a collection stays last.
-        let entries = menu_entries(0, &[]);
-        assert_eq!(entries.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(), [View::Library, View::New]);
+        let entries = menu_entries(0, 0, &[]);
+        assert_eq!(entries.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(), [View::Library, View::Bugs, View::New]);
     }
 
     #[test]
