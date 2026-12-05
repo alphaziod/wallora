@@ -6,6 +6,8 @@ A report records how Wallora loaded a wallpaper and where the renderer put its l
 
 ## Create and find a report
 
+In the app, select a wallpaper and press **Report a problem** in the details panel. The page shows the whole report as text before anything leaves the machine. **Copy the report** puts it on the clipboard; **Copy the name and number** copies only the title and Workshop number. The page uses the report of the last playback when there is one. Otherwise it computes one offscreen, without your screens: apply the wallpaper for a minute and open the page again for the full report.
+
 The GNOME, X11 and layer-shell players save a report after presenting the first frame. They update it at most once a minute during playback and once at orderly shutdown, including SIGINT and SIGTERM. A forced kill can leave the last completed update in the cache.
 
 The cache location is `$XDG_CACHE_HOME/wallora/reports/<id>.json`. Its default is `~/.cache/wallora/reports/<id>.json`. Each wallpaper folder name identifies one report. A successful write replaces the previous file atomically. The new file is readable and writable only by its owner.
@@ -15,6 +17,12 @@ Run `wallora-report` to collect a report without creating a PNG or presenting a 
 ```sh
 wallora-report /path/to/wallpaper --out report.json
 wallora-report /path/to/wallpaper --text --out report.txt
+```
+
+`--from` reads a saved report instead of a wallpaper, scrubs it again and prints it, for example as text:
+
+```sh
+wallora-report --from ~/.cache/wallora/reports/<id>.json --text
 ```
 
 Add `--report` to the existing offscreen screenshot command to capture its exact image geometry. Build both commands with the workspace or with `cargo build --release -p wallora-report`.

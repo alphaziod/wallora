@@ -135,6 +135,15 @@ impl DiagnosticReport {
         )
     }
 
+    /// A saved report (such as a player's cache file), scrubbed again before it is shown or copied.
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let value: Value = serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)?;
+        if !value.is_object() {
+            return Err(io::Error::other("not a diagnostic report"));
+        }
+        Ok(Self::from_value(value, &Privacy::system()))
+    }
+
     pub fn json(&self) -> serde_json::Result<String> {
         serde_json::to_string_pretty(&self.0).map(|mut text| {
             text.push('\n');

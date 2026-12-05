@@ -41,7 +41,7 @@ pub fn last() -> Option<PathBuf> {
 }
 
 /// A program installed next to this one.
-fn bin(name: &str) -> PathBuf {
+pub(crate) fn bin(name: &str) -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).unwrap_or_else(|| PathBuf::from(name))
 }
 

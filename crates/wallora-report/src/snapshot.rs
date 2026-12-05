@@ -12,7 +12,7 @@ use wallora_render::{Assets, Gpu, Layers, Renderer};
 use wallora_scene::{Project, Scene, from_slice};
 
 const SNAPSHOT_USAGE: &str = "wallora-snapshot WALLPAPER_DIR OUT.png [--assets DIR] [--width N] [--time SECONDS] [--no-scripts] [--simple] [--verbose] [--report FILE]";
-const REPORT_USAGE: &str = "wallora-report WALLPAPER_DIR [--out FILE] [--text]";
+const REPORT_USAGE: &str = "wallora-report WALLPAPER_DIR [--out FILE] [--text]\n       wallora-report --from SAVED.json [--out FILE] [--text]";
 
 #[derive(Default)]
 struct Args {
@@ -20,6 +20,7 @@ struct Args {
     image: Option<PathBuf>,
     assets: Option<PathBuf>,
     report: Option<PathBuf>,
+    from: Option<PathBuf>,
     width: Option<u32>,
     time: f32,
     text: bool,
@@ -50,6 +51,7 @@ impl Args {
                 Some("--") => positional = true,
                 Some("--out") if report_only => options.report = Some(value()?.into()),
                 Some("--text") if report_only => options.text = true,
+                Some("--from") if report_only => options.from = Some(value()?.into()),
                 Some("--report") if !report_only => options.report = Some(value()?.into()),
                 Some("--assets") if !report_only => options.assets = Some(value()?.into()),
                 Some("--width") if !report_only => {
@@ -75,6 +77,12 @@ impl Args {
             }
         }
         let mut paths = paths.into_iter();
+        if options.from.is_some() {
+            return match paths.next() {
+                Some(_) => Err("--from replaces the wallpaper directory".into()),
+                None => Ok(options),
+            };
+        }
         options.dir = paths.next().ok_or("wallpaper directory is required")?;
         if !report_only {
             options.image = Some(paths.next().ok_or("PNG output path is required")?);
@@ -112,13 +120,16 @@ pub fn main(reader: Reader) {
 }
 
 fn run(options: Args, reader: Reader) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(from) = &options.from {
+        return emit(&DiagnosticReport::load(from)?, &options);
+    }
     let report_only = matches!(reader, Reader::Report);
     let make_report = options.report.is_some() || report_only;
     let dir = &options.dir;
     let shared = if report_only {
         wallora_library::we_assets()
     } else {
-        options.assets
+        options.assets.clone()
     };
     let assets = Assets::for_wallpaper(dir, shared)?;
     let project: Project = from_slice(&std::fs::read(dir.join("project.json"))?)?;
@@ -266,16 +277,19 @@ fn run(options: Args, reader: Reader) -> Result<(), Box<dyn std::error::Error>> 
         let report = DiagnosticReport::collect(
             &source, &privacy, &assets, &machine, &sample, &user, &engine,
         );
-        if let Some(output) = options.report {
-            report.write(&output, options.text)?;
-        } else {
-            let stdout = io::stdout();
-            if options.text {
-                stdout.lock().write_all(report.text().as_bytes())?;
-            } else {
-                stdout.lock().write_all(report.json()?.as_bytes())?;
-            }
-        }
+        emit(&report, &options)?;
+    }
+    Ok(())
+}
+
+/// To `--out` (atomic, owner-only) or to the standard output.
+fn emit(report: &DiagnosticReport, options: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(output) = &options.report {
+        report.write(output, options.text)?;
+    } else if options.text {
+        io::stdout().lock().write_all(report.text().as_bytes())?;
+    } else {
+        io::stdout().lock().write_all(report.json()?.as_bytes())?;
     }
     Ok(())
 }
@@ -398,5 +412,24 @@ fn log_snapshot(
             preview.file_name().unwrap().to_string_lossy(),
             frames.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        Args::parse(args.iter().map(std::ffi::OsString::from), true)
+    }
+
+    #[test]
+    fn from_replaces_the_wallpaper_directory() {
+        let a = parse(&["--from", "saved.json", "--text"]).unwrap();
+        assert_eq!(a.from.as_deref(), Some(std::path::Path::new("saved.json")));
+        assert!(a.text);
+        assert!(parse(&["--from", "saved.json", "dir"]).is_err());
+        assert!(parse(&["--text"]).is_err());
+        assert!(Args::parse(["--from", "x", "dir", "out.png"].map(std::ffi::OsString::from), false).is_err());
     }
 }

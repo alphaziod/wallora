@@ -12,6 +12,7 @@ mod collections;
 mod filters;
 mod launch;
 mod props;
+mod report;
 mod settings;
 mod steam;
 mod steamcmd_guide;
@@ -456,17 +457,6 @@ fn build(app: &adw::Application) {
 
     // --- inspector ---
     let inspector = inspector();
-    {
-        // « Titre (numéro) » dans le presse-papiers, prêt à coller.
-        let (title, folder) = (inspector.title.clone(), inspector.folder.clone());
-        inspector.copy.connect_clicked(move |b| {
-            let id = Path::new(folder.text().as_str()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            b.clipboard().set_text(&format!("{} ({id})", title.text()));
-            b.set_label("Copié ✓");
-            let b = b.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || b.set_label("Copier le nom et le numéro"));
-        });
-    }
     let side = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&inspector_box(&inspector))
@@ -807,6 +797,22 @@ fn build(app: &adw::Application) {
                 refresh.set_visible(library);
             });
         }
+    }
+    {
+        // « Signaler un problème » : the report page takes the place of the library until « Bibliothèque ».
+        let chrome = [tabs.clone().upcast::<gtk::Widget>(), toggle.clone().upcast(), refresh.clone().upcast()];
+        let (pages2, chrome2) = (pages.clone(), chrome.clone());
+        let (widget, report) = report::page(move || {
+            pages2.set_visible_child_name("library");
+            chrome2.iter().for_each(|w| w.set_visible(true));
+        });
+        pages.add_named(&widget, Some("report"));
+        let (title, folder, pages) = (inspector.title.clone(), inspector.folder.clone(), pages.clone());
+        inspector.copy.connect_clicked(move |_| {
+            report.show(Path::new(folder.text().as_str()), &title.text());
+            pages.set_visible_child_name("report");
+            chrome.iter().for_each(|w| w.set_visible(false));
+        });
     }
     {
         // Subscribe to, or unsubscribe from, the wallpaper shown (unsubscribing asks first).
@@ -1172,8 +1178,8 @@ fn inspector() -> Inspector {
         meta: gtk::Label::builder().xalign(0.0).selectable(true).css_classes(["dim-label"]).build(),
         tags: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["caption"]).build(),
         copy: gtk::Button::builder()
-            .label("Copier le nom et le numéro")
-            .tooltip_text("Pour signaler un fond qui s'affiche mal")
+            .label("Signaler un problème")
+            .tooltip_text("Le rapport de diagnostic de ce fond, à relire puis copier dans ton signalement")
             .css_classes(["flat"])
             .halign(gtk::Align::Start)
             .build(),

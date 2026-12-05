@@ -6,6 +6,8 @@ Le rapport indique comment Wallora a chargé un fond et où le moteur a placé s
 
 ## Créer et retrouver un rapport
 
+Dans l'appli, choisissez un fond puis **Signaler un problème** dans le panneau de détails. La page affiche tout le rapport en texte avant que quoi que ce soit ne quitte la machine. **Copier le rapport** le met dans le presse-papiers ; **Copier le nom et le numéro** ne copie que le titre et le numéro Workshop. La page prend le rapport de la dernière lecture s'il existe. Sinon elle en calcule un hors écran, sans vos écrans : appliquez le fond une minute puis rouvrez la page pour le rapport complet.
+
 Les lecteurs GNOME, X11 et layer-shell enregistrent le rapport après la première image présentée. Ils l'actualisent au plus une fois par minute pendant la lecture, puis à l'arrêt propre, y compris sur SIGINT et SIGTERM. Un arrêt forcé peut laisser la dernière mise à jour terminée dans le cache.
 
 Le chemin est `$XDG_CACHE_HOME/wallora/reports/<id>.json`. Par défaut, il s'agit de `~/.cache/wallora/reports/<id>.json`. Le nom du dossier identifie le rapport du fond. Chaque écriture réussie remplace le fichier précédent de manière atomique. Seul le propriétaire du nouveau fichier peut le lire et le modifier.
@@ -15,6 +17,12 @@ Le chemin est `$XDG_CACHE_HOME/wallora/reports/<id>.json`. Par défaut, il s'agi
 ```sh
 wallora-report /chemin/du/fond --out rapport.json
 wallora-report /chemin/du/fond --text --out rapport.txt
+```
+
+`--from` lit un rapport enregistré à la place d'un fond, le repasse dans l'assainisseur et l'affiche, par exemple en texte :
+
+```sh
+wallora-report --from ~/.cache/wallora/reports/<id>.json --text
 ```
 
 Ajoutez `--report` à la commande de capture hors écran pour documenter la géométrie exacte de l'image. Le workspace compile les deux commandes. Vous pouvez aussi les compiler avec `cargo build --release -p wallora-report`.
