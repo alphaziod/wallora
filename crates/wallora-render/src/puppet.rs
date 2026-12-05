@@ -161,7 +161,7 @@ fn bones(model: &Model, layers: &[AnimationLayer], user: &UserValues, time: f32)
     // The animation played: the first visible layer (blending several layers comes later).
     let playing = layers.iter().find(|l| l.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true)).and_then(|l| {
         let a = model.animations.iter().find(|a| a.id == l.animation)?;
-        Some((a, frame_at(a, time, l.rate.unwrap_or(1.0) as f32)))
+        Some((a, frame_at(a, time, l.rate.as_ref().and_then(|r| r.f32(user)).unwrap_or(1.0))))
     });
 
     let mut rest = vec![IDENTITY; bones.len()];

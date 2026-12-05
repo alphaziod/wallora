@@ -844,7 +844,16 @@ impl<'a> Frame<'a> {
         engine.insert("g_Color".into(), q.color[..3].to_vec());
         engine.insert("g_Alpha".into(), vec![q.color[3]]);
         let (hw, hh) = (q.size[0] / 2.0, q.size[1] / 2.0);
-        let [u0, v0, u1, v1] = uv;
+        // Sprite-sheet shaders (combo SPRITESHEET) place the frame themselves from these uniforms,
+        // with texture coordinates over the whole quad.
+        let sprite = effected.is_none() && q.combos.iter().any(|(k, &v)| k.eq_ignore_ascii_case("spritesheet") && v != 0);
+        let [u0, v0, u1, v1] = if sprite {
+            engine.insert("g_Texture0Translation".into(), vec![uv[0], uv[1]]);
+            engine.insert("g_Texture0Rotation".into(), vec![uv[2] - uv[0], 0.0, 0.0, uv[3] - uv[1]]);
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            uv
+        };
         let corner = |x: f32, y: f32, u: f32, v: f32| MatVertex { position: [x, y, 0.0], texcoord: [u, v], color: [1.0; 4] };
         let verts = [corner(-hw, -hh, u0, v1), corner(hw, -hh, u1, v1), corner(hw, hh, u1, v0), corner(-hw, -hh, u0, v1), corner(hw, hh, u1, v0), corner(-hw, hh, u0, v0)];
         let mut textures = BTreeMap::new();

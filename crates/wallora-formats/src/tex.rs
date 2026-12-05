@@ -228,20 +228,24 @@ impl<'a> Texture<'a> {
         }
 
         let animation = if flags & flags::ANIMATED != 0 && !r.is_empty() {
-            let version = expect_version(&mut r, "TEXS", &[2, 3])?;
+            let version = expect_version(&mut r, "TEXS", &[1, 2, 3])?;
             let count = r.u32()?;
             let cell = if version >= 3 { Some((r.u32()?, r.u32()?)) } else { None };
             let mut frames = Vec::with_capacity(count.min(65_536) as usize);
+            // TEXS0001 (older GIF scenes) stores the rectangle in whole pixels, later versions in floats.
+            let num = |r: &mut Reader| -> Result<f32> { if version == 1 { Ok(r.u32()? as f32) } else { r.f32() } };
             for _ in 0..count {
+                let image = r.u32()?;
+                let duration = r.f32()?;
                 frames.push(Frame {
-                    image: r.u32()?,
-                    duration: r.f32()?,
-                    x: r.f32()?,
-                    y: r.f32()?,
-                    width: r.f32()?,
-                    skew_x: r.f32()?,
-                    skew_y: r.f32()?,
-                    height: r.f32()?,
+                    image,
+                    duration,
+                    x: num(&mut r)?,
+                    y: num(&mut r)?,
+                    width: num(&mut r)?,
+                    skew_x: num(&mut r)?,
+                    skew_y: num(&mut r)?,
+                    height: num(&mut r)?,
                 });
             }
             Some(Animation { version, cell, frames })

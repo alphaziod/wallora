@@ -303,10 +303,12 @@ pub struct AnimationLayer {
     pub animation: u32,
     #[serde(default)]
     pub additive: bool,
+    /// Weight of the layer; may be bound to a user property (`{"user": …, "value": 0.3}`).
     #[serde(default)]
-    pub blend: Option<f64>,
+    pub blend: Option<Live>,
+    /// Playback speed; may be bound to a user property.
     #[serde(default)]
-    pub rate: Option<f64>,
+    pub rate: Option<Live>,
     #[serde(default)]
     pub visible: Option<Live>,
 }

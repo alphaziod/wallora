@@ -9,6 +9,9 @@ pub struct Assets {
     dirs: Vec<PathBuf>,
     /// Files made up in memory (the scene built for a video wallpaper); looked up first.
     virtual_files: std::collections::HashMap<String, Vec<u8>>,
+    /// The scene's own name when it is not `scene.json` (project `file`, e.g. `gifscene.json`):
+    /// `get("scene.json")` returns it.
+    scene_file: Option<String>,
 }
 
 /// Texture name of a video file played as a texture (`VIDEO_FILE` + absolute path).
@@ -17,9 +20,15 @@ pub const VIDEO_FILE: &str = "\0file:";
 impl Assets {
     /// `wallpaper`: a `scene.pkg` file or an extracted folder; `shared`: the application's `assets/` folder.
     pub fn open(wallpaper: impl Into<PathBuf>, shared: Option<PathBuf>) -> std::io::Result<Self> {
+        Self::open_scene(wallpaper, "scene.json", shared)
+    }
+
+    /// Like `open`, for a scene named `scene_file` (its package: the same name in `.pkg`).
+    fn open_scene(wallpaper: impl Into<PathBuf>, scene_file: &str, shared: Option<PathBuf>) -> std::io::Result<Self> {
         let wallpaper = wallpaper.into();
+        let pkg = std::path::Path::new(scene_file).with_extension("pkg");
         let (package, mut dirs) = if wallpaper.is_dir() {
-            match Package::open(wallpaper.join("scene.pkg")) {
+            match Package::open(wallpaper.join(&pkg)) {
                 Ok(p) => (Some(p), vec![]),
                 Err(_) => (None, vec![wallpaper]),
             }
@@ -28,7 +37,12 @@ impl Assets {
             (Some(p), vec![])
         };
         dirs.extend(shared);
-        Ok(Self { package, dirs, virtual_files: Default::default() })
+        let mut this = Self { package, dirs, virtual_files: Default::default(), scene_file: None };
+        if let Some(fixed) = this.get(scene_file).and_then(|b| auto_projection(&b)) {
+            this.virtual_files.insert(scene_file.to_string(), fixed);
+        }
+        this.scene_file = (scene_file != "scene.json").then(|| scene_file.to_string());
+        Ok(this)
     }
 
     /// Opens any wallpaper folder: a video wallpaper gets its one-layer scene (see `video`).
@@ -36,11 +50,13 @@ impl Assets {
         let dir = dir.into();
         let project: Option<wallora_scene::Project> =
             std::fs::read(dir.join("project.json")).ok().and_then(|b| wallora_scene::from_slice(&b).ok());
-        if let Some(p) = project.filter(|p| p.kind.eq_ignore_ascii_case("video") && !p.file.is_empty()) {
+        if let Some(p) = project.as_ref().filter(|p| p.kind.eq_ignore_ascii_case("video") && !p.file.is_empty()) {
             let st = crate::video::Stream::open(dir.join(&p.file)).map_err(std::io::Error::other)?;
             return Ok(Self::video(&dir, &p.file, st.size(), shared));
         }
-        Self::open(dir, shared)
+        // Scenes are usually scene.json in scene.pkg; older ones name theirs (gifscene.json).
+        let scene = project.as_ref().map(|p| p.file.as_str()).filter(|f| f.ends_with(".json")).unwrap_or("scene.json");
+        Self::open_scene(dir, scene, shared)
     }
 
     /// A video wallpaper (`project.json` of type video, its `file` an MP4/WebM next to it): a scene
@@ -65,10 +81,14 @@ impl Assets {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string().into_bytes()))
         .collect();
-        Self { package: None, dirs: shared.into_iter().collect(), virtual_files }
+        Self { package: None, dirs: shared.into_iter().collect(), virtual_files, scene_file: None }
     }
 
     pub fn get(&self, path: &str) -> Option<Cow<'_, [u8]>> {
+        let path = match &self.scene_file {
+            Some(f) if path == "scene.json" => f.as_str(),
+            _ => path,
+        };
         if let Some(b) = self.virtual_files.get(path) {
             return Some(Cow::Borrowed(b));
         }
@@ -80,5 +100,36 @@ impl Assets {
 
     pub fn json(&self, path: &str) -> Option<serde_json::Value> {
         wallora_scene::from_slice(&self.get(path)?).ok()
+    }
+}
+
+/// `"orthogonalprojection": {"auto": true}` (scenes made by Wallpaper Engine's GIF import): the
+/// scene is the size of its picture, which the import centres, so twice the first layer's origin.
+/// Returns the scene with that width and height written in, or None when nothing is to change.
+fn auto_projection(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut scene: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).ok()?;
+    let proj = scene.get("general")?.get("orthogonalprojection")?;
+    if proj.get("auto").and_then(|v| v.as_bool()) != Some(true) || proj.get("width").is_some() {
+        return None;
+    }
+    let origin = scene.get("objects")?.as_array()?.first()?.get("origin")?.as_str()?.to_string();
+    let mut it = origin.split_whitespace().filter_map(|v| v.parse::<f64>().ok());
+    let (x, y) = (it.next()?, it.next()?);
+    let (w, h) = ((2.0 * x).round() as u64, (2.0 * y).round() as u64);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    scene["general"]["orthogonalprojection"] = serde_json::json!({"width": w, "height": h});
+    Some(scene.to_string().into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn auto_projection_is_twice_the_centred_picture() {
+        let s = br#"{"general":{"orthogonalprojection":{"auto":true}},"objects":[{"origin":"240.000 150.000 0.000"}]}"#;
+        let v: serde_json::Value = serde_json::from_slice(&super::auto_projection(s).unwrap()).unwrap();
+        assert_eq!(v["general"]["orthogonalprojection"], serde_json::json!({"width": 480, "height": 300}));
+        assert!(super::auto_projection(br#"{"general":{"orthogonalprojection":{"width":1920,"height":1080}},"objects":[]}"#).is_none());
     }
 }

@@ -237,13 +237,51 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
         let (width, height, rgba) = crate::video::Video::from_bytes(&data)?.frame_at(time as f64)?;
         return Ok(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
     }
-    let (width, height, rgba) = match t.encoding {
-        Encoding::Raw => (mip.width, mip.height, mip.rgba(t.format).map_err(|e| e.to_string())?),
-        Encoding::FreeImage(_) => {
-            let data = mip.data().map_err(|e| e.to_string())?;
-            let img = image::load_from_memory(&data).map_err(|e| e.to_string())?.to_rgba8();
-            (img.width(), img.height(), img.into_raw())
+    let decode = |mip: &wallora_formats::tex::Mip<'_>| -> Result<(u32, u32, Vec<u8>), String> {
+        Ok(match t.encoding {
+            Encoding::Raw => (mip.width, mip.height, mip.rgba(t.format).map_err(|e| e.to_string())?),
+            Encoding::FreeImage(_) => {
+                let data = mip.data().map_err(|e| e.to_string())?;
+                let img = image::load_from_memory(&data).map_err(|e| e.to_string())?.to_rgba8();
+                (img.width(), img.height(), img.into_raw())
+            }
+        })
+    };
+    let (sheet_w, sheet_h, first) = decode(mip)?;
+    // An animation spread over several sheets (GIF imports: one image per sheet, each frame names
+    // its sheet): the sheets are laid out in a grid in one picture, top to bottom then left to
+    // right, within the GPU's size limit; frames of sheets that do not fit are left out.
+    let wanted = t.animation.as_ref().map_or(1, |a| a.frames.iter().map(|f| f.image as usize + 1).max().unwrap_or(1)).min(t.images.len());
+    let per_column = (MAX_SIDE / sheet_h.max(1)).max(1) as usize;
+    let columns = wanted.div_ceil(per_column).min((MAX_SIDE / sheet_w.max(1)).max(1) as usize);
+    let sheets = wanted.min(per_column * columns);
+    let rows = sheets.min(per_column);
+    let (width, height) = (sheet_w * columns as u32, sheet_h * rows as u32);
+    let place = |i: usize| ((i / per_column) as u32 * sheet_w, (i % per_column) as u32 * sheet_h);
+    let mut placed = 1;
+    let rgba = if sheets == 1 {
+        first
+    } else {
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        let mut copy = |i: usize, px: &[u8]| {
+            let (x0, y0) = place(i);
+            for row in 0..sheet_h as usize {
+                let src = &px[row * sheet_w as usize * 4..][..sheet_w as usize * 4];
+                let at = ((y0 as usize + row) * width as usize + x0 as usize) * 4;
+                rgba[at..at + src.len()].copy_from_slice(src);
+            }
+        };
+        copy(0, &first);
+        for (i, img) in t.images.iter().enumerate().take(sheets).skip(1) {
+            let Some(m) = img.first() else { break };
+            let (w, h, px) = decode(m)?;
+            if w != sheet_w || h != sheet_h {
+                break;
+            }
+            copy(i, &px);
+            placed += 1;
         }
+        rgba
     };
     let (iw, ih) = t.image_size;
     let mut uv = [0.0, 0.0, (iw as f32 / width as f32).min(1.0), (ih as f32 / height as f32).min(1.0)];
@@ -254,9 +292,12 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
         .map(|a| {
             a.frames
                 .iter()
+                .filter(|f| (f.image as usize) < placed)
                 .map(|f| {
                     let (w, h) = (width as f32, height as f32);
-                    ([f.x / w, f.y / h, (f.x + f.width) / w, (f.y + f.height) / h], f.duration)
+                    let (sx, sy) = place(f.image as usize);
+                    let (x, y) = (f.x + sx as f32, f.y + sy as f32);
+                    ([x / w, y / h, (x + f.width) / w, (y + f.height) / h], f.duration)
                 })
                 .collect()
         })
@@ -269,6 +310,25 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
 }
 
 const WHITE: &str = "\0white";
+
+/// Largest picture side the sheets of an animation are combined into (common GPU limit).
+const MAX_SIDE: u32 = 16_384;
+
+/// The sprite-sheet frame shown at `time` seconds (the animation loops); None for a still image.
+fn frame_at(frames: &[([f32; 4], f32)], time: f32) -> Option<[f32; 4]> {
+    let total: f32 = frames.iter().map(|f| f.1.max(0.0)).sum();
+    if total <= 0.0 {
+        return frames.first().map(|f| f.0);
+    }
+    let mut t = time.rem_euclid(total);
+    for f in frames {
+        if t < f.1 {
+            return Some(f.0);
+        }
+        t -= f.1.max(0.0);
+    }
+    frames.last().map(|f| f.0)
+}
 
 /// A value kept in `Object::other`, with its user binding resolved.
 fn other(o: &Object, key: &str, user: &UserValues) -> Option<Json> {
@@ -800,7 +860,7 @@ impl Layers {
             let obj = |k: &str| -> BTreeMap<String, Json> {
                 pass.get(k).and_then(Json::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default()
             };
-            let uv = cache.images[image].uv;
+            let uv = frame_at(&cache.images[image].frames, time).unwrap_or(cache.images[image].uv);
             let puppet = model.get("puppet").and_then(Json::as_str).and_then(|p| {
                 let mdl = cache.model(assets, p)?;
                 let img = &cache.images[image];
