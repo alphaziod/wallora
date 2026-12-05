@@ -102,11 +102,19 @@ t "plus, si tu veux, la sélection du développeur : $dev_n fonds ($(mb dev) Go)
 t "Ils iront dans : $DEST" "They go to: $DEST"
 
 say "Ce qu'il faut" "What you need"
-t "1. Un compte Steam qui possède Wallpaper Engine (le Workshop ne s'ouvre qu'à ses propriétaires)." \
-  "1. A Steam account that owns Wallpaper Engine (its Workshop only opens to owners)."
+t "1. Un compte Steam (sans compte, Steam refuse le téléchargement : vérifié)." \
+  "1. A Steam account (without one, Steam refuses the download: checked)."
+t "   Wallpaper Engine installé est conseillé : ses fichiers communs (shaders) servent aux fonds « scène » ; sans eux, seuls les fonds vidéo s'affichent." \
+  "   Wallpaper Engine installed is advised: its shared files (shaders) are used by \"scene\" wallpapers; without them only video wallpapers show."
 t "2. steamcmd, l'outil de téléchargement officiel de Valve (installé ci-dessous si absent)." \
   "2. steamcmd, Valve's official download tool (installed below if missing)."
 t "3. curl ou wget, et tar (presque toujours déjà là)." "3. curl or wget, and tar (almost always there already)."
+found_assets=0
+for a in "${WALLORA_ASSETS:-}" "$DATA/assets" "$HOME/.local/share/Steam/steamapps/common/wallpaper_engine/assets" "$HOME/.steam/steam/steamapps/common/wallpaper_engine/assets"; do
+	[ -n "$a" ] && [ -d "$a/shaders" ] && { found_assets=1; break; }
+done
+[ "$found_assets" = 1 ] || t "⚠ Fichiers de Wallpaper Engine introuvables sur ce PC : les fonds « scène » de la base resteront noirs ou incomplets dans Wallora." \
+	"⚠ Wallpaper Engine's files not found on this PC: the base's \"scene\" wallpapers will stay black or incomplete in Wallora."
 ask "On continue ?" "Continue?" o || exit 0
 
 # ---- steamcmd ----
