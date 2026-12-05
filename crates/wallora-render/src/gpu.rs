@@ -564,6 +564,7 @@ impl<'a> Frame<'a> {
         mut engine: HashMap<String, Vec<f32>>,
         verts: &[MatVertex; 6],
         format: wgpu::TextureFormat,
+        effect_px: Option<(f32, f32)>,
     ) -> bool {
         let Some(assets) = self.assets else { return false };
         let bound: Vec<u32> = textures.keys().copied().collect();
@@ -595,6 +596,21 @@ impl<'a> Frame<'a> {
             all.insert(s, b);
         }
         let Ok(m) = &*material else { return false };
+        // Effect passes that go through the matrix get the quad in pixels of the target, centred,
+        // y up, as in WE: shaders reading `a_Position` themselves (raymarchers) see pixels.
+        // Passes writing raw `a_Position` keep the clip-space quad.
+        let mut px_verts = *verts;
+        if let Some((w, h)) = effect_px.filter(|_| m.uses_mvp) {
+            for v in &mut px_verts {
+                v.position[0] *= w / 2.0;
+                v.position[1] *= h / 2.0;
+            }
+            let mut mvp = IDENTITY;
+            mvp[0] = 2.0 / w;
+            mvp[5] = 2.0 / h;
+            engine.insert("g_ModelViewProjectionMatrix".into(), mvp.to_vec());
+        }
+        let verts = &px_verts;
         let d = &self.gpu.device;
         let names: Vec<(String, String)> = all.keys().map(|s| (format!("g_Texture{s}Resolution"), format!("g_Texture{s}Texel"))).collect();
         let mut owned: HashMap<String, Vec<f32>> = HashMap::new();
@@ -678,6 +694,7 @@ impl<'a> Frame<'a> {
             engine,
             &fullscreen(),
             dst.format,
+            Some((dst.size.0 as f32, dst.size.1 as f32)),
         );
         self.gpu.queue.submit([enc.finish()]);
         ok
@@ -907,7 +924,7 @@ impl<'a> Frame<'a> {
             textures.insert(4, copy.bound());
             _scene_copy = copy;
         }
-        if self.material(&mut enc, &target.view, false, shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts, FORMAT) {
+        if self.material(&mut enc, &target.view, false, shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts, FORMAT, None) {
             self.report.material_draws += 1;
         } else {
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);

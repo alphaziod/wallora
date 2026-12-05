@@ -537,9 +537,11 @@ pub fn compile(
 ) -> Result<Program, String> {
     match compile_with(vertex, fragment, include, combos, false, false) {
         // A store of a wider vector (HLSL truncates): retry with explicit truncation.
-        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") => compile_with(vertex, fragment, include, combos, true, false).map_err(|e2| format!("{e} (retried with truncation: {e2})")),
-        // lerp of mixed sizes (`mix(v4, v3, t)`): retry with the HLSL overloads.
-        Err(e) if e.contains("Unknown function 'mix'") => compile_with(vertex, fragment, include, combos, false, true).map_err(|_| e),
+        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") || e.contains("InvalidReturnType") => compile_with(vertex, fragment, include, combos, true, false).map_err(|e2| format!("{e} (retried with truncation: {e2})")),
+        // lerp of mixed sizes (`mix(v4, v3, t)`): retry with the HLSL overloads, then also truncating.
+        Err(e) if e.contains("Unknown function 'mix'") => compile_with(vertex, fragment, include, combos, false, true)
+            .or_else(|e2| compile_with(vertex, fragment, include, combos, true, true).map_err(|e3| format!("{e2}; then truncating: {e3}")))
+            .map_err(|e2| format!("{e} (retried with HLSL lerp: {e2})")),
         r => r,
     }
 }
@@ -618,6 +620,28 @@ pub fn narrow_mixed(text: &str) -> String {
             if wider(&c[4], &c[1]) { format!("vec{}({}){}wl_tr{}({}){}", &c[1], &c[2], &c[3], &c[1], &c[4], &c[5]) } else { c[0].to_string() }
         })
         .into_owned()
+}
+
+/// `spectrum[i / 4][i % 4]` on a uniform `float` array: in HLSL each element fills a 16-byte
+/// register, the second index picks a component of it and components 1–3 are padding (0).
+/// Becomes `spectrum[int(i / 4)]` when the component is 0, else 0; `%` on floats is `mod`.
+pub fn scalar_component_index(text: &str) -> String {
+    let decl = rx(r"(?m)^\s*uniform\s+float\s+([A-Za-z_]\w*)\s*\[\s*\d+\s*\]");
+    let names: Vec<String> = decl.captures_iter(text).map(|c| c[1].to_string()).collect();
+    let mut t = text.to_string();
+    for name in names {
+        let re = rx(&format!(r"\b{name}\s*\[([^\[\]]+)\]\s*\[([^\[\]]+)\]"));
+        t = re
+            .replace_all(&t, |c: &regex::Captures| {
+                let comp = match c[2].split_once('%') {
+                    Some((a, b)) => format!("mod(float({}), float({}))", a.trim(), b.trim()),
+                    None => format!("float({})", c[2].trim()),
+                };
+                format!("({name}[int({})] * float(int({comp}) == 0))", c[1].trim())
+            })
+            .into_owned();
+    }
+    t
 }
 
 /// HLSL indexes arrays with floats (`left[i]` for a float `i`); GLSL wants an integer.
@@ -703,14 +727,46 @@ pub fn scalar_swizzles(text: &str) -> String {
         .into_owned()
 }
 
+/// HLSL truncates the value returned by a `float`/`vecN` function (`vec3 f() { vec4 c; return c; }`):
+/// `return name;` of a local declared wider is wrapped. Other returns are left alone (wrapping every
+/// one upsets naga in the engine's `ApplyBlending`).
+pub fn truncate_returns(text: &str) -> String {
+    let def = rx(r"\b(float|vec[234])\s+[A-Za-z_]\w*\s*\([^()]*\)\s*\{");
+    let ret = rx(r"\breturn\s+([A-Za-z_]\w*)\s*;");
+    let local = rx(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,]");
+    let size = |ty: &str| if ty == "float" { 1 } else { ty[3..].parse().unwrap_or(1) };
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for m in def.find_iter(text) {
+        if m.start() < last {
+            continue;
+        }
+        let k: usize = size(text[m.start()..].split_whitespace().next().unwrap_or("float"));
+        let end = body_end(text, m.end());
+        let body = &text[m.end()..end];
+        let locals: std::collections::HashMap<String, usize> = local.captures_iter(body).map(|c| (c[2].to_string(), size(&c[1]))).collect();
+        out.push_str(&text[last..m.end()]);
+        out.push_str(&ret.replace_all(body, |c: &regex::Captures| match locals.get(&c[1]) {
+            Some(&n) if n > k => format!("return wl_tr{k}({});", &c[1]),
+            _ => c[0].to_string(),
+        }));
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 pub fn truncate_stores(text: &str) -> String {
+    let text = &truncate_returns(text);
     let n = |ty: &str| match ty {
         "float" => 1,
         t => t[3..].parse::<usize>().unwrap_or(1),
     };
-    let decl = rx(r"\b(float|vec[234])(\s+[A-Za-z_]\w*\s*)=([^;{}]+);");
+    // Constants keep their initialiser: a call is not a constant expression.
+    let decl = rx(r"(\bconst\s+)?\b(float|vec[234])(\s+[A-Za-z_]\w*\s*)=([^;{}]+);");
+    let declared = rx(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,)]");
     let mut types = std::collections::HashMap::new();
-    for c in rx(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,)]").captures_iter(text) {
+    for c in declared.captures_iter(text) {
         types.insert(c[2].to_string(), n(&c[1]));
     }
     let top_comma = |e: &str| {
@@ -727,15 +783,19 @@ pub fn truncate_stores(text: &str) -> String {
     };
     let t = decl
         .replace_all(text, |c: &regex::Captures| {
-            if top_comma(&c[3]) {
+            if c.get(1).is_some() || top_comma(&c[4]) {
                 return c[0].to_string();
             }
-            let k = n(&c[1]);
-            format!("{}{}= wl_tr{}({});", &c[1], &c[2], k, narrow_operands(c[3].trim(), k, &types))
+            let k = n(&c[2]);
+            format!("{}{}= wl_tr{}({});", &c[2], &c[3], k, narrow_operands(c[4].trim(), k, &types))
         })
         .into_owned();
+    // The size of an assigned name is the one of its nearest declaration above: a `vec4 col` in one
+    // function and a `vec3 col` in another are two variables.
+    let decls: Vec<(usize, String, usize)> = declared.captures_iter(&t).map(|c| (c.get(0).map_or(0, |m| m.start()), c[2].to_string(), n(&c[1]))).collect();
+    let size_at = |name: &str, at: usize| decls.iter().rev().find(|(p, d, _)| *p < at && d == name).map(|(_, _, k)| *k);
     let t = rx(r"(?m)^(\s*)([A-Za-z_]\w*)(\s*)=([^=][^;]*);")
-        .replace_all(&t, |c: &regex::Captures| match types.get(&c[2]) {
+        .replace_all(&t, |c: &regex::Captures| match size_at(&c[2], c.get(0).map_or(0, |m| m.start())) {
             Some(k) if !top_comma(&c[4]) => format!("{}{}{}= wl_tr{}({});", &c[1], &c[2], &c[3], k, c[4].trim()),
             _ => c[0].to_string(),
         })
@@ -814,6 +874,7 @@ fn compile_with(
         let t = copy_uniform_arrays(&t);
         let t = int_loops(&t);
         let t = scalar_swizzles(&t);
+        let t = scalar_component_index(&t);
         let t = float_indices(&t);
         let t = widen_overloads(&t);
         let t = bool_arithmetic(&t);
@@ -871,6 +932,14 @@ mod tests {
         assert_eq!(super::bool_arithmetic("x.x += e - s < 0.0;"), "x.x += float(e - s < 0.0);");
         assert_eq!(super::bool_arithmetic("b *= x > 0.0 && y < 1.0;"), "b *= float(x > 0.0 && y < 1.0);");
         assert_eq!(super::bool_arithmetic("for (i = 0; i < n; i += 2) x = a < b;"), "for (i = 0; i < n; i += 2) x = a < b;");
+        assert_eq!(
+            super::scalar_component_index("uniform float a[64];\nx = a[i / 4][i % 4];"),
+            "uniform float a[64];\nx = (a[int(i / 4)] * float(int(mod(float(i), float(4))) == 0));"
+        );
+        assert_eq!(
+            super::truncate_returns("vec3 f(vec2 u) { vec4 c = vec4(0.); vec3 d; if (u.x > 0.) { return c; } return d; }"),
+            "vec3 f(vec2 u) { vec4 c = vec4(0.); vec3 d; if (u.x > 0.) { return wl_tr3(c); } return d; }"
+        );
         assert_eq!(super::int_conditions("m = 0 ? 1 - m : m; if (1) x = 2;"), "m = (0 != 0) ? 1 - m : m; if (1 != 0) x = 2;");
     }
 }

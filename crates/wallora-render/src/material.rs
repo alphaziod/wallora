@@ -27,6 +27,8 @@ pub struct Material {
     pub slots: Vec<u32>,
     /// Uniform annotations: default values and the material names that set them.
     pub uniforms: HashMap<String, Json>,
+    /// The vertex shader places its quad with `g_ModelViewProjectionMatrix` (not raw `a_Position`).
+    pub uses_mvp: bool,
 }
 
 /// Parses an annotation default or a material value: number, bool or "x y z" string.
@@ -85,6 +87,8 @@ impl Material {
             eprintln!("==== {shader}.vert\n{}\n==== {shader}.frag\n{}", program.vertex.glsl, program.fragment.glsl);
         }
         let t_translate = t0.elapsed();
+        // Declared once in the uniform block; a second mention is a use in the code.
+        let uses_mvp = program.vertex.glsl.matches("g_ModelViewProjectionMatrix").count() > 1;
         // Vertex inputs: only the attributes we provide.
         let mut attrs = Vec::new();
         let mut loc = 0;
@@ -210,6 +214,7 @@ impl Material {
             fragment_block,
             slots,
             uniforms: program.annotations.uniforms,
+            uses_mvp,
         })
     }
 
