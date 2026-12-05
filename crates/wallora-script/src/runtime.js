@@ -321,13 +321,13 @@ const thisScene = {
 // A script as a plain function: ES `import` / `export` rewritten (no module loader needed).
 function __compile(src) {
 	let s = String(src);
-	s = s.replace(/import\s+\*\s+as\s+(\w+)\s+from\s+['"](\w+)['"];?/g, (m, name, mod) => `const ${name} = __modules[${JSON.stringify(mod)}];`);
-	s = s.replace(/import\s*\{([^}]*)\}\s*from\s+['"](\w+)['"];?/g, (m, names, mod) =>
+	s = s.replace(/import\s*\*\s*as\s+([\w$]+)\s+from\s*['"](\w+)['"];?/g, (m, name, mod) => `const ${name} = __modules[${JSON.stringify(mod)}];`);
+	s = s.replace(/import\s*\{([^}]*)\}\s*from\s*['"](\w+)['"];?/g, (m, names, mod) =>
 		`const {${names.replace(/\s+as\s+/g, ': ')}} = __modules[${JSON.stringify(mod)}];`);
-	s = s.replace(/import\s+(\w+)\s+from\s+['"](\w+)['"];?/g, (m, name, mod) => `const ${name} = __modules[${JSON.stringify(mod)}];`);
+	s = s.replace(/import\s+([\w$]+)\s+from\s*['"](\w+)['"];?/g, (m, name, mod) => `const ${name} = __modules[${JSON.stringify(mod)}];`);
 	const names = [];
-	s = s.replace(/export\s+(async\s+)?function\s*\*?\s*(\w+)/g, (m, a, n) => { names.push(n); return `${a || ''}function ${n}`; });
-	s = s.replace(/export\s+(let|var|const|class)\s+(\w+)/g, (m, kw, n) => { names.push(n); return `${kw} ${n}`; });
+	s = s.replace(/export\s+(async\s+)?function\s*\*?\s*([\w$]+)/g, (m, a, n) => { names.push(n); return `${a || ''}function ${n}`; });
+	s = s.replace(/export\s+(let|var|const|class)\s+([\w$]+)/g, (m, kw, n) => { names.push(n); return `${kw} ${n}`; });
 	s = s.replace(/export\s+default\s+/g, 'var __default = ');
 	const exportsObj = names.map(n => `${JSON.stringify(n)}: (typeof ${n} === 'undefined' ? undefined : ${n})`).join(', ');
 	// Getters keep `let` exports live; functions are captured.

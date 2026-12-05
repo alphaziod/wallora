@@ -461,6 +461,16 @@ mod tests {
     }
 
     #[test]
+    fn minified_imports_and_exports() {
+        let mut scene: Scene = serde_json::from_str(
+            r#"{"objects": [{"id": 1, "name": "a", "origin": {"value": "10 20 0", "script": "import*as $m from'WEMath';export function update($v){$v.x+=5;return $v;}"}}]}"#,
+        )
+        .unwrap();
+        let out = apply(&mut scene, &UserValues::new(), &Options::default());
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+    }
+
+    #[test]
     fn runaway_script_is_stopped() {
         let mut scene: Scene = serde_json::from_str(
             r#"{"objects": [{"id": 1, "name": "a", "visible": {"value": true, "script": "export function update(v) { while (true) {} }"}}]}"#,
