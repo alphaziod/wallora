@@ -124,20 +124,30 @@ pub struct ShellWindow {
     pub maximized: bool,
     pub fullscreen: bool,
     pub focused: bool,
+    /// Above every other window of its screen (the extension lists them bottom to top).
+    pub on_top: bool,
     pub pid: u32,
     /// X11 class / Wayland app id, lower case.
     pub names: Vec<String>,
 }
 
+/// What the Wallora GNOME extension sees: the windows of the active workspace, and whether the
+/// overview is open (the wallpaper then shows behind every window).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShellState {
+    pub windows: Vec<ShellWindow>,
+    pub overview: bool,
+}
+
 /// The windows on the active workspace, from the Wallora GNOME extension
 /// (`org.wallora.Shell.GetState`). None when the extension is not running.
-pub fn shell_windows(bus: &str, screens: &[Screen]) -> Option<Vec<ShellWindow>> {
+pub fn shell_windows(bus: &str, screens: &[Screen]) -> Option<ShellState> {
     let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
     let state: Value = serde_json::from_str(v["data"].get(0)?.as_str()?).ok()?;
     parse_shell_state(&state, screens)
 }
 
-fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<Vec<ShellWindow>> {
+fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<ShellState> {
     // Monitor index → connector, through the logical geometry both sides give.
     let connector_of = |index: u64| -> Option<String> {
         let m = state["monitors"].as_array()?.iter().find(|m| m["index"].as_u64() == Some(index))?;
@@ -152,11 +162,20 @@ fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<Vec<ShellWindo
             maximized: w["maximized"].as_bool().unwrap_or(false),
             fullscreen: w["fullscreen"].as_bool().unwrap_or(false),
             focused: w["focused"].as_bool().unwrap_or(false),
+            on_top: false,
             pid: w["pid"].as_u64().unwrap_or(0) as u32,
             names,
         });
     }
-    Some(out)
+    // The last window of each screen is the one on top.
+    let mut seen = Vec::new();
+    for w in out.iter_mut().rev() {
+        if !seen.contains(&w.connector) {
+            w.on_top = true;
+            seen.push(w.connector.clone());
+        }
+    }
+    Some(ShellState { windows: out, overview: state["overview"].as_bool().unwrap_or(false) })
 }
 
 /// GNOME's pointer theme and size (`org.gnome.desktop.interface`).
@@ -299,6 +318,16 @@ mod tests {
         )
         .unwrap();
         let w = parse_shell_state(&state, &s).unwrap();
-        assert_eq!(w, [ShellWindow { connector: Some("DP-2".into()), maximized: true, focused: true, pid: 42, names: vec!["steam".into()], ..Default::default() }]);
+        assert_eq!(w.windows, [ShellWindow { connector: Some("DP-2".into()), maximized: true, focused: true, on_top: true, pid: 42, names: vec!["steam".into()], ..Default::default() }]);
+        assert!(!w.overview);
+        // Bottom to top: the fullscreen game under a terminal is not on top; the overview is open.
+        let state: Value = serde_json::from_str(
+            r#"{"monitors":[{"index":0,"x":0,"y":360,"width":2048,"height":1152,"scale":1.25}],
+               "windows":[{"monitor":0,"fullscreen":true,"wmclass":"osu!"},{"monitor":0,"maximized":true,"wmclass":"Alacritty"}],"overview":true}"#,
+        )
+        .unwrap();
+        let w = parse_shell_state(&state, &s).unwrap();
+        assert_eq!(w.windows.iter().map(|w| w.on_top).collect::<Vec<_>>(), [false, true]);
+        assert!(w.overview);
     }
 }

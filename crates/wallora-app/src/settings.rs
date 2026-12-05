@@ -131,7 +131,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     // --- pauses (Wallpaper Engine's "Playback" settings) ---
     let pauses = adw::PreferencesGroup::builder().title("Mise en pause").description("Quand une autre fenêtre est…").build();
     let mut action_rows = Vec::new();
-    for (key, title, default) in [("playbackmaximized", "Agrandie", "pause"), ("playbackfullscreen", "En plein écran", "pause"), ("playbackfocus", "Au premier plan", "run")] {
+    for (key, title, default) in [("playbackmaximized", "Agrandie", "run"), ("playbackfullscreen", "En plein écran", "pause"), ("playbackfocus", "Au premier plan", "run")] {
         let now = c.get(key).and_then(Value::as_str).unwrap_or(default);
         let i = ACTIONS.iter().position(|a| a.0 == now).unwrap_or(0);
         let row = combo(title, "", &ACTIONS.map(|a| a.1), i);

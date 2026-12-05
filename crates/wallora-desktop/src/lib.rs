@@ -365,12 +365,16 @@ impl Playback {
                     println!("{}", if shell.is_some() { "windows seen through the Wallora GNOME extension" } else { "Wallora GNOME extension not answering: X11 windows only" });
                     told_extension = Some(shell.is_some());
                 }
-                if let Some(windows) = &shell {
-                    for w in windows {
+                if let Some(state) = &shell {
+                    for w in &state.windows {
                         let i = w.connector.as_ref().and_then(|c| connectors.iter().position(|x| x == c));
-                        if w.fullscreen {
+                        // The wallpaper can show unless the window on top of its screen covers it:
+                        // windows under another one and the overview (wallpaper behind every
+                        // window) never pause it.
+                        let covers = w.on_top && !state.overview;
+                        if covers && w.fullscreen {
                             reasons.push((i, settings.fullscreen, format!("fullscreen window on screen {}", i.map_or(0, |i| i + 1))));
-                        } else if w.maximized {
+                        } else if covers && w.maximized {
                             reasons.push((i, settings.maximized, format!("maximized window on screen {}", i.map_or(0, |i| i + 1))));
                         }
                         if w.focused {

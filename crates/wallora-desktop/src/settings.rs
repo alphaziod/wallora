@@ -132,7 +132,8 @@ impl Settings {
             postprocessing: post,
             reflection,
             focus: Action::Run,
-            maximized: Action::Pause,
+            // Run: a maximized window can be see-through (a terminal with opacity) or hidden.
+            maximized: Action::Run,
             fullscreen: Action::Pause,
             sleep: Action::Stop,
             battery: Action::Run,
@@ -228,10 +229,10 @@ mod tests {
     #[test]
     fn presets_and_overrides() {
         let m = Settings::preset("medium");
-        assert_eq!((m.fps, m.msaa, m.maximized, m.sleep), (15.0, 1, Action::Pause, Action::Stop));
-        let v: Value = serde_json::from_str(r#"{"preset":"high","fps":60,"playbackmaximized":"run","msaa":"x4"}"#).unwrap();
+        assert_eq!((m.fps, m.msaa, m.maximized, m.sleep), (15.0, 1, Action::Run, Action::Stop));
+        let v: Value = serde_json::from_str(r#"{"preset":"high","fps":60,"playbackmaximized":"pause","msaa":"x4"}"#).unwrap();
         let s = Settings::from_json(&v);
-        assert_eq!((s.fps, s.msaa, s.maximized, s.postprocessing), (60.0, 4, Action::Run, PostProcessing::Enabled));
+        assert_eq!((s.fps, s.msaa, s.maximized, s.postprocessing), (60.0, 4, Action::Pause, PostProcessing::Enabled));
         let x = Settings::from_json(&serde_json::from_str(r#"{"preset":"max","renderscale":3}"#).unwrap());
         assert_eq!((x.preset.as_str(), x.fps, x.render_scale), ("max", 60.0, 1.0));
         let u = Settings::preset("screen");
