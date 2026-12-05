@@ -3003,6 +3003,7 @@ dependencies = [
 name = "wallora-script"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "rquickjs",
  "serde_json",
  "wallora-scene",

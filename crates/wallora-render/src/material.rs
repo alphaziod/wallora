@@ -6,6 +6,7 @@ use serde_json::Value as Json;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use wallora_shaders::translate::{locations, REQUIRE_LIGHTING_V1};
+use wallora_scene::VertexAttribute;
 use wallora_shaders::uniforms::{blocks, Block};
 
 /// Vertex layout we feed to every material: position, texture coordinates, colour.
@@ -16,6 +17,9 @@ pub struct Vertex {
     pub texcoord: [f32; 2],
     pub color: [f32; 4],
 }
+
+/// The layout of `Vertex`, the vertices of every quad and sprite.
+pub const QUAD_LAYOUT: &[VertexAttribute] = &[VertexAttribute::Position, VertexAttribute::Uv, VertexAttribute::Color];
 
 pub struct Material {
     pub pipeline: wgpu::RenderPipeline,
@@ -50,6 +54,7 @@ impl Material {
         bound: &[u32],
         blend: Blend,
         format: wgpu::TextureFormat,
+        layout: &[VertexAttribute],
     ) -> Result<Self, String> {
         let t0 = std::time::Instant::now();
         // Combo names are matched without case, as the engine does: a material's
@@ -89,15 +94,32 @@ impl Material {
         let t_translate = t0.elapsed();
         // Declared once in the uniform block; a second mention is a use in the code.
         let uses_mvp = program.vertex.glsl.matches("g_ModelViewProjectionMatrix").count() > 1;
-        // Vertex inputs: only the attributes we provide.
+        // Vertex inputs: where each attribute the shader reads sits in the vertex layout.
+        let mut offsets = HashMap::new();
+        let mut stride = 0u64;
+        for &a in layout {
+            offsets.entry(a).or_insert(stride);
+            stride += a.floats() as u64 * 4;
+        }
         let mut attrs = Vec::new();
         let mut loc = 0;
         for a in &program.attributes {
-            let (format, offset) = match a.name.as_str() {
-                "a_Position" => (wgpu::VertexFormat::Float32x3, 0),
-                "a_TexCoord" => (wgpu::VertexFormat::Float32x2, 12),
-                "a_Color" => (wgpu::VertexFormat::Float32x4, 20),
+            let wanted = match a.name.as_str() {
+                "a_Position" => VertexAttribute::Position,
+                "a_TexCoord" => VertexAttribute::Uv,
+                "a_TexCoord1" | "a_TexCoord2" => VertexAttribute::Uv2,
+                "a_Color" => VertexAttribute::Color,
+                "a_Normal" => VertexAttribute::Normal,
+                "a_Tangent4" | "a_Tangent" => VertexAttribute::Tangent,
                 other => return Err(format!("{shader}: vertex input {other} not provided yet")),
+            };
+            let Some(&offset) = offsets.get(&wanted) else {
+                return Err(format!("{shader}: vertex input {} missing from the model", a.name));
+            };
+            let format = match wanted.floats() {
+                2 => wgpu::VertexFormat::Float32x2,
+                3 => wgpu::VertexFormat::Float32x3,
+                _ => wgpu::VertexFormat::Float32x4,
             };
             attrs.push(wgpu::VertexAttribute { format, offset, shader_location: loc });
             loc += locations(a);
@@ -183,7 +205,7 @@ impl Material {
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    array_stride: stride.max(4),
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &attrs,
                 })],
@@ -268,7 +290,7 @@ mod tests {
                 ("shaders/wallora-test-transform.h", active),
             ], Some(root.clone()));
             let combos = if transform { BTreeMap::from([("TRANSFORM".into(), 1)]) } else { BTreeMap::new() };
-            Material::new(gpu.device(), &assets, "passthrough", &combos, &[0], Blend::Normal, wgpu::TextureFormat::Rgba8Unorm)
+            Material::new(gpu.device(), &assets, "passthrough", &combos, &[0], Blend::Normal, wgpu::TextureFormat::Rgba8Unorm, QUAD_LAYOUT)
                 .unwrap().uses_mvp
         };
         assert!(!check(&vertex, false), "a dead #ifdef must not count as a use");

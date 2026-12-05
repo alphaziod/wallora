@@ -108,6 +108,78 @@ pub struct Scene {
     pub general: BTreeMap<String, Live>,
     #[serde(default, deserialize_with = "nullable")]
     pub objects: Vec<Object>,
+    /// Layers created by scripts (`thisScene.createLayer` with a model from
+    /// `thisScene.createModelData`), written by the script host at every frame.
+    #[serde(skip)]
+    pub script_layers: Vec<ScriptLayer>,
+}
+
+/// A layer a script created, drawing its own triangles with a material.
+#[derive(Debug, Clone)]
+pub struct ScriptLayer {
+    pub name: String,
+    /// Drawn just under this scene object (`thisScene.sortLayer`); None: above every object.
+    pub before: Option<i64>,
+    /// Drawn into this object instead of the scene (`setParent`): for a composition layer that
+    /// does not copy the background, its picture is what its children draw.
+    pub parent: Option<i64>,
+    pub visible: bool,
+    pub origin: [f32; 3],
+    pub scale: [f32; 3],
+    pub angles: [f32; 3],
+    pub color: [f32; 3],
+    pub alpha: f32,
+    pub shapes: Vec<ScriptShape>,
+}
+
+/// One shape of a script model: a material and indexed triangles.
+#[derive(Debug, Clone)]
+pub struct ScriptShape {
+    /// Material file (`materials/….json`).
+    pub material: String,
+    /// Vertex attributes in buffer order, as `IModelData` names: position, normal, tangent,
+    /// uv, uv2, color, blendindices, blendweights.
+    pub format: Vec<VertexAttribute>,
+    pub vertices: std::sync::Arc<Vec<f32>>,
+    pub indices: std::sync::Arc<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VertexAttribute {
+    Position,
+    Normal,
+    Tangent,
+    Uv,
+    Uv2,
+    Color,
+    BlendIndices,
+    BlendWeights,
+}
+
+impl VertexAttribute {
+    /// From the engine's `IModelData` constant.
+    pub fn from_index(i: i64) -> Option<Self> {
+        Some(match i {
+            0 => Self::Position,
+            1 => Self::Normal,
+            2 => Self::Tangent,
+            3 => Self::Uv,
+            4 => Self::Uv2,
+            5 => Self::Color,
+            6 => Self::BlendIndices,
+            7 => Self::BlendWeights,
+            _ => return None,
+        })
+    }
+
+    /// Floats per vertex.
+    pub fn floats(self) -> usize {
+        match self {
+            Self::Position | Self::Normal => 3,
+            Self::Uv | Self::Uv2 => 2,
+            Self::Tangent | Self::Color | Self::BlendIndices | Self::BlendWeights => 4,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

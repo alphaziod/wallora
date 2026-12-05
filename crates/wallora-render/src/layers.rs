@@ -105,6 +105,30 @@ pub struct Quad {
     pub sprites: Option<Vec<crate::particles::Sprite>>,
     /// Puppet: the posed mesh, drawn into a picture of the layer's size that replaces `image`.
     pub puppet: Option<std::sync::Arc<crate::puppet::PuppetMesh>>,
+    /// A layer made by a script: its triangles, drawn into the scene instead of the quad.
+    pub meshes: Vec<MeshDraw>,
+    /// Triangles of script layers parented to this one (`setParent`), drawn into this
+    /// composition layer's own picture, in its local space.
+    pub children: Vec<MeshDraw>,
+}
+
+/// Triangles from a script model (`thisScene.createModelData`), with their material.
+#[derive(Clone)]
+pub struct MeshDraw {
+    pub name: String,
+    pub shader: String,
+    pub combos: BTreeMap<String, i64>,
+    pub blend: Blend,
+    /// Texture slots from the material: loaded pictures, and render targets by name.
+    pub textures: Vec<(u32, usize)>,
+    pub targets: Vec<(u32, String)>,
+    pub constants: BTreeMap<String, Json>,
+    pub format: Vec<wallora_scene::VertexAttribute>,
+    pub vertices: Arc<Vec<f32>>,
+    pub indices: Arc<Vec<u16>>,
+    /// Model matrix (column-major, scene pixels y up): origin, angles, scale of the layer.
+    pub model: [f32; 16],
+    pub color: [f32; 4],
 }
 
 pub struct Layers {
@@ -520,6 +544,8 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
         effects: effects(o, assets, user, &mut Vec::new()),
         sprites: None,
         puppet: None,
+        meshes: Vec::new(),
+        children: Vec::new(),
     })
 }
 
@@ -610,6 +636,8 @@ fn particle_layer(
         effects: Vec::new(),
         sprites: Some(sprites),
         puppet: None,
+        meshes: Vec::new(),
+        children: Vec::new(),
     })
 }
 
@@ -765,6 +793,95 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
     i
 }
 
+/// The triangles of a script layer, one per shape with a usable material.
+fn script_meshes(sl: &wallora_scene::ScriptLayer, assets: &Assets, cache: &mut Cache, time: f32) -> Vec<MeshDraw> {
+    if !sl.visible || sl.alpha <= 0.0 {
+        return Vec::new();
+    }
+    // origin · rotation (z) · scale, column-major.
+    let [ox, oy, oz] = sl.origin;
+    let [sx, sy, sz] = sl.scale;
+    let (sin, cos) = sl.angles[2].sin_cos();
+    let model = [cos * sx, sin * sx, 0.0, 0.0, -sin * sy, cos * sy, 0.0, 0.0, 0.0, 0.0, sz, 0.0, ox, oy, oz, 1.0];
+    let mut out = Vec::new();
+    for shape in &sl.shapes {
+        if shape.indices.is_empty() || shape.vertices.is_empty() {
+            continue;
+        }
+        let Some(pass) = assets.json(&shape.material).and_then(|m| m.get("passes")?.get(0).cloned()) else {
+            assets.issue("material", &shape.material, "material of a script model missing");
+            continue;
+        };
+        let (mut textures, mut targets) = (Vec::new(), Vec::new());
+        for (slot, t) in pass.get("textures").and_then(Json::as_array).into_iter().flatten().enumerate() {
+            match t.as_str() {
+                Some(n) if n.starts_with("_rt_") => targets.push((slot as u32, n.to_string())),
+                Some(n) => {
+                    if let Some(i) = load(cache, assets, n, time) {
+                        textures.push((slot as u32, i));
+                    }
+                }
+                None => {}
+            }
+        }
+        let mut combos: BTreeMap<String, i64> = json_map(pass.get("combos")).into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
+        for &(slot, i) in &textures {
+            let f = cache.images[i].format;
+            if f != 0 {
+                combos.entry(format!("TEX{slot}FORMAT")).or_insert(f as i64);
+            }
+        }
+        out.push(MeshDraw {
+            name: sl.name.clone(),
+            shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
+            combos,
+            blend: blend_of(&pass),
+            textures,
+            targets,
+            constants: json_map(pass.get("constantshadervalues")),
+            format: shape.format.clone(),
+            vertices: shape.vertices.clone(),
+            indices: shape.indices.clone(),
+            model,
+            color: [sl.color[0], sl.color[1], sl.color[2], sl.alpha],
+        });
+    }
+    out
+}
+
+/// A script layer drawn in the scene: a quad holding only its triangles.
+fn script_quad(sl: &wallora_scene::ScriptLayer, assets: &Assets, cache: &mut Cache, time: f32) -> Option<Quad> {
+    let meshes = script_meshes(sl, assets, cache, time);
+    if meshes.is_empty() {
+        return None;
+    }
+    Some(Quad {
+        name: sl.name.clone(),
+        id: -1,
+        // Not a scene object: kept out of the per-object reports.
+        object_index: usize::MAX,
+        offscreen: false,
+        passthrough: false,
+        copy_background: true,
+        corners: [[0.0; 2]; 4],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        color: [1.0; 4],
+        blend: Blend::Translucent,
+        image: 0,
+        shader: String::new(),
+        combos: BTreeMap::new(),
+        textures: Vec::new(),
+        constants: BTreeMap::new(),
+        transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        size: [0.0; 2],
+        effects: Vec::new(),
+        sprites: None,
+        puppet: None,
+        meshes,
+        children: Vec::new(),
+    })
+}
+
 impl Layers {
     fn ignore(&mut self, index: usize, object: &Object, reason: &'static str) {
         self.skipped.push((object.name.clone(), reason));
@@ -875,7 +992,11 @@ impl Layers {
 
         // Debugging aid: WALLORA_HIDE=id1,id2 leaves layers out (images, texts and particles).
         let hide = std::env::var("WALLORA_HIDE").unwrap_or_default();
+        let ids: HashSet<i64> = scene.objects.iter().map(|o| o.id).collect();
         for (index, o) in scene.objects.iter().enumerate() {
+            for sl in scene.script_layers.iter().filter(|l| l.parent.is_none() && l.before == Some(o.id)) {
+                out.quads.extend(script_quad(sl, assets, cache, time));
+            }
             let (m, visible) = if diagnostic || matches!(o.kind(), ObjectKind::Image | ObjectKind::Text | ObjectKind::Particle) {
                 world(o)
             } else {
@@ -1056,7 +1177,21 @@ impl Layers {
                 effects: effects(o, assets, user, &mut out.skipped),
                 sprites: None,
                 puppet,
+                meshes: Vec::new(),
+                children: Vec::new(),
             });
+        }
+        for sl in &scene.script_layers {
+            match sl.parent {
+                None if !sl.before.is_some_and(|b| ids.contains(&b)) => out.quads.extend(script_quad(sl, assets, cache, time)),
+                Some(parent) => {
+                    let meshes = script_meshes(sl, assets, cache, time);
+                    if let Some(q) = out.quads.iter_mut().find(|q| q.id == parent) {
+                        q.children.extend(meshes);
+                    }
+                }
+                None => {}
+            }
         }
         // Hidden image layers read by others go first, so their result exists when it is read.
         // Hidden composition layers stay where they are: they copy the scene drawn under them.

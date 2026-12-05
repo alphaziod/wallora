@@ -16,6 +16,15 @@ fn main() {
         let t = Instant::now();
         let out = host.step(&mut s, 1.0 / 60.0);
         times.push(t.elapsed().as_secs_f64() * 1e3);
+        if f + 1 == frames {
+            for l in &s.script_layers {
+                let sh: Vec<String> = l.shapes.iter().map(|x| format!("{} {:?} v{} i{}", x.material, x.format, x.vertices.len(), x.indices.len())).collect();
+                println!("layer {} before {:?} parent {:?} visible {} {:?}", l.name, l.before, l.parent, l.visible, sh);
+            }
+        }
+        for l in out.log.iter().filter(|l| l.starts_with("PROFILE")) {
+            println!("{l}");
+        }
         if f < 2 && !out.errors.is_empty() {
             println!("errors: {:?}", out.errors.iter().map(|e| e.chars().take(200).collect::<String>()).collect::<Vec<_>>());
         }

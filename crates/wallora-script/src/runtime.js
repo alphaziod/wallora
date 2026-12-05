@@ -188,7 +188,7 @@ const engine = {
 	screenResolution: new Vec2(1920, 1080), canvasSize: new Vec2(1920, 1080),
 	AUDIO_RESOLUTION_16: 16, AUDIO_RESOLUTION_32: 32, AUDIO_RESOLUTION_64: 64,
 	registerAudioBuffers: (n) => __audio(n || 16),
-	registerAsset: (path) => ({ path }),
+	registerAsset: (path) => ({ path: String(path) }),
 	isDesktopDevice: () => true, isMobileDevice: () => false, isTabletDevice: () => false,
 	isWallpaper: () => true, isScreensaver: () => false, isRunningInEditor: () => false,
 	isPortrait: () => engine.screenResolution.y > engine.screenResolution.x,
@@ -305,15 +305,91 @@ function __makeLayer(desc) {
 	return layer;
 }
 
+// ---- models and layers made by scripts ----
+// A model keeps the script's own typed arrays; `applyData` marks them changed, and the host
+// copies the changed ones after each frame (`__walloraCreated`).
+let __modelId = 1;
+function __shape(d) {
+	const material = d && d.material;
+	return {
+		format: Array.from((d && d.vertexFormat) || [IModelData.POSITION, IModelData.UV, IModelData.COLOR], Number),
+		material: typeof material === 'string' ? material : (material && material.path) || '',
+		vertices: d && d.vertexBuffer || new Float32Array(0),
+		indices: d && d.indexBuffer || new Uint16Array(0),
+		dirty: true,
+	};
+}
+function __createModel(cfg) {
+	const model = {
+		__id: __modelId++,
+		__shapes: ((cfg && cfg.shapes) || []).map(__shape),
+		applyData(data, index = 0) {
+			if (!data) return;
+			if (Array.isArray(data.shapes)) { data.shapes.forEach((d, i) => model.applyData(d, i)); return; }
+			const shape = model.__shapes[index];
+			if (!shape) return;
+			if (data.vertexBuffer) shape.vertices = data.vertexBuffer;
+			if (data.indexBuffer) shape.indices = data.indexBuffer;
+			shape.dirty = true;
+		},
+		getShapeCount: () => model.__shapes.length,
+	};
+	return model;
+}
+function __createLayer(cfg) {
+	cfg = cfg || {};
+	const l = __makeLayer({ name: cfg.name || '', id: -1, fields: {} });
+	l.__created = true;
+	l.__model = cfg.model || null;
+	l.__parent = null;
+	for (const k of ['origin', 'scale', 'angles']) if (cfg[k]) l[k] = new Vec3(cfg[k]);
+	if (cfg.visible !== undefined) l.visible = !!cfg.visible;
+	if (cfg.perspective !== undefined) l.perspective = !!cfg.perspective;
+	l.setParent = (p) => { l.__parent = p || null; };
+	l.getParent = () => l.__parent;
+	return l;
+}
+// Created layers for the host: where each is drawn, and the model buffers changed since the last call.
+function __walloraCreated() {
+	const out = [];
+	let anchor = null;
+	for (let i = __layers.length - 1; i >= 0; i--) {
+		const l = __layers[i];
+		if (!l.__created) { anchor = l.id; continue; }
+		if (!l.__model) continue;
+		const vec = (v, d) => (v && typeof v === 'object' ? [+v.x || 0, +v.y || 0, v.z === undefined ? d : +v.z || 0] : [d, d, d]);
+		const parent = l.__parent && !l.__parent.__created ? l.__parent.id : null;
+		out.push({
+			name: l.name, model: l.__model.__id, before: anchor, parent, visible: l.visible !== false,
+			origin: vec(l.origin, 0), scale: vec(l.scale, 1), angles: vec(l.angles, 0),
+			color: l.color && typeof l.color === 'object' ? vec(l.color, 1) : [1, 1, 1], alpha: l.alpha === undefined ? 1 : +l.alpha,
+			shapes: l.__model.__shapes.map(sh => {
+				const r = { format: sh.format, material: sh.material, vertices: sh.dirty ? sh.vertices : null, indices: sh.dirty ? sh.indices : null };
+				sh.dirty = false;
+				return r;
+			}),
+		});
+	}
+	return out.reverse();
+}
+globalThis.__walloraCreated = __walloraCreated;
+
 const thisScene = {
 	getLayer: (n) => __layers.find(l => l.name === n || l.id === n) || null,
 	getLayerIndex: (n) => __layers.findIndex(l => l === n || l.name === n || l.id === n),
 	getLayerCount: () => __layers.length,
 	enumerateLayers: () => __layers.slice(),
-	createLayer: (cfg) => { const l = __makeLayer({ name: (cfg && cfg.name) || '', id: -1, fields: {} }); l.__created = true; __layers.push(l); return l; },
+	createLayer: (cfg) => { const l = __createLayer(cfg); __layers.push(l); return l; },
 	destroyLayer: (l) => { const i = __layers.indexOf(l); if (i >= 0) __layers.splice(i, 1); },
-	sortLayer() {},
-	createModelData: () => __noopObject(), destroyModelData() {},
+	// Moves a layer to `index` of the drawing order (the engine's semantics: the index counted
+	// after taking the layer out).
+	sortLayer(l, index) {
+		const i = __layers.indexOf(l);
+		if (i < 0) return;
+		__layers.splice(i, 1);
+		__layers.splice(Math.max(0, Math.min(__layers.length, index | 0)), 0, l);
+	},
+	createModelData: (cfg) => __createModel(cfg), destroyModelData() {},
 	getInitialLayerConfig: (l) => ({ name: l && l.name }),
 	getCameraTransforms: () => __noopObject(),
 	bloomStrength: 1, bloomThreshold: 0.65, clearColor: new Vec3(0, 0, 0),

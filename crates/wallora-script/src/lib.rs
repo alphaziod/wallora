@@ -5,7 +5,9 @@
 use rquickjs::{Context, Runtime};
 use serde_json::{json, Value as Json};
 use std::time::{Duration, Instant};
-use wallora_scene::{Live, Object, Scene, UserValues};
+use std::collections::HashMap;
+use std::sync::Arc;
+use wallora_scene::{Live, Object, Scene, ScriptLayer, ScriptShape, UserValues, VertexAttribute};
 
 const RUNTIME_JS: &str = include_str!("runtime.js");
 
@@ -254,7 +256,10 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
     let mut outcome = Outcome { scripts: targets.len(), ..Default::default() };
     let Some(input) = input else { return outcome };
     let result = match run(&input.to_string(), opts.timeout) {
-        Ok(r) => r,
+        Ok((r, created)) => {
+            scene.script_layers = created;
+            r
+        }
         Err(e) => {
             outcome.errors.push(e);
             return outcome;
@@ -290,11 +295,82 @@ fn eval<T: for<'js> rquickjs::FromJs<'js>>(ctx: &Context, code: &str, input: Opt
     })
 }
 
-fn run(input: &str, timeout: Duration) -> Result<String, String> {
+fn run(input: &str, timeout: Duration) -> Result<(String, Vec<ScriptLayer>), String> {
     let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now() + timeout));
     let (_rt, ctx) = new_runtime(deadline)?;
     eval::<()>(&ctx, RUNTIME_JS, None)?;
-    eval::<String>(&ctx, "__walloraRun(__input)", Some(input))
+    let out = eval::<String>(&ctx, "__walloraRun(__input)", Some(input))?;
+    let created = created_layers(&ctx, &mut HashMap::new());
+    Ok((out, created))
+}
+
+/// Model buffers already copied, by (model, shape): unchanged ones are reused.
+type MeshCache = HashMap<(u32, usize), (Arc<Vec<f32>>, Arc<Vec<u16>>)>;
+
+/// Copies a typed array's elements as raw bytes (no conversion through JS numbers). The
+/// pointer is valid until JavaScript runs again: it is copied at once.
+macro_rules! typed {
+    ($name:ident, $t:ty) => {
+        fn $name(v: rquickjs::Value<'_>) -> Option<Vec<$t>> {
+            let a = rquickjs::TypedArray::<$t>::from_value(v).ok()?;
+            let raw = a.as_raw()?;
+            let bytes: &[u8] = unsafe { raw.as_ref() };
+            Some(bytemuck::pod_collect_to_vec(bytes))
+        }
+    };
+}
+typed!(typed_f32, f32);
+typed!(typed_u16, u16);
+
+/// The layers scripts created, with their models (`__walloraCreated`).
+fn created_layers(ctx: &Context, cache: &mut MeshCache) -> Vec<ScriptLayer> {
+    use rquickjs::{Array, Object as JsObject};
+    ctx.with(|ctx| {
+        let Ok(list) = ctx.eval::<Array, _>("__walloraCreated()") else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut alive = std::collections::HashSet::new();
+        for l in list.iter::<JsObject>().flatten() {
+            let v3 = |k: &str| -> [f32; 3] {
+                let a: Vec<f32> = l.get(k).unwrap_or_default();
+                [a.first().copied().unwrap_or(0.0), a.get(1).copied().unwrap_or(0.0), a.get(2).copied().unwrap_or(0.0)]
+            };
+            let model: u32 = l.get("model").unwrap_or(0);
+            let mut shapes = Vec::new();
+            if let Ok(list) = l.get::<_, Array>("shapes") {
+                for (i, sh) in list.iter::<JsObject>().flatten().enumerate() {
+                    alive.insert((model, i));
+                    let entry = cache.entry((model, i)).or_insert_with(|| (Arc::new(Vec::new()), Arc::new(Vec::new())));
+                    if let Some(v) = sh.get::<_, rquickjs::Value>("vertices").ok().and_then(typed_f32) {
+                        entry.0 = Arc::new(v);
+                    }
+                    if let Some(v) = sh.get::<_, rquickjs::Value>("indices").ok().and_then(typed_u16) {
+                        entry.1 = Arc::new(v);
+                    }
+                    let format: Vec<i64> = sh.get("format").unwrap_or_default();
+                    shapes.push(ScriptShape {
+                        material: sh.get("material").unwrap_or_default(),
+                        format: format.into_iter().filter_map(VertexAttribute::from_index).collect(),
+                        vertices: entry.0.clone(),
+                        indices: entry.1.clone(),
+                    });
+                }
+            }
+            out.push(ScriptLayer {
+                name: l.get("name").unwrap_or_default(),
+                before: l.get::<_, Option<f64>>("before").ok().flatten().map(|v| v as i64),
+                parent: l.get::<_, Option<f64>>("parent").ok().flatten().map(|v| v as i64),
+                visible: l.get("visible").unwrap_or(true),
+                origin: v3("origin"),
+                scale: v3("scale"),
+                angles: v3("angles"),
+                color: v3("color"),
+                alpha: l.get("alpha").unwrap_or(1.0),
+                shapes,
+            });
+        }
+        cache.retain(|k, _| alive.contains(k));
+        out
+    })
 }
 
 /// Scripts kept running between frames (for live playback): set up once, then stepped.
@@ -312,6 +388,8 @@ pub struct Host {
     audio: Option<String>,
     /// Pointer handed to the scripts at the next step, as JSON.
     pointer: Option<String>,
+    /// Buffers of the models scripts made, kept between frames.
+    meshes: MeshCache,
 }
 
 impl Host {
@@ -347,7 +425,7 @@ impl Host {
             .into_iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None, pointer: None }))
+        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None, pointer: None, meshes: HashMap::new() }))
     }
 
     /// Runs one frame of `dt` seconds and writes the results into `scene` (a fresh copy of the
@@ -366,6 +444,11 @@ impl Host {
             },
             Err(e) => outcome.errors.push(e),
         }
+        // Reading the created layers is not part of the script's time budget.
+        if let Ok(mut d) = self.deadline.lock() {
+            *d = Instant::now() + Duration::from_secs(1);
+        }
+        scene.script_layers = created_layers(&self.ctx, &mut self.meshes);
         outcome
     }
 }

@@ -6,8 +6,9 @@
 //! render target; the result replaces the layer's texture when it is placed in the scene.
 
 use crate::assets::Assets;
-use crate::layers::{decode_texture, Blend, EffectPass, Layers, Quad};
-use crate::material::{Material, Vertex as MatVertex};
+use crate::layers::{decode_texture, Blend, EffectPass, Layers, MeshDraw, Quad};
+use crate::material::{Material, Vertex as MatVertex, QUAD_LAYOUT};
+use wallora_scene::VertexAttribute;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -310,6 +311,19 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 const FULL: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
 
 /// Full-target quad in clip space, texture row 0 at the top.
+/// What a material draws: the layer's quad, or a script model's triangles.
+enum Geometry<'g> {
+    Quad(&'g [MatVertex; 6]),
+    Mesh { vertices: &'g [f32], indices: &'g [u16], layout: &'g [VertexAttribute] },
+}
+
+/// Orthographic projection of a `w`×`h` target, scene pixels y up; `centred`: origin in the
+/// middle (a layer's own space) instead of the bottom-left corner (the scene).
+fn ortho(w: f32, h: f32, centred: bool) -> [f32; 16] {
+    let (tx, ty) = if centred { (0.0, 0.0) } else { (-1.0, -1.0) };
+    [2.0 / w.max(1.0), 0.0, 0.0, 0.0, 0.0, 2.0 / h.max(1.0), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0]
+}
+
 fn fullscreen() -> [MatVertex; 6] {
     let v = |x: f32, y: f32| MatVertex { position: [x, y, 0.0], texcoord: [(x + 1.0) / 2.0, (1.0 - y) / 2.0], color: [1.0; 4] };
     [v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)]
@@ -603,17 +617,41 @@ impl<'a> Frame<'a> {
         blend: Blend,
         constants: &BTreeMap<String, Json>,
         textures: &BTreeMap<u32, Bound>,
-        mut engine: HashMap<String, Vec<f32>>,
+        engine: HashMap<String, Vec<f32>>,
         verts: &[MatVertex; 6],
+        format: wgpu::TextureFormat,
+        effect_px: Option<(f32, f32)>,
+    ) -> bool {
+        self.material_geometry(enc, dst, clear, shader, combos, blend, constants, textures, engine, Geometry::Quad(verts), format, effect_px)
+    }
+
+    /// Same, for any geometry: the quad, or a script model's indexed triangles.
+    #[allow(clippy::too_many_arguments)]
+    fn material_geometry(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        dst: &wgpu::TextureView,
+        clear: bool,
+        shader: &str,
+        combos: &BTreeMap<String, i64>,
+        blend: Blend,
+        constants: &BTreeMap<String, Json>,
+        textures: &BTreeMap<u32, Bound>,
+        mut engine: HashMap<String, Vec<f32>>,
+        geometry: Geometry<'_>,
         format: wgpu::TextureFormat,
         effect_px: Option<(f32, f32)>,
     ) -> bool {
         let Some(assets) = self.assets else { return false };
         let bound: Vec<u32> = textures.keys().copied().collect();
-        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}|{format:?}");
+        let layout = match &geometry {
+            Geometry::Quad(_) => QUAD_LAYOUT,
+            Geometry::Mesh { layout, .. } => layout,
+        };
+        let key = format!("{shader}|{combos:?}|{blend:?}|{bound:?}|{format:?}|{layout:?}");
         let material = {
             let mut shared = self.gpu.materials.lock().unwrap_or_else(|e| e.into_inner());
-            shared.entry(key).or_insert_with(|| Arc::new(Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format))).clone()
+            shared.entry(key).or_insert_with(|| Arc::new(Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format, layout))).clone()
         };
         // Unbound slots: the texture named by the shader annotation, else white.
         let defaults: Vec<(u32, Option<String>)> = match &*material {
@@ -643,8 +681,12 @@ impl<'a> Frame<'a> {
         // Effect passes that go through the matrix get the quad in pixels of the target, centred,
         // y up, as in WE: shaders reading `a_Position` themselves (raymarchers) see pixels.
         // Passes writing raw `a_Position` keep the clip-space quad.
+        let (verts, mesh) = match geometry {
+            Geometry::Quad(v) => (v, None),
+            Geometry::Mesh { vertices, indices, .. } => (&fullscreen(), Some((vertices, indices))),
+        };
         let mut px_verts = *verts;
-        if let Some((w, h)) = effect_px.filter(|_| m.uses_mvp) {
+        if let Some((w, h)) = effect_px.filter(|_| m.uses_mvp && mesh.is_none()) {
             for v in &mut px_verts {
                 v.position[0] *= w / 2.0;
                 v.position[1] *= h / 2.0;
@@ -684,6 +726,23 @@ impl<'a> Frame<'a> {
             e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(b)) });
         }
         let g1 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group1, entries: &e1 });
+        if let Some((vertices, indices)) = mesh {
+            // Index buffers are padded to 4 bytes (a copy requirement); the padding is never drawn.
+            let mut idx = indices.to_vec();
+            if idx.len() % 2 == 1 {
+                idx.push(0);
+            }
+            let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
+            let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX });
+            let mut p = pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT));
+            p.set_pipeline(&m.pipeline);
+            p.set_bind_group(0, &g0, &[]);
+            p.set_bind_group(1, &g1, &[]);
+            p.set_vertex_buffer(0, vb.slice(..));
+            p.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint16);
+            p.draw_indexed(0..indices.len() as u32, 0, 0..1);
+            return true;
+        }
         let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX });
         let mut p = pass(enc, dst, clear.then_some(wgpu::Color::TRANSPARENT));
         p.set_pipeline(&m.pipeline);
@@ -692,6 +751,39 @@ impl<'a> Frame<'a> {
         p.set_vertex_buffer(0, vb.slice(..));
         p.draw(0..6, 0..1);
         true
+    }
+
+    /// Draws a script model's triangles into `dst`; `view`: projection of the target (column-major).
+    fn draw_mesh(&mut self, mesh: &MeshDraw, dst: &wgpu::TextureView, view: &[f32; 16]) {
+        let stride: usize = mesh.format.iter().map(|a| a.floats()).sum();
+        let count = if stride == 0 { 0 } else { mesh.vertices.len() / stride };
+        // Indices past the vertices the model has would read outside the buffer.
+        if count == 0 || mesh.indices.iter().any(|&i| i as usize >= count) {
+            self.report.error(format!("{}: script model indices out of range", mesh.name));
+            return;
+        }
+        let mut engine = self.engine();
+        engine.insert("g_ModelViewProjectionMatrix".into(), transpose(&mat_mul(view, &mesh.model)).to_vec());
+        engine.insert("g_ModelMatrix".into(), transpose(&mesh.model).to_vec());
+        engine.insert("g_ViewProjectionMatrix".into(), transpose(view).to_vec());
+        engine.insert("g_Color4".into(), mesh.color.to_vec());
+        engine.insert("g_Color".into(), mesh.color[..3].to_vec());
+        engine.insert("g_Alpha".into(), vec![mesh.color[3]]);
+        let mut textures = BTreeMap::new();
+        for &(slot, i) in &mesh.textures {
+            textures.insert(slot, self.images[i].clone());
+        }
+        for (slot, name) in &mesh.targets {
+            if let Some(b) = self.named(name) {
+                textures.insert(*slot, b);
+            }
+        }
+        let (mut enc, query) = self.encoder();
+        let geometry = Geometry::Mesh { vertices: &mesh.vertices[..count * stride], indices: &mesh.indices, layout: &mesh.format };
+        if self.material_geometry(&mut enc, dst, false, &mesh.shader, &mesh.combos, mesh.blend, &mesh.constants, &textures, engine, geometry, FORMAT, None) {
+            self.report.material_draws += 1;
+        }
+        self.submit(enc, query);
     }
 
     /// One effect pass, with the reason if it could not be drawn.
@@ -762,13 +854,24 @@ impl<'a> Frame<'a> {
         let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
         let buffers = [g.target(w, h), g.target(w, h)];
         let mut current = 0;
-        let (mut enc, query) = self.encoder();
+        let (mut enc, mut query) = self.encoder();
         // The scene drawn so far, for composition layers and `_rt_FullFrameBuffer`.
         let scene = g.target(main.size.0, main.size.1);
         let extent = wgpu::Extent3d { width: main.size.0, height: main.size.1, depth_or_array_layers: 1 };
         enc.copy_texture_to_texture(main.texture.as_image_copy(), scene.texture.as_image_copy(), extent);
         if q.passthrough && !q.copy_background {
             drop(pass(&mut enc, &buffers[0].view, Some(wgpu::Color::TRANSPARENT)));
+            if !q.children.is_empty() {
+                // What scripts draw into it is the layer's picture, in its own (centred) space.
+                self.submit(enc, query);
+                let view = ortho(w as f32, h as f32, true);
+                for child in &q.children {
+                    self.draw_mesh(child, &buffers[0].view, &view);
+                }
+                let (e, qq) = self.encoder();
+                enc = e;
+                query = qq;
+            }
         } else if q.passthrough {
             // The part of the scene under the layer (axis-aligned bounds), y down in texture space.
             let (sw, sh) = (self.width as f32, self.height as f32);
@@ -909,6 +1012,13 @@ impl<'a> Frame<'a> {
 
     /// Places a layer in the scene.
     fn draw_layer(&mut self, q: &Quad, target: &Target) {
+        if !q.meshes.is_empty() {
+            let view = ortho(self.width as f32, self.height as f32, false);
+            for mesh in &q.meshes {
+                self.draw_mesh(mesh, &target.view, &view);
+            }
+            return;
+        }
         if let Some(sprites) = &q.sprites {
             self.draw_sprites(q, sprites, target);
             return;

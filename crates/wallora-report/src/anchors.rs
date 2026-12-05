@@ -82,7 +82,9 @@ pub(crate) fn anchors(
     }).collect();
     let mut quads = vec![None; scene.objects.len()];
     for quad in &layers.quads {
-        quads[quad.object_index] = Some(quad);
+        if let Some(slot) = quads.get_mut(quad.object_index) {
+            *slot = Some(quad);
+        }
     }
     let mut counts = BTreeMap::new();
     let objects: Vec<_> = scene.objects.iter().enumerate().map(|(index, object)| {
