@@ -9,8 +9,64 @@ audio visualisers and user settings.
 
 [Français](README.fr.md)
 
+---
+
+## 🐞 Read this first: your bug reports are what make Wallora work
+
+> **Wallora rebuilds a whole wallpaper engine from scratch, without its source code.** Every
+> Workshop wallpaper uses its own mix of effects, puppets, scripts, videos and tricks, and there
+> are hundreds of thousands of them. Nobody can test them all. Each wallpaper that shows badly
+> and gets reported is one more thing fixed **for everyone**. This is hard, slow work: the more
+> reports come in, the faster Wallora gets better. **Thank you for taking two minutes.**
+
+Two ways to report, pick one. Both are made for beginners.
+
+### Method A: by hand, in 3 steps (2 minutes)
+
+The app is in French for now: the button names are given in French with their meaning.
+
+**1. Mark the wallpaper.** Click the wallpaper that shows badly (1), then tick
+**« Il y a un souci »** ("something's wrong") in the panel on the right (2).
+
+![Step 1: pick the wallpaper, tick « Il y a un souci »](docs/images/report-1-mark.png)
+
+Every wallpaper you tick moves to **« À signaler »** ("to report"), at the top of the library,
+and is hidden everywhere else meanwhile. Untick it once it is fixed: it goes back where it was
+(library, test base, your collections).
+
+![The list « À signaler » at the top of the library](docs/images/report-2-list.png)
+
+**2. Make the full report.** Apply the wallpaper and let it run for a minute (the report then
+includes your screens). Come back, click **« Signaler un problème »** ("report a problem")…
+
+![Step 2: « Signaler un problème » in the wallpaper's panel](docs/images/report-3-open.png)
+
+…then **« Copier le rapport »** ("copy the report"). The report holds no name, no machine name,
+no Steam account and no list of your wallpapers. Read it anyway before you share it.
+
+![Step 2: « Copier le rapport »](docs/images/report-4-copy.png)
+
+**3. Post the problem.** Open **[a new bug report](https://github.com/alphaziod/wallora/issues/new?template=wallpaper-bug.md)**, then:
+
+- say in your own words what looks wrong (black, misplaced, frozen, wrong colours, slow…);
+- **add a screenshot or a short video of the bug**: it helps a great deal, often more than
+  the text (drag the file into the text box);
+- paste the report (Ctrl+V) where the form says so, and send.
+
+### Method B: with an AI assistant (for the curious)
+
+If you use a coding assistant (Claude Code, Codex, Cursor…), it can look for the cause itself and
+write a much more precise report. Give it this file to read first:
+**[docs/agent-bug-hunt.md](docs/agent-bug-hunt.md)**. It explains how Wallora works, how to test a
+wallpaper in a terminal **without opening the app**, the causes already known (so it does not
+spend your tokens finding them again), when to stop, and the report to write. Then post that
+report as in step 3, **with your screenshot**.
+
+---
+
 > **Status: early development.** Many scenes already play; some features are still missing
-> (3D scenes, script-generated meshes, scene sounds). Not packaged yet.
+> (3D scenes, script-generated meshes, scene sounds): see the box above to report what
+> shows badly. Not packaged yet.
 
 ## Features
 
@@ -18,8 +74,8 @@ audio visualisers and user settings.
   layer-shell (niri, Sway, Hyprland, KDE Plasma). X11 fallback.
 - **Multi-monitor**: one window per screen, drawn at the screen's own resolution and refresh
   rate (up to 240 Hz), never above it.
-- **Smart pausing**: behind maximized or fullscreen windows, while games run (GameMode),
-  per application, and when the screens sleep — the same rules as Wallpaper Engine.
+- **Smart pausing**: as long as the wallpaper can be seen, it plays; it pauses only behind a
+  fullscreen window that covers its screen, while games run (GameMode), and when the screens sleep.
 - **Wallpaper settings**: each wallpaper's own options (colours, sliders, switches, lists)
   in a GTK 4 / libadwaita app, applied live.
 - **Quality presets**: Low (10 fps) to Ultra (30 fps), plus MAX up to 240 fps.

@@ -1,4 +1,4 @@
-//! « Fond bugué » : the wallpapers the user ticked as showing badly, to be fixed later.
+//! « Il y a un souci » (listed as « À signaler ») : the wallpapers the user ticked as showing badly, to be fixed later.
 //!
 //! `$XDG_CONFIG_HOME/wallora/bugs.json` is a sorted list of wallpaper ids (a report of them comes later).
 

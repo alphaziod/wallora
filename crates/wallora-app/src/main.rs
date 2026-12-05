@@ -138,7 +138,7 @@ enum View {
     Library,
     /// The test base (temporary: shown when `testlibrary` names one in config.json).
     Test,
-    /// The wallpapers ticked « Fond bugué » (bugs.json).
+    /// The wallpapers ticked « Il y a un souci » (bugs.json), listed as « À signaler ».
     Bugs,
     /// One of the user's collections, by name.
     Collection(String),
@@ -153,7 +153,7 @@ fn menu_entries(test_count: usize, bug_count: usize, shelves: &[collections::Col
     if test_count > 0 {
         entries.push((View::Test, format!("Base de test ({test_count})")));
     }
-    entries.push((View::Bugs, format!("Fonds bugués ({bug_count})")));
+    entries.push((View::Bugs, format!("À signaler ({bug_count})")));
     entries.extend(shelves.iter().map(|c| (View::Collection(c.name.clone()), collections::label(c))));
     entries.push((View::New, "Nouvelle collection…".to_owned()));
     entries
@@ -388,7 +388,7 @@ struct Inspector {
     steam: gtk::Box,
     steam_state: gtk::Label,
     steam_button: gtk::Button,
-    /// « Fond bugué » ; `bug_busy`: the box is being set for the wallpaper shown, not by the user.
+    /// « Il y a un souci » ; `bug_busy`: the box is being set for the wallpaper shown, not by the user.
     bug: gtk::CheckButton,
     bug_busy: Rc<Cell<bool>>,
     /// "Collections": the user's collections this wallpaper is in.
@@ -634,6 +634,9 @@ fn build(app: &adw::Application) {
                 }
                 ui.view.clone()
             };
+            // A wallpaper ticked « Il y a un souci » is shown only in « À signaler » until it is
+            // unticked: then it is back where it was (its collections are never changed).
+            let marked = bugs::load();
             let all = match &view {
                 View::Test => wallora_library::scan_test(),
                 View::Collection(name) => {
@@ -642,7 +645,6 @@ fn build(app: &adw::Application) {
                     shelves.iter().find(|c| &c.name == name).map(|c| collections::members(c, available)).unwrap_or_default()
                 }
                 View::Bugs => {
-                    let marked = bugs::load();
                     let mut all = wallora_library::scan();
                     all.extend(wallora_library::scan_test());
                     let mut seen = HashSet::new();
@@ -650,6 +652,7 @@ fn build(app: &adw::Application) {
                 }
                 View::Library | View::New => wallora_library::scan(),
             };
+            let all: Vec<_> = if view == View::Bugs { all } else { all.into_iter().filter(|w| !marked.contains(&w.id)).collect() };
             let (library, hidden) = visible(all, content.show_mature);
             let blur = content.show_mature && content.blur_mature;
             flow.remove_all();
@@ -660,8 +663,8 @@ fn build(app: &adw::Application) {
                 empty.set_title("Aucun fond à afficher");
                 empty.set_description(Some(HIDDEN_HINT));
             } else if view == View::Bugs {
-                empty.set_title("Aucun fond bugué");
-                empty.set_description(Some("Coche « Fond bugué » dans le panneau de détails d'un fond qui s'affiche mal : il est rangé ici. Décoche-le quand il est réparé."));
+                empty.set_title("Rien à signaler");
+                empty.set_description(Some("Coche « Il y a un souci » dans le panneau de détails d'un fond qui s'affiche mal : il est rangé ici, prêt à être signalé. Décoche-le quand il est réparé."));
             } else if matches!(view, View::Collection(_)) {
                 empty.set_title("Collection vide");
                 empty.set_description(Some("Dans « Ma bibliothèque », fais un clic droit sur un fond (ou le bouton « Collections » du panneau de détails) pour le ranger ici."));
@@ -816,9 +819,9 @@ fn build(app: &adw::Application) {
         }
     }
     {
-        // « Fond bugué » : ticked or unticked for the wallpaper shown (its folder name is its id).
+        // « Il y a un souci » : ticked or unticked for the wallpaper shown (its folder name is its id).
         let (folder, busy) = (inspector.folder.clone(), inspector.bug_busy.clone());
-        let (ui, update_menu, reload) = (ui.clone(), update_menu.clone(), reload.clone());
+        let reload = reload.clone();
         inspector.bug.connect_toggled(move |b| {
             if busy.get() {
                 return;
@@ -826,11 +829,10 @@ fn build(app: &adw::Application) {
             if let Some(id) = Path::new(folder.text().as_str()).file_name() {
                 bugs::set(&id.to_string_lossy(), b.is_active());
             }
-            // The count in the menu follows; in « Fonds bugués » a wallpaper unticked leaves the grid
-            // (once this signal is over: the reload rebuilds the panel holding this box).
-            let (update_menu, reload) = (update_menu.clone(), reload.clone());
-            let in_bugs = ui.borrow().view == View::Bugs;
-            glib::idle_add_local_once(move || if in_bugs { reload() } else { update_menu() });
+            // Ticked, it leaves every other view for « À signaler »; unticked, it leaves « À signaler »
+            // for where it was. Once this signal is over: the reload rebuilds the panel holding this box.
+            let reload = reload.clone();
+            glib::idle_add_local_once(move || reload());
         });
     }
     {
@@ -1203,7 +1205,7 @@ fn inspector() -> Inspector {
             .popover(&gtk::Popover::builder().child(&shelf_box).build())
             .build(),
         shelf_box,
-        bug: gtk::CheckButton::builder().label("Fond bugué").tooltip_text("À corriger plus tard : la liste est gardée dans bugs.json").build(),
+        bug: gtk::CheckButton::builder().label("Il y a un souci").tooltip_text("Ce fond s'affiche mal : il est rangé dans « À signaler », en haut de la bibliothèque").build(),
         bug_busy: Rc::default(),
         picture: gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
@@ -1353,7 +1355,7 @@ mod tests {
         let shelves = [collections::Collection { name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
         let entries = menu_entries(200, 3, &shelves);
         let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels, ["Ma bibliothèque", "Base de test (200)", "Fonds bugués (3)", "Calme (2)", "Nouvelle collection…"]);
+        assert_eq!(labels, ["Ma bibliothèque", "Base de test (200)", "À signaler (3)", "Calme (2)", "Nouvelle collection…"]);
         assert_eq!(entries[3].0, View::Collection("Calme".into()));
         // No test base: its entry is gone, and creating a collection stays last.
         let entries = menu_entries(0, 0, &[]);

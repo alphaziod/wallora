@@ -9,8 +9,63 @@ scripts, visualiseurs audio et réglages.
 
 [English](README.md)
 
+---
+
+## 🐞 À lire en premier : ce sont vos signalements qui font avancer Wallora
+
+> **Wallora reconstruit tout un moteur de fonds d'écran, sans son code source.** Chaque fond du
+> Workshop utilise son propre mélange d'effets, de marionnettes, de scripts, de vidéos et
+> d'astuces, et il en existe des centaines de milliers. Personne ne peut tous les tester. Chaque
+> fond qui s'affiche mal et qui est signalé, c'est une réparation **pour tout le monde**. C'est un
+> travail long et difficile : plus il y a de retours, plus l'appli s'améliore vite.
+> **Merci de prendre deux minutes.**
+
+Deux façons de signaler, au choix. Les deux sont faites pour les débutants.
+
+### Méthode A : à la main, en 3 étapes (2 minutes)
+
+**1. Marquer le fond.** Clique sur le fond qui s'affiche mal (1), puis coche
+**« Il y a un souci »** dans le panneau de droite (2).
+
+![Étape 1 : choisir le fond, cocher « Il y a un souci »](docs/images/report-1-mark.png)
+
+Chaque fond coché part dans **« À signaler »**, en haut de la bibliothèque, et n'apparaît plus
+ailleurs en attendant. Décoche-le quand il est réparé : il revient là où il était (bibliothèque,
+base de test, tes collections).
+
+![La liste « À signaler » en haut de la bibliothèque](docs/images/report-2-list.png)
+
+**2. Créer le rapport complet.** Applique le fond et laisse-le tourner une minute (le rapport
+contient alors tes écrans). Reviens, clique sur **« Signaler un problème »**…
+
+![Étape 2 : « Signaler un problème » dans le panneau du fond](docs/images/report-3-open.png)
+
+…puis sur **« Copier le rapport »**. Le rapport ne contient ni ton nom, ni celui de la machine,
+ni ton compte Steam, ni la liste de tes fonds. Relis-le quand même avant de le partager.
+
+![Étape 2 : « Copier le rapport »](docs/images/report-4-copy.png)
+
+**3. Poster le problème.** Ouvre **[un nouveau signalement](https://github.com/alphaziod/wallora/issues/new?template=wallpaper-bug.md)**, puis :
+
+- dis avec tes mots ce qui cloche (noir, mal placé, figé, mauvaises couleurs, lent…) ;
+- **ajoute une capture d'écran ou une courte vidéo du bug** : ça aide énormément, souvent plus
+  que le texte (glisse le fichier dans la zone de texte) ;
+- colle le rapport (Ctrl+V) à l'endroit indiqué, et envoie.
+
+### Méthode B : avec un assistant IA (pour les curieux)
+
+Si tu utilises un assistant de code (Claude Code, Codex, Cursor…), il peut chercher la cause
+lui-même et écrire un rapport bien plus précis. Donne-lui d'abord ce fichier à lire :
+**[docs/agent-bug-hunt.md](docs/agent-bug-hunt.md)** (en anglais, c'est fait pour lui). Il y
+trouve comment marche Wallora, comment tester un fond dans un terminal **sans ouvrir l'appli**,
+les causes déjà connues (pour ne pas brûler tes jetons à les retrouver), quand s'arrêter et le
+rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capture d'écran**.
+
+---
+
 > **État : début de développement.** Beaucoup de scènes fonctionnent déjà ; il manque encore
-> des fonctions (scènes 3D, maillages créés par script, sons des scènes). Pas encore empaqueté.
+> des fonctions (scènes 3D, maillages créés par script, sons des scènes) : voir l'encadré ci-dessus
+> pour signaler ce qui s'affiche mal. Pas encore empaqueté.
 
 ## Fonctions
 
@@ -18,8 +73,8 @@ scripts, visualiseurs audio et réglages.
   (niri, Sway, Hyprland, KDE Plasma). Secours X11.
 - **Plusieurs écrans** : une fenêtre par écran, à sa propre résolution et fréquence (jusqu'à
   240 Hz), jamais au-dessus.
-- **Pause intelligente** : derrière les fenêtres agrandies ou en plein écran, pendant les jeux
-  (GameMode), par application, et quand les écrans dorment — les mêmes règles que Wallpaper Engine.
+- **Pause intelligente** : tant que le fond peut se voir, il tourne ; pause seulement derrière une
+  fenêtre plein écran qui couvre son écran, pendant les jeux (GameMode), et quand les écrans dorment.
 - **Réglages des fonds** : les options de chaque fond (couleurs, curseurs, cases, listes) dans
   une appli GTK 4 / libadwaita, appliquées en direct.
 - **Préréglages de qualité** : de Basse (10 i/s) à Ultra (30 i/s), plus MAX jusqu'à 240 i/s.
