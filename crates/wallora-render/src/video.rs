@@ -5,6 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Highest frame rate decoded for a streamed video (what the players can show).
+const MAX_FPS: f64 = 60.0;
+
 /// A video file on disk; bytes held in memory (e.g. inside a package) are written to the cache once.
 pub struct Video {
     path: PathBuf,
@@ -112,7 +115,10 @@ impl Stream {
                 Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?.max(1.0))
             })
             .filter(|x| x.is_finite() && *x > 0.0)
-            .unwrap_or(30.0);
+            .unwrap_or(30.0)
+            // The players show at most 60 frames a second: decoding more (3843147764 is a
+            // 3000×1800 video at 120 fps) only fills the pipe.
+            .min(MAX_FPS);
         Ok(Self { path, width, height, fps, frames: None, child: None, shown: None })
     }
 
@@ -126,7 +132,7 @@ impl Stream {
         let child = Command::new("ffmpeg")
             .args(["-v", "error", "-nostdin", "-stream_loop", "-1", "-i"])
             .arg(&self.path)
-            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .args(["-r", &format!("{}", self.fps), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
@@ -156,7 +162,9 @@ impl Stream {
         }
     }
 
-    /// The frame for `time` seconds if it differs from the last one returned.
+    /// The frame for `time` seconds if it differs from the last one returned. Never waits for the
+    /// decoder: when it is behind, the newest frame ready is shown (or none yet), so a video
+    /// slower to decode than real time slows itself, not the whole scene.
     pub fn frame_at(&mut self, time: f64) -> Option<(u32, u32, Vec<u8>)> {
         let want = (time.max(0.0) * self.fps).floor() as u64;
         if self.frames.is_none() || self.shown.is_some_and(|s| want < s) {
@@ -167,7 +175,7 @@ impl Stream {
         let mut next = self.shown.map_or(0, |s| s + 1);
         // Frames between the last one shown and the wanted one are read and dropped.
         while next <= want {
-            match rx.recv() {
+            match rx.try_recv() {
                 Ok(f) => latest = Some(f),
                 Err(_) => break,
             }
