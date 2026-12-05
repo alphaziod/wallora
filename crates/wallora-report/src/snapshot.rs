@@ -1,0 +1,402 @@
+//! Shared offscreen entry point for images and diagnostic-only renders.
+
+use crate::{
+    DiagnosticReport, Engine, Machine, Privacy, Reader, RenderTarget, Sample, Source,
+    attached_screens,
+};
+use image::{RgbaImage, imageops::FilterType};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use wallora_render::{Assets, Gpu, Layers, Renderer};
+use wallora_scene::{Project, Scene, from_slice};
+
+const SNAPSHOT_USAGE: &str = "wallora-snapshot WALLPAPER_DIR OUT.png [--assets DIR] [--width N] [--time SECONDS] [--no-scripts] [--simple] [--verbose] [--report FILE]";
+const REPORT_USAGE: &str = "wallora-report WALLPAPER_DIR [--out FILE] [--text]";
+
+#[derive(Default)]
+struct Args {
+    dir: PathBuf,
+    image: Option<PathBuf>,
+    assets: Option<PathBuf>,
+    report: Option<PathBuf>,
+    width: Option<u32>,
+    time: f32,
+    text: bool,
+    simple: bool,
+    no_scripts: bool,
+    verbose: bool,
+}
+
+impl Args {
+    fn parse(
+        args: impl IntoIterator<Item = std::ffi::OsString>,
+        report_only: bool,
+    ) -> Result<Self, String> {
+        let mut args = args.into_iter();
+        let mut options = Self::default();
+        let mut paths = Vec::new();
+        let mut positional = false;
+        while let Some(arg) = args.next() {
+            if positional || !arg.to_string_lossy().starts_with("--") {
+                paths.push(PathBuf::from(arg));
+                continue;
+            }
+            let mut value = || {
+                args.next()
+                    .ok_or_else(|| format!("{} requires a value", arg.to_string_lossy()))
+            };
+            match arg.to_str() {
+                Some("--") => positional = true,
+                Some("--out") if report_only => options.report = Some(value()?.into()),
+                Some("--text") if report_only => options.text = true,
+                Some("--report") if !report_only => options.report = Some(value()?.into()),
+                Some("--assets") if !report_only => options.assets = Some(value()?.into()),
+                Some("--width") if !report_only => {
+                    options.width = Some(
+                        value()?
+                            .to_str()
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .filter(|w| *w > 0)
+                            .ok_or("--width requires a positive integer")?,
+                    );
+                }
+                Some("--time") if !report_only => {
+                    options.time = value()?
+                        .to_str()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|t| t.is_finite())
+                        .ok_or("--time requires a finite number")?;
+                }
+                Some("--simple") if !report_only => options.simple = true,
+                Some("--no-scripts") if !report_only => options.no_scripts = true,
+                Some("--verbose") if !report_only => options.verbose = true,
+                _ => return Err(format!("unknown option {}", arg.to_string_lossy())),
+            }
+        }
+        let mut paths = paths.into_iter();
+        options.dir = paths.next().ok_or("wallpaper directory is required")?;
+        if !report_only {
+            options.image = Some(paths.next().ok_or("PNG output path is required")?);
+        }
+        if paths.next().is_some() {
+            return Err("too many positional arguments".into());
+        }
+        if options.image.is_some() && options.image == options.report {
+            return Err("the PNG and diagnostic report require separate paths".into());
+        }
+        Ok(options)
+    }
+}
+
+pub fn main(reader: Reader) {
+    let report_only = matches!(reader, Reader::Report);
+    let usage = if report_only {
+        REPORT_USAGE
+    } else {
+        SNAPSHOT_USAGE
+    };
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
+        println!("usage: {usage}");
+        return;
+    }
+    let options = Args::parse(args, report_only).unwrap_or_else(|error| {
+        eprintln!("{error}\nusage: {usage}");
+        std::process::exit(2);
+    });
+    if let Err(error) = run(options, reader) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+fn run(options: Args, reader: Reader) -> Result<(), Box<dyn std::error::Error>> {
+    let report_only = matches!(reader, Reader::Report);
+    let make_report = options.report.is_some() || report_only;
+    let dir = &options.dir;
+    let shared = if report_only {
+        wallora_library::we_assets()
+    } else {
+        options.assets
+    };
+    let assets = Assets::for_wallpaper(dir, shared)?;
+    let project: Project = from_slice(&std::fs::read(dir.join("project.json"))?)?;
+    let source = make_report.then(|| Source::new(dir, &project, reader));
+    if make_report {
+        assets.enable_diagnostics();
+    }
+    let mut diagnostic = make_report.then(|| (Privacy::system(), Engine::default()));
+    let scene_data = assets.get("scene.json").ok_or("scene.json is missing")?;
+    let mut scene: Scene = from_slice(&scene_data)?;
+    let mut user = project.default_values();
+    if report_only && let Some(source) = &source {
+        user.extend(source.saved());
+    }
+    // WALLORA_VALUES=file.json: the user's own settings (as saved by the app) over the defaults.
+    if let Some(saved) = std::env::var_os("WALLORA_VALUES").and_then(|p| std::fs::read(p).ok())
+        && let Ok(serde_json::Value::Object(values)) = serde_json::from_slice(&saved)
+    {
+        for (key, value) in values {
+            if let Some(old) = user.get_mut(&key) {
+                *old = value;
+            }
+        }
+    }
+
+    let begin = Instant::now();
+    let time = options.time;
+    // Keyframe animations first (scripts may read the animated values).
+    scene.animate(&user, f64::from(time));
+    let size = scene
+        .general
+        .get("orthogonalprojection")
+        .map(|l| l.value.clone());
+    let dim = |key| {
+        size.as_ref()
+            .and_then(|s| s.get(key))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32
+    };
+    let script_options = wallora_script::Options {
+        time,
+        width: dim("width").max(1),
+        height: dim("height").max(1),
+        ..Default::default()
+    };
+    let scripts =
+        (!options.no_scripts).then(|| wallora_script::apply(&mut scene, &user, &script_options));
+    let layers = Layers::build(&scene, &assets, &user, time);
+    if let Some((privacy, engine)) = &mut diagnostic {
+        if let Some(scripts) = &scripts {
+            engine.scripts(privacy, &scripts.errors);
+        }
+        engine.layers(&scene, &layers);
+    }
+    let mut cpu_ms = begin.elapsed().as_secs_f64() * 1000.0;
+
+    let gpu = Gpu::new().map_err(io::Error::other)?;
+    let width = options
+        .width
+        .unwrap_or(layers.width)
+        .clamp(1, gpu.max_texture);
+    let height = ((u64::from(layers.height) * u64::from(width)) / u64::from(layers.width.max(1)))
+        .clamp(1, u64::from(gpu.max_texture)) as u32;
+    let mut renderer = Renderer::new(&gpu, (!options.simple).then_some(&assets));
+    if time > 0.0
+        && !options.simple
+        && layers
+            .quads
+            .iter()
+            .flat_map(|q| &q.effects)
+            .flat_map(|effect| &effect.fbos)
+            .any(|fbo| fbo.unique)
+    {
+        // Seed cached effects that only draw when dirty. For the full history, use wallora-play.
+        let mut initial: Scene = from_slice(&scene_data)?;
+        initial.animate(&user, 0.0);
+        if !options.no_scripts {
+            let init = wallora_script::apply(
+                &mut initial,
+                &user,
+                &wallora_script::Options {
+                    time: 0.0,
+                    ..script_options
+                },
+            );
+            if let Some((privacy, engine)) = &mut diagnostic {
+                engine.scripts(privacy, &init.errors);
+            }
+        }
+        let initial_layers = Layers::build(&initial, &assets, &user, 0.0);
+        let report = renderer.render(&initial_layers, width, height, 0.0).1;
+        if let Some((privacy, engine)) = &mut diagnostic {
+            engine.layers(&initial, &initial_layers);
+            engine.rendered(privacy, report);
+        }
+        // Accumulating effects start with an empty buffer. Draw one second of preparation.
+        for _ in 0..30 {
+            renderer.render(&layers, width, height, time);
+        }
+    }
+    if make_report {
+        renderer.enable_timing();
+    }
+    let begin = Instant::now();
+    let report = renderer.render(&layers, width, height, time).1.clone();
+    cpu_ms += begin.elapsed().as_secs_f64() * 1000.0;
+    let image = options
+        .image
+        .as_deref()
+        .map(|output| {
+            let pixels = gpu.read_target(&renderer);
+            let image =
+                RgbaImage::from_raw(width, height, pixels).ok_or("unexpected GPU image size")?;
+            image.save(output)?;
+            Ok::<_, Box<dyn std::error::Error>>(image)
+        })
+        .transpose()?;
+
+    if !report_only {
+        log_snapshot(
+            &project,
+            dir,
+            &layers,
+            &report,
+            &image,
+            scripts.as_ref(),
+            options.verbose,
+            &gpu.adapter_name,
+        );
+    }
+
+    if let (Some((privacy, mut engine)), Some(source)) = (diagnostic, source) {
+        if report_only {
+            gpu.device().poll(wgpu::PollType::wait_indefinitely())?;
+        }
+        engine.rendered(&privacy, &report);
+        engine.frame(Instant::now(), cpu_ms, renderer.take_gpu_ms(), false);
+        let machine = Machine::new(&gpu, attached_screens());
+        let sample = Sample {
+            scene,
+            layers,
+            screens: Vec::new(),
+            outputs: vec![RenderTarget::image((width, height), options.simple)],
+        };
+        let report = DiagnosticReport::collect(
+            &source, &privacy, &assets, &machine, &sample, &user, &engine,
+        );
+        if let Some(output) = options.report {
+            report.write(&output, options.text)?;
+        } else {
+            let stdout = io::stdout();
+            if options.text {
+                stdout.lock().write_all(report.text().as_bytes())?;
+            } else {
+                stdout.lock().write_all(report.json()?.as_bytes())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_snapshot(
+    project: &Project,
+    dir: &Path,
+    layers: &Layers,
+    report: &wallora_render::gpu::Report,
+    image: &Option<RgbaImage>,
+    scripts: Option<&wallora_script::Outcome>,
+    verbose: bool,
+    adapter: &str,
+) {
+    let Some(img) = image else { return };
+    let (width, height) = img.dimensions();
+    println!(
+        "{} — {}×{} on {}, {} layers drawn, {} skipped",
+        project.title,
+        width,
+        height,
+        adapter,
+        layers.quads.len(),
+        layers.skipped.len()
+    );
+    println!(
+        "  {} layers with their own shader, {} with the simple shader; {} effect passes, {} skipped; {} particles",
+        report.material_draws,
+        report.fallback_draws,
+        report.effect_passes,
+        report.effect_passes_skipped,
+        report.particle_sprites
+    );
+    for error in &report.errors {
+        println!(
+            "  shader not usable yet: {}",
+            error.lines().next().unwrap_or("")
+        );
+    }
+    if let Some(scripts) = scripts {
+        println!(
+            "  {} scripts over {} frames, {} failed",
+            scripts.scripts,
+            scripts.frames,
+            scripts.errors.len()
+        );
+        if verbose {
+            for error in &scripts.errors {
+                println!(
+                    "  script error: {}",
+                    error.chars().take(160).collect::<String>()
+                );
+            }
+        }
+    }
+    if verbose {
+        for q in &layers.quads {
+            println!("  drawn: {} {:?} {:?}", q.name, q.blend, q.corners);
+        }
+        for (name, why) in &layers.skipped {
+            println!("  skipped: {name} ({why})");
+        }
+    }
+
+    if let Some(preview) = project
+        .preview
+        .as_deref()
+        .map(|p| dir.join(p))
+        .filter(|p| p.is_file())
+    {
+        // A GIF preview is an animation (often starting with a fade): compare with its closest frame.
+        let frames: Vec<RgbaImage> = if preview
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+        {
+            use image::AnimationDecoder;
+            let file = std::io::BufReader::new(std::fs::File::open(&preview).expect("preview"));
+            image::codecs::gif::GifDecoder::new(file)
+                .expect("gif")
+                .into_frames()
+                .take(240)
+                .filter_map(|f| f.ok().map(|f| f.into_buffer()))
+                .collect()
+        } else {
+            vec![image::open(&preview).expect("preview").to_rgba8()]
+        };
+        let Some(first) = frames.first() else { return };
+        let (pw, ph) = (first.width(), first.height());
+        // Previews are usually a centred square crop: compare the same area.
+        let (cw, ch) = if pw * height > ph * width {
+            (width, (width as u64 * ph as u64 / pw as u64) as u32)
+        } else {
+            ((height as u64 * pw as u64 / ph as u64) as u32, height)
+        };
+        let crop =
+            image::imageops::crop_imm(img, (width - cw) / 2, (height - ch) / 2, cw, ch).to_image();
+        let a = image::imageops::resize(&crop, 128, (128 * ph / pw).max(1), FilterType::Triangle);
+        let diff = |p: &RgbaImage| {
+            let b = image::imageops::resize(p, a.width(), a.height(), FilterType::Triangle);
+            a.pixels()
+                .zip(b.pixels())
+                .map(|(x, y)| {
+                    (0..3)
+                        .map(|i| (x[i] as f64 - y[i] as f64).abs())
+                        .sum::<f64>()
+                        / 3.0
+                })
+                .sum::<f64>()
+                / (a.width() * a.height()) as f64
+        };
+        let (best, d) = frames
+            .iter()
+            .map(diff)
+            .enumerate()
+            .min_by(|x, y| x.1.total_cmp(&y.1))
+            .unwrap();
+        println!(
+            "difference with {}: {d:.1} (frame {best}/{})",
+            preview.file_name().unwrap().to_string_lossy(),
+            frames.len()
+        );
+    }
+}

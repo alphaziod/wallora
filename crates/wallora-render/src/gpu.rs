@@ -372,6 +372,7 @@ struct Frame<'a> {
     simple_layout: wgpu::BindGroupLayout,
     simple: [wgpu::RenderPipeline; 5],
     report: Report,
+    timing: Option<crate::timing::GpuTiming>,
 }
 
 impl<'a> Frame<'a> {
@@ -466,6 +467,7 @@ impl<'a> Frame<'a> {
             ],
             simple_layout,
             report: Report::default(),
+            timing: None,
         }
     }
 
@@ -516,6 +518,19 @@ impl<'a> Frame<'a> {
             self.named.insert(name.to_string(), loaded);
         }
         self.named[name].clone()
+    }
+
+    fn encoder(&mut self) -> (wgpu::CommandEncoder, Option<u32>) {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let query = self.timing.as_mut().and_then(|timing| timing.before_commands(&mut encoder));
+        (encoder, query)
+    }
+
+    fn submit(&self, mut encoder: wgpu::CommandEncoder, query: Option<u32>) {
+        if let (Some(timing), Some(query)) = (&self.timing, query) {
+            timing.after_commands(&mut encoder, query);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
     }
 
     fn engine(&self) -> HashMap<String, Vec<f32>> {
@@ -685,10 +700,10 @@ impl<'a> Frame<'a> {
             if std::ptr::eq(src, dst) || src.size != dst.size || src.format != dst.format {
                 return Err("incompatible copy source and target");
             }
-            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            let (mut enc, query) = self.encoder();
             let size = wgpu::Extent3d { width: src.size.0, height: src.size.1, depth_or_array_layers: 1 };
             enc.copy_texture_to_texture(src.texture.as_image_copy(), dst.texture.as_image_copy(), size);
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, query);
             return Ok(());
         }
         let mut textures = BTreeMap::new();
@@ -712,7 +727,7 @@ impl<'a> Frame<'a> {
         }
         let mut engine = self.engine();
         engine.insert("g_ModelViewProjectionMatrix".into(), IDENTITY.to_vec());
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         let ok = self.material(
             &mut enc,
             &dst.view,
@@ -727,7 +742,7 @@ impl<'a> Frame<'a> {
             dst.format,
             Some((dst.size.0 as f32, dst.size.1 as f32)),
         );
-        self.gpu.queue.submit([enc.finish()]);
+        self.submit(enc, query);
         ok.then_some(()).ok_or("shader refused")
     }
 
@@ -737,7 +752,7 @@ impl<'a> Frame<'a> {
         let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
         let buffers = [g.target(w, h), g.target(w, h)];
         let mut current = 0;
-        let mut enc = g.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         // The scene drawn so far, for composition layers and `_rt_FullFrameBuffer`.
         let scene = g.target(main.size.0, main.size.1);
         let extent = wgpu::Extent3d { width: main.size.0, height: main.size.1, depth_or_array_layers: 1 };
@@ -759,7 +774,7 @@ impl<'a> Frame<'a> {
             let color = if q.shader == "flat" { q.color } else { [1.0; 4] };
             self.simple(&mut enc, &src.view, uv, &buffers[0].view, FULL, color, Blend::Normal, true);
         }
-        g.queue.submit([enc.finish()]);
+        self.submit(enc, query);
         let scene = scene.bound();
         for chain in &q.effects {
             let fbos: HashMap<String, Target> = chain
@@ -827,7 +842,7 @@ impl<'a> Frame<'a> {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        let mut enc = d.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         {
             let mut p = pass(&mut enc, &target.view, None);
             p.set_pipeline(&self.simple[q.blend as usize]);
@@ -835,7 +850,7 @@ impl<'a> Frame<'a> {
             p.set_vertex_buffer(0, vb.slice(..));
             p.draw(0..verts.len() as u32, 0..1);
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.submit(enc, query);
         self.report.particle_sprites += sprites.len();
     }
 
@@ -867,7 +882,7 @@ impl<'a> Frame<'a> {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
-            let mut enc = d.create_command_encoder(&Default::default());
+            let (mut enc, query) = self.encoder();
             {
                 let mut p = pass(&mut enc, &target.view, Some(wgpu::Color::TRANSPARENT));
                 p.set_pipeline(&self.simple[Blend::Translucent as usize]);
@@ -875,7 +890,7 @@ impl<'a> Frame<'a> {
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.draw(0..verts.len() as u32, 0..1);
             }
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, query);
         }
         let b = target.bound();
         self.puppets.insert(q.id, b.clone());
@@ -904,12 +919,12 @@ impl<'a> Frame<'a> {
             let (sw, sh) = (self.width as f32, self.height as f32);
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
             let t = effected.as_ref().expect("buffered");
-            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            let (mut enc, query) = self.encoder();
             // The engine's `passthrough` and `composelayer` shaders never read `g_Color`: the layer's
             // colour changes nothing (2370927443: two grey separators darkened the whole scene by half).
             let color = [1.0, 1.0, 1.0, q.color[3]];
             self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, color, q.blend, false);
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, query);
             self.report.material_draws += 1;
             return;
         }
@@ -954,7 +969,7 @@ impl<'a> Frame<'a> {
         for &(slot, i) in &q.textures {
             textures.insert(slot, self.images[i].clone());
         }
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let (mut enc, query) = self.encoder();
         // Blend modes read the scene drawn so far (`_rt_FullFrameBuffer`): give them a copy of it.
         let _scene_copy;
         if q.combos.get("BLENDMODE").is_some_and(|&m| m != 0) {
@@ -971,7 +986,7 @@ impl<'a> Frame<'a> {
             self.simple(&mut enc, &src.view, uv, &target.view, clip, color, q.blend, false);
             self.report.fallback_draws += 1;
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.submit(enc, query);
     }
 }
 
@@ -982,7 +997,6 @@ pub struct Renderer<'a> {
     pub profile: bool,
     frame: Frame<'a>,
     target: Option<Target>,
-    timing: Option<crate::timing::GpuTiming>,
     blits: HashMap<wgpu::TextureFormat, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
 }
 
@@ -1006,15 +1020,15 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
-        Self { profile: false, frame: Frame::new(gpu, assets), target: None, timing: None, blits: HashMap::new() }
+        Self { profile: false, frame: Frame::new(gpu, assets), target: None, blits: HashMap::new() }
     }
 
     pub fn enable_timing(&mut self) {
-        self.timing = crate::timing::GpuTiming::new(self.frame.gpu.device());
+        self.frame.timing = crate::timing::GpuTiming::new(self.frame.gpu.device());
     }
 
     pub fn take_gpu_ms(&mut self) -> Option<f64> {
-        self.timing.as_mut()?.take_ms(self.frame.gpu.device(), self.frame.gpu.queue())
+        self.frame.timing.as_mut()?.take_ms(self.frame.gpu.device(), self.frame.gpu.queue())
     }
 
     /// The cover transform used by both the screen blit and the report.
@@ -1125,10 +1139,9 @@ impl<'a> Renderer<'a> {
         let target = self.target.as_ref().expect("target");
         self.frame.begin(layers, time);
         let [r, g, b] = layers.clear.map(f64::from);
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        let measure = self.timing.as_ref().is_some_and(|timing| timing.begin(&mut enc));
+        let (mut enc, query) = self.frame.encoder();
         drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
-        gpu.queue.submit([enc.finish()]);
+        self.frame.submit(enc, query);
         for q in &layers.quads {
             let t = std::time::Instant::now();
             self.frame.draw_layer(q, target);
@@ -1138,9 +1151,48 @@ impl<'a> Renderer<'a> {
                 self.frame.report.layer_ms.push((q.name.clone(), cpu, t.elapsed().as_secs_f64() * 1000.0));
             }
         }
-        if measure && let Some(timing) = &mut self.timing {
-            timing.end(gpu.device(), gpu.queue());
+        if let Some(timing) = &mut self.frame.timing {
+            timing.finish_frame(gpu.device(), gpu.queue());
         }
         (&target.view, &self.frame.report)
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    use crate::diagnostics::Cover;
+
+    #[test]
+    fn covered_layer_bounds_match_the_blitted_image() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("skipping cover presentation test: no wgpu adapter");
+            return;
+        };
+        let assets = Assets::test_files(&[
+            ("models/layer.json", r#"{"material":"materials/layer.json"}"#),
+            ("materials/layer.json", r#"{"passes":[{"blending":"normal"}]}"#),
+        ], None);
+        assets.enable_diagnostics();
+        let scene: wallora_scene::Scene = serde_json::from_str(r#"{
+            "general":{"orthogonalprojection":{"width":40,"height":20}},
+            "objects":[{"id":1,"image":"models/layer.json","origin":"15 10 0","size":"10 6"}]
+        }"#).unwrap();
+        let layers = Layers::build(&scene, &assets, &wallora_scene::UserValues::new(), 0.0);
+        let mut renderer = Renderer::new(&gpu, None);
+        renderer.render(&layers, 40, 20, 0.0);
+        let output = gpu.target(20, 20);
+        let cover: Cover = renderer.cover(output.size).unwrap();
+        assert_eq!(cover.uv, [0.25, 0.0, 0.5, 1.0]);
+        let bounds = layers.pixel_bounds(cover, true)[0].unwrap();
+        assert_eq!(bounds.clipped(output.size).unwrap().rect(), [0.0, 7.0, 10.0, 6.0]);
+        renderer.present(&output.view, output.format, output.size);
+        let pixels = gpu.read(&output);
+        for y in 0..20 {
+            for x in 0..20 {
+                let red = pixels[(y * 20 + x) * 4];
+                assert_eq!(red > 127, x < 10 && (7..13).contains(&y), "pixel {x},{y}");
+            }
+        }
     }
 }

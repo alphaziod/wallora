@@ -2666,6 +2666,7 @@ dependencies = [
 name = "wallora-desktop"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde_json",
  "x11rb 0.14.0",
 ]
@@ -2713,6 +2714,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "wallora-report"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "libc",
+ "regex",
+ "serde_json",
+ "smithay-client-toolkit 0.21.1",
+ "wallora-desktop",
+ "wallora-library",
+ "wallora-render",
+ "wallora-scene",
+ "wallora-script",
+ "wayland-client",
+ "wgpu",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "wallora-scene"
 version = "0.1.0"
 dependencies = [
@@ -2750,6 +2770,7 @@ dependencies = [
  "wallora-desktop",
  "wallora-library",
  "wallora-render",
+ "wallora-report",
  "wallora-scene",
  "wallora-script",
  "wgpu",
@@ -2766,6 +2787,7 @@ dependencies = [
  "wallora-audio",
  "wallora-desktop",
  "wallora-render",
+ "wallora-report",
  "wallora-scene",
  "wallora-script",
  "wayland-client",

@@ -20,7 +20,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use wallora_render::{Assets, Cache, Gpu, Layers, Renderer};
+use wallora_render::{Assets, Cache, Gpu, Layers, Renderer, diagnostics::Cover};
+use wallora_report::{Frame as DiagnosticFrame, LiveReport, Reader, RenderTarget, ScreenInfo};
 use wallora_scene::{from_slice, Project, Scene, UserValues};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -83,15 +84,13 @@ struct Live {
     drawn: u64,
     /// GNOME's own desktop picture was set from the wallpaper.
     picture_set: bool,
+    screens: Vec<ScreenInfo>,
 }
 
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
 /// cover crop of `Renderer::present`.
 fn cover_point(scene: (u32, u32), window: (u32, u32), p: [f32; 2]) -> [f32; 2] {
-    let (ww, wh) = (window.0.max(1) as f32, window.1.max(1) as f32);
-    let (sw, sh) = (scene.0.max(1) as f32, scene.1.max(1) as f32);
-    let (cw, ch) = if sw / sh > ww / wh { ((sh * ww / wh) / sw, 1.0) } else { (1.0, (sw * wh / ww) / sh) };
-    [(1.0 - cw) / 2.0 + p[0] / ww * cw, (1.0 - ch) / 2.0 + p[1] / wh * ch]
+    Cover::new(scene, window).unproject(p)
 }
 
 struct App {
@@ -105,6 +104,7 @@ struct App {
     /// None: no sound; Some(None): the system sound; Some(Some(file)).
     audio: Option<Option<PathBuf>>,
     live: Option<Live>,
+    diagnostic: LiveReport,
 }
 
 impl App {
@@ -185,7 +185,9 @@ impl App {
             };
             surface.configure(gpu.device(), &config);
             println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
-            wins.push(Win { window, surface, config, renderer: Renderer::new(gpu, Some(self.wp.assets)), native: None, gnome: None, connector, stale: false });
+            let mut renderer = Renderer::new(gpu, Some(self.wp.assets));
+            renderer.enable_timing();
+            wins.push(Win { window, surface, config, renderer, native: None, gnome: None, connector, stale: false });
         }
         // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
         let rects: Vec<wallora_desktop::Rect> = wins
@@ -213,6 +215,7 @@ impl App {
         let opts = wallora_script::Options { width: self.wp.size.0, height: self.wp.size.1, ..Default::default() };
         let host = wallora_script::Host::new(&self.wp.base, &self.wp.user, &opts).unwrap_or_else(|e| {
             eprintln!("scripts not started: {e}");
+            self.diagnostic.scripts(&[e]);
             None
         });
         println!("{} on {}", self.wp.title, gpu.adapter_name);
@@ -232,8 +235,23 @@ impl App {
         });
         let connectors: Vec<String> = if self.gnome_ext { wins.iter().filter_map(|w| w.connector.clone()).collect() } else { Vec::new() };
         let now = Instant::now();
+        let mut screens: Vec<_> = wins.iter().filter_map(|win| win.gnome.as_ref().map(ScreenInfo::from_gnome)).collect();
+        if screens.is_empty() {
+            screens = wallora_report::attached_screens();
+        }
+        if screens.is_empty() {
+            screens = el.available_monitors().map(|monitor| {
+                let pixels = monitor.size();
+                ScreenInfo {
+                    pixels: (pixels.width, pixels.height), scale: Some([monitor.scale_factor(); 2]),
+                    refresh_hz: monitor.refresh_rate_millihertz().map(|hz| f64::from(hz) / 1000.0),
+                    orientation: None,
+                }
+            }).collect();
+        }
         Ok(Live {
             wins,
+            screens,
             gpu,
             cache: Cache::live(),
             host,
@@ -292,13 +310,17 @@ impl App {
             let [nx, ny] = pointer.unwrap_or([0.5, 0.5]);
             let (w, hh) = (wp.size.0 as f32, wp.size.1 as f32);
             h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], l.left, l.right);
-            for e in h.step(&mut scene, dt).errors.iter().take(3) {
+            let outcome = h.step(&mut scene, dt);
+            self.diagnostic.scripts(&outcome.errors);
+            for e in outcome.errors.iter().take(3) {
                 eprintln!("script error: {}", e.chars().take(160).collect::<String>());
             }
         }
         let t_script = begin.elapsed();
         let layers = Layers::build_with(&scene, wp.assets, &wp.user, time, &mut l.cache);
         let t_layers = begin.elapsed();
+        let mut outputs = Vec::new();
+        let mut gpu_ms = None;
         for (i, w) in l.wins.iter_mut().enumerate() {
             // A paused screen keeps its last image.
             if !warming_up && !w.stale && l.playback.as_ref().is_some_and(|p| p.paused(i)) {
@@ -317,7 +339,10 @@ impl App {
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let t0 = begin.elapsed();
-            w.renderer.render(&layers, tw, th, time);
+            if let Some(sample) = w.renderer.take_gpu_ms() {
+                *gpu_ms.get_or_insert(0.0) += sample;
+            }
+            self.diagnostic.rendered(w.renderer.render(&layers, tw, th, time).1);
             // Diagnosis: WALLORA_DUMP=DIR saves what is drawn for each screen (first frames and
             // after each resize), with the sizes involved in its name.
             if let Some(dir) = std::env::var_os("WALLORA_DUMP")
@@ -343,6 +368,9 @@ impl App {
             w.renderer.present(&view, w.config.format, (w.config.width, w.config.height));
             w.window.pre_present_notify();
             l.gpu.queue().present(frame);
+            let surface = (w.config.width, w.config.height);
+            let pixels = if self.desktop { w.gnome.as_ref().map(|screen| screen.native).or(w.native).unwrap_or(surface) } else { surface };
+            outputs.extend(RenderTarget::screen(&w.renderer, surface, pixels));
         }
         if l.drawn == 0 {
             println!("[{:.2} s] first frame on screen (that frame took {:.2} s)", since_start(), begin.elapsed().as_secs_f32());
@@ -358,7 +386,11 @@ impl App {
                 std::thread::spawn(move || gnome_picture(shots));
             }
         }
-        l.frame_ms += begin.elapsed().as_secs_f64() * 1000.0;
+        let cpu_ms = begin.elapsed().as_secs_f64() * 1000.0;
+        self.diagnostic.frame(wp.assets, l.gpu, &wp.user, DiagnosticFrame {
+            scene, layers, outputs, screens: l.screens.clone(), cpu_ms, gpu_ms,
+        });
+        l.frame_ms += cpu_ms;
         l.frames += 1;
         if l.counted_since.elapsed() >= Duration::from_secs(2) {
             let secs = l.counted_since.elapsed().as_secs_f64();
@@ -513,6 +545,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if wallora_report::shutdown_requested() {
+            el.exit();
+            return;
+        }
         let Some(last) = self.live.as_ref().map(|l| l.last) else { return };
         // Next frame at the wanted rate.
         let next = last + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0));
@@ -567,7 +603,10 @@ impl App {
             && l.host.is_some()
         {
             let opts = wallora_script::Options { width: wp.size.0, height: wp.size.1, ..Default::default() };
-            l.host = wallora_script::Host::new(&wp.base, &wp.user, &opts).unwrap_or(None);
+            l.host = wallora_script::Host::new(&wp.base, &wp.user, &opts).unwrap_or_else(|error| {
+                self.diagnostic.scripts(&[error]);
+                None
+            });
         }
     }
 }
@@ -627,6 +666,13 @@ fn main() {
     let el = builder.build().expect("event loop");
     let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
     let pause_for_games = !args.iter().any(|a| a == "--no-pause");
-    let mut app = App { wp, max_fps, desktop, gnome_ext, settings, pause_for_games, audio, live: None };
-    el.run_app(&mut app).expect("run");
+    let reader = if gnome_ext { Reader::Gnome } else if desktop { Reader::Desktop } else { Reader::View };
+    let diagnostic = LiveReport::new(&dir, &project, assets, reader);
+    if let Err(error) = wallora_report::watch_shutdown() {
+        eprintln!("cannot watch for shutdown: {error}");
+    }
+    let mut app = App { wp, max_fps, desktop, gnome_ext, settings, pause_for_games, audio, live: None, diagnostic };
+    let result = el.run_app(&mut app);
+    app.diagnostic.finish(app.wp.assets, &app.wp.user);
+    result.expect("run");
 }

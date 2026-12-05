@@ -157,6 +157,20 @@ fn auto_projection(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+impl Assets {
+    pub(crate) fn test_files(files: &[(&str, &str)], shared: Option<PathBuf>) -> Self {
+        Self {
+            package: None,
+            dirs: shared.into_iter().collect(),
+            virtual_files: files.iter().map(|(name, data)| ((*name).into(), data.as_bytes().to_vec())).collect(),
+            scene_file: None,
+            auto_projection: false,
+            diagnostics: OnceLock::new(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn auto_projection_is_twice_the_centred_picture() {
