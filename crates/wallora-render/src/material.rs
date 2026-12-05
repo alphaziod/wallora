@@ -77,6 +77,10 @@ impl Material {
             program = wallora_shaders::compile(&vs, &fs, &include, &with_textures).map_err(|e| format!("{shader}: {e}"))?;
         }
 
+        // Debugging: WALLORA_DUMP_SHADER=effects/name prints the GLSL given to the GPU.
+        if std::env::var("WALLORA_DUMP_SHADER").is_ok_and(|n| n == shader) {
+            eprintln!("==== {shader}.vert\n{}\n==== {shader}.frag\n{}", program.vertex.glsl, program.fragment.glsl);
+        }
         let t_translate = t0.elapsed();
         // Vertex inputs: only the attributes we provide.
         let mut attrs = Vec::new();

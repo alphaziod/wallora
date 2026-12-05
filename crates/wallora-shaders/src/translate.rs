@@ -29,6 +29,21 @@ const PRELUDE: &str = r#"
 #define ddy dFdy
 #define rsqrt inversesqrt
 #define fmod mod
+#define float2 vec2
+#define float3 vec3
+#define float4 vec4
+#define float2x2 mat2
+#define float3x3 mat3
+#define float4x4 mat4
+#define int2 ivec2
+#define int3 ivec3
+#define int4 ivec4
+#define uint2 uvec2
+#define uint3 uvec3
+#define uint4 uvec4
+#define bool2 bvec2
+#define bool3 bvec3
+#define bool4 bvec4
 #define CAST2(x) vec2(x)
 #define CAST3(x) vec3(x)
 #define CAST4(x) vec4(x)
@@ -84,6 +99,17 @@ fn helpers() -> &'static str {
                     h += &format!("{t} wl_{f}({t} a, {t} b) {{ return {f}(a, b); }}\n");
                     h += &format!("{t} wl_{f}({t} a, {sc} b) {{ return {f}(a, {t}(b)); }}\n");
                     h += &format!("{t} wl_{f}({sc} a, {t} b) {{ return {f}({t}(a), b); }}\n");
+                }
+            }
+        }
+        // HLSL's lerp mixes sizes: vectors are truncated to the smallest one, scalars repeated.
+        let ty = |k: usize| if k == 1 { "float".to_string() } else { format!("vec{k}") };
+        for x in 1..=4 {
+            for y in 1..=4 {
+                for t in 1..=4 {
+                    let k = [x, y, t].into_iter().filter(|&n| n > 1).min().unwrap_or(1);
+                    let (r, (tx, ty_, tt)) = (ty(k), (ty(x), ty(y), ty(t)));
+                    h += &format!("{r} wl_mix({tx} a, {ty_} b, {tt} t) {{ return mix(wl_tr{k}(a), wl_tr{k}(b), wl_tr{k}(t)); }}\n");
                 }
             }
         }
@@ -299,9 +325,26 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
         if stage == Stage::Vertex { varyings.values().map(|(_, d)| d).collect() } else { p.varyings.iter().collect() };
     // HLSL lets the pixel stage write to its inputs; GLSL does not: such inputs get a private copy.
     let mut copies = Vec::new();
+    // Inputs read with another size than the vertex stage writes (`vec3 v_TexCoord` from a `vec2`):
+    // Direct3D tolerates it. The input takes the written type; a private copy of the read type gets
+    // the value, padded with 0 or truncated.
+    let mut resized: Vec<String> = Vec::new();
     for v in list {
-        let (loc, _) = &varyings[&v.name];
+        let (loc, sent) = &varyings[&v.name];
         let flat = if is_integer(&v.ty) { "flat " } else { "" };
+        if stage == Stage::Fragment && sent.ty != v.ty && array(v).is_empty() && array(sent).is_empty() {
+            if let (Some(to), Some(from)) = (vector_size(&v.ty), vector_size(&sent.ty)) {
+                h += &format!("layout(location = {loc}) {flat}in {} wl_in_{};\n{} {};\n", sent.ty, v.name, v.ty, v.name);
+                let value = if to < from {
+                    format!("wl_tr{to}(wl_in_{})", v.name)
+                } else {
+                    let zeros = ", 0.0".repeat(to - from);
+                    if to == 1 { format!("wl_in_{}", v.name) } else { format!("{}(wl_in_{}{zeros})", v.ty, v.name) }
+                };
+                resized.push(format!("{} = {value}; ", v.name));
+                continue;
+            }
+        }
         let written = stage == Stage::Fragment
             && rx(&format!(r"\b{}\b(\.\w+|\[[^\]]*\])?\s*([-+*/]?=[^=]|\+\+|--)", regex::escape(&v.name))).is_match(&p.body);
         if written && array(v).is_empty() {
@@ -313,8 +356,8 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
     }
     h += helpers();
     let mut body = p.body.clone();
-    if !copies.is_empty() {
-        let init: String = copies.iter().map(|n| format!("{n} = wl_in_{n}; ")).collect();
+    if !copies.is_empty() || !resized.is_empty() {
+        let init: String = copies.iter().map(|n| format!("{n} = wl_in_{n}; ")).chain(resized).collect();
         body = rx(r"\bvoid\s+main\s*\(\s*(void)?\s*\)\s*\{").replace(&body, |c: &regex::Captures| format!("{}{init}", &c[0])).into_owned();
     }
     if stage == Stage::Fragment {
@@ -322,6 +365,17 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
         body = word_re("gl_FragColor").replace_all(&body, "wl_FragColor").into_owned();
     }
     h + &body
+}
+
+/// Components of `float` / `vecN` (None for other types).
+fn vector_size(ty: &str) -> Option<usize> {
+    match ty {
+        "float" => Some(1),
+        "vec2" => Some(2),
+        "vec3" => Some(3),
+        "vec4" => Some(4),
+        _ => None,
+    }
 }
 
 fn check(stage: Stage, glsl: &str) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
@@ -476,9 +530,11 @@ pub fn compile(
     include: &dyn Fn(&str) -> Option<String>,
     combos: &BTreeMap<String, i64>,
 ) -> Result<Program, String> {
-    match compile_with(vertex, fragment, include, combos, false) {
+    match compile_with(vertex, fragment, include, combos, false, false) {
         // A store of a wider vector (HLSL truncates): retry with explicit truncation.
-        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") => compile_with(vertex, fragment, include, combos, true).map_err(|_| e),
+        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") => compile_with(vertex, fragment, include, combos, true, false).map_err(|_| e),
+        // lerp of mixed sizes (`mix(v4, v3, t)`): retry with the HLSL overloads.
+        Err(e) if e.contains("Unknown function 'mix'") => compile_with(vertex, fragment, include, combos, false, true).map_err(|_| e),
         r => r,
     }
 }
@@ -687,6 +743,7 @@ fn compile_with(
     include: &dyn Fn(&str) -> Option<String>,
     combos: &BTreeMap<String, i64>,
     truncate: bool,
+    hlsl_mix: bool,
 ) -> Result<Program, String> {
     let mut defines: BTreeMap<String, String> =
         combo_defaults(&[vertex, fragment]).into_iter().map(|(k, v)| (k, v.to_string())).collect();
@@ -712,6 +769,11 @@ fn compile_with(
         }
         for f in ["pow", "max", "min", "clamp"] {
             t = rx(&format!(r"\b{f}\s*\(")).replace_all(&t, format!("wl_{f}(")).into_owned();
+        }
+        // lerp with mixed sizes: only when the plain call was refused (see `compile`), as naga
+        // mishandles some calls of the overloads inside the engine's ApplyBlending.
+        if hlsl_mix {
+            t = rx(r"\bmix\s*\(").replace_all(&t, "wl_mix(").into_owned();
         }
         // Array parameters `float x[16]` (HLSL/GLSL) → `float[16] x`, the form naga's frontend reads.
         let t = rx(r"\b(float|int|uint|vec[234])\s+([A-Za-z_]\w*)\s*\[\s*(\w+)\s*\]\s*([,)])")

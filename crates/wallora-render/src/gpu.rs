@@ -580,6 +580,10 @@ impl<'a> Frame<'a> {
             owned.insert(res.clone(), vec![w, h, b.image.0 as f32, b.image.1 as f32]);
             owned.insert(texel.clone(), vec![1.0 / w, 1.0 / h]);
         }
+        // g_TexelSize: size of one texel of the input texture (bloom downsampling, sharpen effects).
+        if let Some(t) = owned.get("g_Texture0Texel").cloned() {
+            owned.insert("g_TexelSize".into(), t);
+        }
         for (k, v) in owned {
             engine.entry(k).or_insert(v);
         }
