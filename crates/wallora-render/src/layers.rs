@@ -364,7 +364,9 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(f) = frames.first() {
+    // Frames that last no time at all (all durations 0: leftovers, 1513384165) are not an animation:
+    // the layer shows the whole image. Particles still pick their frames from them.
+    if let Some(f) = frames.first().filter(|_| frames.iter().any(|f| f.1 > 0.0)) {
         uv = f.0;
     }
     let format = if matches!(t.encoding, Encoding::Raw) { t.format.code() } else { 0 };
@@ -376,11 +378,12 @@ const WHITE: &str = "\0white";
 /// Largest picture side the sheets of an animation are combined into (common GPU limit).
 const MAX_SIDE: u32 = 16_384;
 
-/// The sprite-sheet frame shown at `time` seconds (the animation loops); None for a still image.
+/// The sprite-sheet frame shown at `time` seconds (the animation loops); None for a still image,
+/// and for frames that last no time at all.
 fn frame_at(frames: &[([f32; 4], f32)], time: f32) -> Option<[f32; 4]> {
     let total: f32 = frames.iter().map(|f| f.1.max(0.0)).sum();
     if total <= 0.0 {
-        return frames.first().map(|f| f.0);
+        return None;
     }
     let mut t = time.rem_euclid(total);
     for f in frames {
