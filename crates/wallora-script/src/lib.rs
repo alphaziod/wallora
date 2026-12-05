@@ -2,12 +2,14 @@
 //! the scene, so the renderer sees plain values. Scripts run in QuickJS with Wallora's own runtime
 //! (`runtime.js`): no file, network or process access, a memory cap and a time limit.
 
-use rquickjs::{Context, Runtime};
 use serde_json::{json, Value as Json};
 use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::sync::Arc;
 use wallora_scene::{Live, Object, Scene, ScriptLayer, ScriptShape, UserValues, VertexAttribute};
+
+mod js;
+use js::Js;
 
 const RUNTIME_JS: &str = include_str!("runtime.js");
 
@@ -272,111 +274,75 @@ pub fn apply(scene: &mut Scene, user: &UserValues, opts: &Options) -> Outcome {
     outcome
 }
 
-fn new_runtime(deadline: std::sync::Arc<std::sync::Mutex<Instant>>) -> Result<(Runtime, Context), String> {
-    let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_memory_limit(512 << 20);
-    rt.set_max_stack_size(8 << 20);
-    rt.set_interrupt_handler(Some(Box::new(move || deadline.lock().map(|d| Instant::now() > *d).unwrap_or(false))));
-    let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
-    Ok((rt, ctx))
-}
-
-fn eval<T: for<'js> rquickjs::FromJs<'js>>(ctx: &Context, code: &str, input: Option<&str>) -> Result<T, String> {
-    ctx.with(|ctx| {
-        let err = |e: rquickjs::Error| {
-            let detail = ctx.catch();
-            let msg = detail.as_exception().map(|x| x.message().unwrap_or_default()).unwrap_or_default();
-            format!("{e} {msg}")
-        };
-        if let Some(i) = input {
-            ctx.globals().set("__input", i).map_err(err)?;
-        }
-        ctx.eval::<T, _>(code).map_err(err)
-    })
-}
-
 fn run(input: &str, timeout: Duration) -> Result<(String, Vec<ScriptLayer>), String> {
     let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now() + timeout));
-    let (_rt, ctx) = new_runtime(deadline)?;
-    eval::<()>(&ctx, RUNTIME_JS, None)?;
-    let out = eval::<String>(&ctx, "__walloraRun(__input)", Some(input))?;
-    let created = created_layers(&ctx, &mut HashMap::new());
+    let mut js = Js::new(deadline)?;
+    js.eval(RUNTIME_JS, None)?;
+    let out = js.eval("__walloraRun(__input)", Some(input))?;
+    let created = created_layers(&mut js, &mut HashMap::new());
     Ok((out, created))
 }
 
 /// Model buffers already copied, by (model, shape): unchanged ones are reused.
 type MeshCache = HashMap<(u32, usize), (Arc<Vec<f32>>, Arc<Vec<u16>>)>;
 
-/// Copies a typed array's elements as raw bytes (no conversion through JS numbers). The
-/// pointer is valid until JavaScript runs again: it is copied at once.
-macro_rules! typed {
-    ($name:ident, $t:ty) => {
-        fn $name(v: rquickjs::Value<'_>) -> Option<Vec<$t>> {
-            let a = rquickjs::TypedArray::<$t>::from_value(v).ok()?;
-            let raw = a.as_raw()?;
-            let bytes: &[u8] = unsafe { raw.as_ref() };
-            Some(bytemuck::pod_collect_to_vec(bytes))
-        }
-    };
-}
-typed!(typed_f32, f32);
-typed!(typed_u16, u16);
-
 /// The layers scripts created, with their models (`__walloraCreated`).
-fn created_layers(ctx: &Context, cache: &mut MeshCache) -> Vec<ScriptLayer> {
-    use rquickjs::{Array, Object as JsObject};
-    ctx.with(|ctx| {
-        let Ok(list) = ctx.eval::<Array, _>("__walloraCreated()") else { return Vec::new() };
-        let mut out = Vec::new();
-        let mut alive = std::collections::HashSet::new();
-        for l in list.iter::<JsObject>().flatten() {
-            let v3 = |k: &str| -> [f32; 3] {
-                let a: Vec<f32> = l.get(k).unwrap_or_default();
-                [a.first().copied().unwrap_or(0.0), a.get(1).copied().unwrap_or(0.0), a.get(2).copied().unwrap_or(0.0)]
-            };
-            let model: u32 = l.get("model").unwrap_or(0);
-            let mut shapes = Vec::new();
-            if let Ok(list) = l.get::<_, Array>("shapes") {
-                for (i, sh) in list.iter::<JsObject>().flatten().enumerate() {
-                    alive.insert((model, i));
-                    let entry = cache.entry((model, i)).or_insert_with(|| (Arc::new(Vec::new()), Arc::new(Vec::new())));
-                    if let Some(v) = sh.get::<_, rquickjs::Value>("vertices").ok().and_then(typed_f32) {
-                        entry.0 = Arc::new(v);
-                    }
-                    if let Some(v) = sh.get::<_, rquickjs::Value>("indices").ok().and_then(typed_u16) {
-                        entry.1 = Arc::new(v);
-                    }
-                    let format: Vec<i64> = sh.get("format").unwrap_or_default();
-                    shapes.push(ScriptShape {
-                        material: sh.get("material").unwrap_or_default(),
-                        format: format.into_iter().filter_map(VertexAttribute::from_index).collect(),
-                        vertices: entry.0.clone(),
-                        indices: entry.1.clone(),
-                    });
-                }
+fn created_layers(js: &mut Js, cache: &mut MeshCache) -> Vec<ScriptLayer> {
+    let Ok(text) = js.eval("__walloraCreated()", None) else { return Vec::new() };
+    let Ok(Json::Array(list)) = serde_json::from_str::<Json>(&text) else { return Vec::new() };
+    // The typed arrays are read only when a buffer changed.
+    let changed = list.iter().flat_map(|l| l["shapes"].as_array().into_iter().flatten()).any(|s| s["vertices"].is_number() || s["indices"].is_number());
+    let mut buffers: Vec<Option<Vec<u8>>> = if changed { js.buffers().into_iter().map(Some).collect() } else { Vec::new() };
+    let mut take = |v: &Json| v.as_u64().and_then(|i| buffers.get_mut(i as usize)).and_then(Option::take);
+    let v3 = |v: &Json, d: f32| -> [f32; 3] { [0, 1, 2].map(|i| v.get(i).and_then(Json::as_f64).map_or(d, |x| x as f32)) };
+    let mut out = Vec::new();
+    let mut alive = std::collections::HashSet::new();
+    for l in &list {
+        let model = l["model"].as_u64().unwrap_or(0) as u32;
+        let mut shapes = Vec::new();
+        for (i, sh) in l["shapes"].as_array().into_iter().flatten().enumerate() {
+            alive.insert((model, i));
+            let entry = cache.entry((model, i)).or_insert_with(|| (Arc::new(Vec::new()), Arc::new(Vec::new())));
+            if let Some(bytes) = take(&sh["vertices"]) {
+                // Float32Array expected; other arrays are not vertex data the renderer reads.
+                entry.0 = Arc::new(if sh["vertexType"] == "f32" { bytemuck::pod_collect_to_vec(&bytes) } else { Vec::new() });
             }
-            out.push(ScriptLayer {
-                name: l.get("name").unwrap_or_default(),
-                before: l.get::<_, Option<f64>>("before").ok().flatten().map(|v| v as i64),
-                parent: l.get::<_, Option<f64>>("parent").ok().flatten().map(|v| v as i64),
-                visible: l.get("visible").unwrap_or(true),
-                origin: v3("origin"),
-                scale: v3("scale"),
-                angles: v3("angles"),
-                color: v3("color"),
-                alpha: l.get("alpha").unwrap_or(1.0),
-                shapes,
+            if let Some(bytes) = take(&sh["indices"]) {
+                entry.1 = Arc::new(match sh["indexType"].as_str() {
+                    Some("u16") => bytemuck::pod_collect_to_vec(&bytes),
+                    // 32-bit indices: kept when they fit 16 bits.
+                    Some("u32") => bytemuck::pod_collect_to_vec::<u8, u32>(&bytes).into_iter().map(|i| i.min(u16::MAX as u32) as u16).collect(),
+                    _ => Vec::new(),
+                });
+            }
+            shapes.push(ScriptShape {
+                material: sh["material"].as_str().unwrap_or_default().to_string(),
+                format: sh["format"].as_array().into_iter().flatten().filter_map(|f| f.as_i64().and_then(VertexAttribute::from_index)).collect(),
+                vertices: entry.0.clone(),
+                indices: entry.1.clone(),
             });
         }
-        cache.retain(|k, _| alive.contains(k));
-        out
-    })
+        let id = |k: &str| l[k].as_f64().map(|v| v as i64);
+        out.push(ScriptLayer {
+            name: l["name"].as_str().unwrap_or_default().to_string(),
+            before: id("before"),
+            parent: id("parent"),
+            visible: l["visible"].as_bool().unwrap_or(true),
+            origin: v3(&l["origin"], 0.0),
+            scale: v3(&l["scale"], 1.0),
+            angles: v3(&l["angles"], 0.0),
+            color: v3(&l["color"], 1.0),
+            alpha: l["alpha"].as_f64().unwrap_or(1.0) as f32,
+            shapes,
+        });
+    }
+    cache.retain(|k, _| alive.contains(k));
+    out
 }
 
 /// Scripts kept running between frames (for live playback): set up once, then stepped.
 pub struct Host {
-    _rt: Runtime,
-    ctx: Context,
+    js: Js,
     targets: Vec<Target>,
     deadline: std::sync::Arc<std::sync::Mutex<Instant>>,
     /// Per-frame time limit.
@@ -415,9 +381,9 @@ impl Host {
         let (targets, input) = collect(scene, user, opts);
         let Some(input) = input else { return Ok(None) };
         let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now() + opts.timeout));
-        let (rt, ctx) = new_runtime(deadline.clone())?;
-        eval::<()>(&ctx, RUNTIME_JS, None)?;
-        let init: String = eval(&ctx, "__walloraInit(__input)", Some(&input.to_string()))?;
+        let mut js = Js::new(deadline.clone())?;
+        js.eval(RUNTIME_JS, None)?;
+        let init = js.eval("__walloraInit(__input)", Some(&input.to_string()))?;
         let pending = serde_json::from_str::<Json>(&init)
             .ok()
             .and_then(|j| j["errors"].as_array().cloned())
@@ -425,7 +391,7 @@ impl Host {
             .into_iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        Ok(Some(Self { _rt: rt, ctx, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None, pointer: None, meshes: HashMap::new() }))
+        Ok(Some(Self { js, scripts: targets.len(), targets, deadline, budget: Duration::from_millis(50), pending, audio: None, pointer: None, meshes: HashMap::new() }))
     }
 
     /// Runs one frame of `dt` seconds and writes the results into `scene` (a fresh copy of the
@@ -437,7 +403,7 @@ impl Host {
         }
         let audio = self.audio.take().unwrap_or_else(|| "undefined".into());
         let pointer = self.pointer.take().unwrap_or_else(|| "undefined".into());
-        match eval::<String>(&self.ctx, &format!("__walloraStep({dt}, true, {audio}, {pointer})"), None) {
+        match self.js.eval(&format!("__walloraStep({dt}, true, {audio}, {pointer})"), None) {
             Ok(r) => match serde_json::from_str::<Json>(&r) {
                 Ok(out) => write_back(scene, &self.targets, &out, &mut outcome),
                 Err(_) => outcome.errors.push("script runtime returned no result".into()),
@@ -448,7 +414,7 @@ impl Host {
         if let Ok(mut d) = self.deadline.lock() {
             *d = Instant::now() + Duration::from_secs(1);
         }
-        scene.script_layers = created_layers(&self.ctx, &mut self.meshes);
+        scene.script_layers = created_layers(&mut self.js, &mut self.meshes);
         outcome
     }
 }
@@ -567,5 +533,23 @@ mod tests {
         let out = apply(&mut scene, &UserValues::new(), &Options { timeout: Duration::from_millis(300), ..Default::default() });
         assert!(t.elapsed() < Duration::from_secs(3));
         assert!(!out.errors.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    /// Clock and date scripts use the locale functions: they must answer, not abort.
+    #[test]
+    fn dates_and_locale_functions_answer() {
+        let src = r#"{"objects": [{"id": 1, "name": "clock", "text": {"value": "", "script":
+            "export function update(v) { const d = new Date(2026, 11, 5, 23, 7, 9); return [d.toLocaleTimeString(), d.toLocaleDateString(), (1234.5).toLocaleString(), typeof Intl, String(d.getHours()).padStart(2, '0')].join('|'); }"}}]}"#;
+        let mut scene: Scene = serde_json::from_str(src).unwrap();
+        let out = apply(&mut scene, &UserValues::new(), &Options { time: 0.0, fps: 1, ..Default::default() });
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let text = scene.objects[0].text.as_ref().unwrap().value.to_string();
+        eprintln!("locale output: {text}");
+        assert!(text.contains("|23"), "{text}");
     }
 }

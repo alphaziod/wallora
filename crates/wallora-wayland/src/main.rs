@@ -565,4 +565,9 @@ fn main() {
         }
     }
     state.diagnostic.finish(state.assets, &state.user);
+    // The GPU surfaces talk to the compositor while they are destroyed: they go before the
+    // Wayland connection (held by the event loop, which would otherwise be dropped first).
+    state.screens.clear();
+    state.pointer = None;
+    drop(event_loop);
 }

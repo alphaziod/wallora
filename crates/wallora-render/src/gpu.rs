@@ -756,7 +756,7 @@ impl<'a> Frame<'a> {
     /// Draws a script model's triangles into `dst`; `view`: projection of the target (column-major).
     fn draw_mesh(&mut self, mesh: &MeshDraw, dst: &wgpu::TextureView, view: &[f32; 16]) {
         let stride: usize = mesh.format.iter().map(|a| a.floats()).sum();
-        let count = if stride == 0 { 0 } else { mesh.vertices.len() / stride };
+        let count = mesh.vertices.len().checked_div(stride).unwrap_or(0);
         // Indices past the vertices the model has would read outside the buffer.
         if count == 0 || mesh.indices.iter().any(|&i| i as usize >= count) {
             self.report.error(format!("{}: script model indices out of range", mesh.name));

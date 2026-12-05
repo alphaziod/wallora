@@ -349,9 +349,13 @@ function __createLayer(cfg) {
 	l.getParent = () => l.__parent;
 	return l;
 }
-// Created layers for the host: where each is drawn, and the model buffers changed since the last call.
+// Created layers for the host, as JSON: where each is drawn, and the model buffers changed since
+// the last call, as indices into `__walloraBuffers` (the typed arrays themselves, read as bytes).
+globalThis.__walloraBuffers = [];
 function __walloraCreated() {
 	const out = [];
+	const buffers = globalThis.__walloraBuffers = [];
+	const keep = (b) => { if (!b || !ArrayBuffer.isView(b)) return null; buffers.push(b); return buffers.length - 1; };
 	let anchor = null;
 	for (let i = __layers.length - 1; i >= 0; i--) {
 		const l = __layers[i];
@@ -364,13 +368,14 @@ function __walloraCreated() {
 			origin: vec(l.origin, 0), scale: vec(l.scale, 1), angles: vec(l.angles, 0),
 			color: l.color && typeof l.color === 'object' ? vec(l.color, 1) : [1, 1, 1], alpha: l.alpha === undefined ? 1 : +l.alpha,
 			shapes: l.__model.__shapes.map(sh => {
-				const r = { format: sh.format, material: sh.material, vertices: sh.dirty ? sh.vertices : null, indices: sh.dirty ? sh.indices : null };
+				const r = { format: sh.format, material: sh.material, vertices: sh.dirty ? keep(sh.vertices) : null, indices: sh.dirty ? keep(sh.indices) : null,
+					vertexType: sh.vertices instanceof Float32Array ? 'f32' : 'other', indexType: sh.indices instanceof Uint16Array ? 'u16' : sh.indices instanceof Uint32Array ? 'u32' : 'other' };
 				sh.dirty = false;
 				return r;
 			}),
 		});
 	}
-	return out.reverse();
+	return JSON.stringify(out.reverse());
 }
 globalThis.__walloraCreated = __walloraCreated;
 

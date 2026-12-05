@@ -46,6 +46,7 @@ pub fn floats(v: &Json) -> Option<Vec<f32>> {
 }
 
 impl Material {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
         assets: &Assets,

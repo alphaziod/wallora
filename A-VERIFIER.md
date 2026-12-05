@@ -46,6 +46,15 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | Tous | Dossier de Wallpaper Engine cherché dans `WALLORA_ASSETS`, puis chaque bibliothèque Steam (`steamapps/common/wallpaper_engine/assets`), puis `~/.local/share/wallora/assets`. Sans lui, seuls les fonds vidéo marchent. | Proposer le téléchargement de WE par steamcmd (`+@sSteamCmdForcePlatformType windows +app_update 431960`). |
 
 
+## Scripts (2026-12-05 soir)
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟢 | Tous | Scripts lourds (étang des carpes 3816948983 : 28 ms par image dans QuickJS) : 20 i/s. | Moteur JavaScript = V8 (comme WE), crate `v8` 158 : 1,7 ms par image, 60 i/s sur niri. QuickJS reste en secours : `WALLORA_JS=quickjs`. Corpus 200 : 200 EXIT 0, mêmes erreurs de script, 2 fonds meilleurs, aucun pire. |
+| 🟡 | Paquets | V8 vient précompilé (téléchargé par la crate `v8` à la compilation) : il faut le réseau au build, ou `RUSTY_V8_ARCHIVE` (Nix, AUR hors ligne). Chaque binaire qui lance des scripts embarque V8 : wallora-wayland / wallora-view / wallora-snapshot ≈ 85 Mo chacun (avant ~20). | Un seul binaire lecteur, ou V8 en bibliothèque partagée ; `strip` réduit aussi. Plateformes sans V8 précompilé : bascule auto vers QuickJS à prévoir. |
+| 🟡 | Tous | `Intl` / `toLocale*` suivent la langue du système avec V8 (fr : 23:07:09, 05/12/2026) ; QuickJS répondait à l'américaine. | Conforme à WE (langue de Windows). |
+| 🟢 | niri | Chaque arrêt de fond (changement de fond) plantait wallora-wayland (SIGSEGV dans le Vulkan de Mesa) : connexion Wayland fermée avant les surfaces GPU. | Réglé : surfaces détruites avant la boucle d'événements. 0 plantage sur 3 changements. |
+| 🟡 | Tous | Maillages créés par script : `createModelData` / `createLayer` / `sortLayer` / `setParent` faits (carpes : écart à l'aperçu 85 → 8). Pas encore : maillages en perspective (`perspective: true`), plusieurs formes par calque testées sur un seul fond. | Chercher d'autres fonds à maillages de script dans le corpus. |
+
 ## Steam et Workshop (2026-12-05)
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|
