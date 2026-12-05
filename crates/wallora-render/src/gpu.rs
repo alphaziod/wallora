@@ -495,6 +495,14 @@ impl<'a> Frame<'a> {
         // Screen space, y up (shaders flip it themselves to texture space).
         e.insert("g_PointerPosition".into(), self.pointer.to_vec());
         e.insert("g_PointerPositionLast".into(), self.pointer_last.to_vec());
+        // Depth parallax: where the view leans (0..1, centre 0.5), and the effect's texture
+        // projection (identity for an unrotated layer). Left at 0 they made depthparallax divide
+        // by zero and paint the whole layer one colour.
+        e.insert("g_ParallaxPosition".into(), self.pointer.to_vec());
+        let identity = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        for m in ["g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse", "g_EffectModelViewProjectionMatrixInverse"] {
+            e.insert(m.into(), identity.clone());
+        }
         e.insert("g_EyePosition".into(), vec![sw / 2.0, sh / 2.0, 1.0]);
         for (name, v) in &self.audio {
             e.insert(name.clone(), v.clone());
