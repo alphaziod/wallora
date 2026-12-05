@@ -311,10 +311,19 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
             s.name
         );
     }
+    let written = |name: &str| rx(&format!(r"\b{}\b(\.\w+|\[[^\]]*\])?\s*([-+*/]?=[^=]|\+\+|--)", regex::escape(name))).is_match(&p.body);
+    // HLSL lets a stage write to its inputs; GLSL does not: such inputs get a private copy
+    // (vertex attributes `a_TexCoord *= f;`, pixel-stage varyings).
+    let mut copies = Vec::new();
     if stage == Stage::Vertex {
         let mut loc = 0;
         for a in &p.attributes {
-            h += &format!("layout(location = {loc}) in {} {}{};\n", a.ty, a.name, array(a));
+            if written(&a.name) && array(a).is_empty() {
+                h += &format!("layout(location = {loc}) in {} wl_in_{};\n{} {};\n", a.ty, a.name, a.ty, a.name);
+                copies.push(a.name.clone());
+            } else {
+                h += &format!("layout(location = {loc}) in {} {}{};\n", a.ty, a.name, array(a));
+            }
             loc += locations(a);
         }
     }
@@ -323,8 +332,6 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
     // as the original renderer tolerates).
     let list: Vec<&Declaration> =
         if stage == Stage::Vertex { varyings.values().map(|(_, d)| d).collect() } else { p.varyings.iter().collect() };
-    // HLSL lets the pixel stage write to its inputs; GLSL does not: such inputs get a private copy.
-    let mut copies = Vec::new();
     // Inputs read with another size than the vertex stage writes (`vec3 v_TexCoord` from a `vec2`):
     // Direct3D tolerates it. The input takes the written type; a private copy of the read type gets
     // the value, padded with 0 or truncated.
@@ -350,9 +357,7 @@ fn emit(stage: Stage, p: &Parsed, textures: &[Texture], varyings: &BTreeMap<Stri
                 continue;
             }
         }
-        let written = stage == Stage::Fragment
-            && rx(&format!(r"\b{}\b(\.\w+|\[[^\]]*\])?\s*([-+*/]?=[^=]|\+\+|--)", regex::escape(&v.name))).is_match(&p.body);
-        if written && array(v).is_empty() {
+        if stage == Stage::Fragment && written(&v.name) && array(v).is_empty() {
             h += &format!("layout(location = {loc}) {flat}{dir} {} wl_in_{};\n{} {};\n", v.ty, v.name, v.ty, v.name);
             copies.push(v.name.clone());
         } else {
@@ -537,7 +542,7 @@ pub fn compile(
 ) -> Result<Program, String> {
     match compile_with(vertex, fragment, include, combos, false, false) {
         // A store of a wider vector (HLSL truncates): retry with explicit truncation.
-        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") || e.contains("InvalidReturnType") => compile_with(vertex, fragment, include, combos, true, false).map_err(|e2| format!("{e} (retried with truncation: {e2})")),
+        Err(e) if e.contains("InvalidStoreTypes") || e.contains("InvalidBinaryOperandTypes") || e.contains("InvalidReturnType") || e.contains("InvalidAccess") => compile_with(vertex, fragment, include, combos, true, false).map_err(|e2| format!("{e} (retried with truncation: {e2})")),
         // lerp of mixed sizes (`mix(v4, v3, t)`): retry with the HLSL overloads, then also truncating.
         Err(e) if e.contains("Unknown function 'mix'") => compile_with(vertex, fragment, include, combos, false, true)
             .or_else(|e2| compile_with(vertex, fragment, include, combos, true, true).map_err(|e3| format!("{e2}; then truncating: {e3}")))
@@ -551,6 +556,100 @@ pub fn compile(
 pub fn int_conditions(text: &str) -> String {
     let t = rx(r"([=(,:?]\s*)(\d+)(\s*\?)").replace_all(text, "$1($2 != 0)$3").into_owned();
     rx(r"\b(if|while)(\s*\(\s*)(\d+)(\s*\))").replace_all(&t, "$1$2$3 != 0$4").into_owned()
+}
+
+/// HLSL takes floats as conditions (`vec4 c = outside ? a : b;`, `if (mask)` for a `float`):
+/// becomes a comparison with 0.
+pub fn float_conditions(text: &str) -> String {
+    let floats = float_names(text);
+    let t = rx(r"([=(,:?&|!]\s*)([A-Za-z_]\w*)(\s*\?)")
+        .replace_all(text, |c: &regex::Captures| {
+            if floats.contains(&c[2]) { format!("{}({} != 0.0){}", &c[1], &c[2], &c[3]) } else { c[0].to_string() }
+        })
+        .into_owned();
+    rx(r"\b(if|while)(\s*\(\s*)(!?)\s*([A-Za-z_]\w*)(\s*\))")
+        .replace_all(&t, |c: &regex::Captures| {
+            if !floats.contains(&c[4]) {
+                return c[0].to_string();
+            }
+            let op = if c[3].is_empty() { "!=" } else { "==" };
+            format!("{}{}{} {op} 0.0{}", &c[1], &c[2], &c[4], &c[5])
+        })
+        .into_owned()
+}
+
+/// Names declared `float` and with no other type anywhere in the text.
+fn float_names(text: &str) -> HashSet<String> {
+    let mut floats = HashSet::new();
+    for c in rx(r"\bfloat\s+([A-Za-z_]\w*)\s*[=;,)]").captures_iter(text) {
+        floats.insert(c[1].to_string());
+    }
+    for c in rx(r"\b(?:vec[234]|int|uint|bool|mat[234]|ivec[234]|uvec[234]|bvec[234])\s+([A-Za-z_]\w*)\s*[=;,)\[]").captures_iter(text) {
+        floats.remove(&c[1]);
+    }
+    floats
+}
+
+/// HLSL lets a `const` take a value known only at run time (`const float FEATHER = u_Feather * 0.5;`);
+/// GLSL wants a constant expression. Inside a function the `const` is dropped; at file scope the
+/// declaration goes and the name is replaced by its parenthesised value below it.
+pub fn runtime_consts(text: &str) -> String {
+    let uniforms: HashSet<String> =
+        rx(r"(?m)^\s*uniform\s+\w+\s+([A-Za-z_]\w*)").captures_iter(text).map(|c| c[1].to_string()).collect();
+    if uniforms.is_empty() {
+        return text.to_string();
+    }
+    let runtime = |e: &str| rx(r"[A-Za-z_]\w*").find_iter(e).any(|w| uniforms.contains(w.as_str()));
+    let decl = rx(r"\bconst\s+(\w+)\s+([A-Za-z_]\w*)\s*=\s*([^;]+);");
+    let mut out = String::with_capacity(text.len());
+    let mut globals: Vec<(String, String)> = Vec::new();
+    let mut last = 0;
+    for c in decl.captures_iter(text) {
+        let m = c.get(0).unwrap();
+        if !runtime(&c[3]) {
+            continue;
+        }
+        let depth = text[..m.start()].matches('{').count() as i64 - text[..m.start()].matches('}').count() as i64;
+        out.push_str(&text[last..m.start()]);
+        if depth == 0 {
+            globals.push((c[2].to_string(), format!("({})", c[3].trim())));
+        } else {
+            out.push_str(m.as_str()["const".len()..].trim_start());
+        }
+        last = m.end();
+    }
+    out.push_str(&text[last..]);
+    for (name, value) in globals {
+        out = word_re(&name).replace_all(&out, value.as_str()).into_owned();
+    }
+    out
+}
+
+/// Statements after a `return` in the same block (`return blend(…); return mix(A, B, o);` left by
+/// the engine's `#if` chains) are unreachable; naga refuses the expressions it never visits. They go,
+/// unless the block holds `case` labels or the `return` belongs to a braceless `if`/`else`.
+pub fn dead_after_return(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for m in rx(r"\breturn\b[^;{}]*;").find_iter(text) {
+        if m.start() < last {
+            continue;
+        }
+        let before = text[..m.start()].trim_end();
+        if !(before.is_empty() || before.ends_with([';', '{', '}'])) {
+            continue;
+        }
+        let close = body_end(text, m.end()) - 1;
+        let dead = &text[m.end()..close.max(m.end())];
+        if dead.trim().is_empty() || dead.trim_start().starts_with("else") || rx(r"\b(case|default)\b").is_match(dead) {
+            continue;
+        }
+        out.push_str(&text[last..m.end()]);
+        out.push('\n');
+        last = close;
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// Wraps initialisers and assignments of `float`/`vecN` locals in `wl_trN(…)` (HLSL truncation).
@@ -615,9 +714,22 @@ pub fn narrow_mixed(text: &str) -> String {
             if wider(&c[2], &c[4]) { format!("{}wl_tr{}({}){}vec{}(", &c[1], &c[4], &c[2], &c[3], &c[4]) } else { c[0].to_string() }
         })
         .into_owned();
-    rx(r"vec([234])\(([^()]*)\)(\s*[-+*/]\s*)([A-Za-z_]\w*)([^\w.\[(]|$)")
+    let t = rx(r"vec([234])\(([^()]*)\)(\s*[-+*/]\s*)([A-Za-z_]\w*)([^\w.\[(]|$)")
         .replace_all(&t, |c: &regex::Captures| {
             if wider(&c[4], &c[1]) { format!("vec{}({}){}wl_tr{}({}){}", &c[1], &c[2], &c[3], &c[1], &c[4], &c[5]) } else { c[0].to_string() }
+        })
+        .into_owned();
+    // Same next to a 2- or 3-component swizzle (`offset4 * v_Mask.zw`, `v.rgb * c4`).
+    let t = rx(r"(^|[^\w.])([A-Za-z_]\w*)(\s*[-+*/]\s*)([A-Za-z_]\w*\.)([xyzw]{2,3}|[rgba]{2,3})\b")
+        .replace_all(&t, |c: &regex::Captures| {
+            let k = c[5].len().to_string();
+            if wider(&c[2], &k) { format!("{}wl_tr{k}({}){}{}{}", &c[1], &c[2], &c[3], &c[4], &c[5]) } else { c[0].to_string() }
+        })
+        .into_owned();
+    rx(r"(\b[A-Za-z_]\w*\.)([xyzw]{2,3}|[rgba]{2,3})(\s*[-+*/]\s*)([A-Za-z_]\w*)([^\w.\[(]|$)")
+        .replace_all(&t, |c: &regex::Captures| {
+            let k = c[2].len().to_string();
+            if wider(&c[4], &k) { format!("{}{}{}wl_tr{k}({}){}", &c[1], &c[2], &c[3], &c[4], &c[5]) } else { c[0].to_string() }
         })
         .into_owned()
 }
@@ -732,7 +844,7 @@ pub fn scalar_swizzles(text: &str) -> String {
 /// one upsets naga in the engine's `ApplyBlending`).
 pub fn truncate_returns(text: &str) -> String {
     let def = rx(r"\b(float|vec[234])\s+[A-Za-z_]\w*\s*\([^()]*\)\s*\{");
-    let ret = rx(r"\breturn\s+([A-Za-z_]\w*)\s*;");
+    let ret = rx(r"\breturn\s+([A-Za-z_]\w*|-?\d+)\s*;");
     let local = rx(r"\b(float|vec[234])\s+([A-Za-z_]\w*)\s*[=;,]");
     let size = |ty: &str| if ty == "float" { 1 } else { ty[3..].parse().unwrap_or(1) };
     let mut out = String::with_capacity(text.len());
@@ -746,8 +858,11 @@ pub fn truncate_returns(text: &str) -> String {
         let body = &text[m.end()..end];
         let locals: std::collections::HashMap<String, usize> = local.captures_iter(body).map(|c| (c[2].to_string(), size(&c[1]))).collect();
         out.push_str(&text[last..m.end()]);
+        let ty = text[m.start()..].split_whitespace().next().unwrap_or("float");
         out.push_str(&ret.replace_all(body, |c: &regex::Captures| match locals.get(&c[1]) {
             Some(&n) if n > k => format!("return wl_tr{k}({});", &c[1]),
+            // An integer literal (`return 0;` in a `float` function).
+            _ if c[1].starts_with(|ch: char| ch == '-' || ch.is_ascii_digit()) => format!("return {ty}({});", &c[1]),
             _ => c[0].to_string(),
         }));
         last = end;
@@ -800,6 +915,15 @@ pub fn truncate_stores(text: &str) -> String {
             _ => c[0].to_string(),
         })
         .into_owned();
+    // Stores into a swizzle (`albedo.rgb = greyscale(albedo.rgb);` with a `float` result).
+    let t = rx(r"(?m)^(\s*[A-Za-z_]\w*\.)([xyzw]{1,4}|[rgba]{1,4})(\s*)=([^=][^;]*);")
+        .replace_all(&t, |c: &regex::Captures| {
+            if top_comma(&c[4]) {
+                return c[0].to_string();
+            }
+            format!("{}{}{}= wl_tr{}({});", &c[1], &c[2], &c[3], c[2].len(), c[4].trim())
+        })
+        .into_owned();
     // HLSL converts to integers on store (`uint f = frequency % 64;`, `int b = step(x, y);`).
     let t = rx(r"\b(int|uint)(\s+[A-Za-z_]\w*\s*)=([^;{}]+);")
         .replace_all(&t, |c: &regex::Captures| {
@@ -821,10 +945,17 @@ pub fn truncate_stores(text: &str) -> String {
         .captures_iter(&t)
         .map(|c| (c[2].to_string(), c[1].to_string()))
         .collect();
-    rx(r"(?m)(^|;)(\s*)([A-Za-z_]\w*)\s*([*+/-])=\s*([^;]+);")
-        .replace_all(&t, |c: &regex::Captures| match ints.get(&c[3]) {
-            Some(ty) => format!("{}{}{} = {}(float({}) {} ({}));", &c[1], &c[2], &c[3], ty, &c[3], &c[4], c[5].trim()),
-            None => c[0].to_string(),
+    // Statement starts are checked by hand: a `(^|;)` prefix would be taken by the match before
+    // (`a *= x; b *= y;` on one line).
+    rx(r"\b([A-Za-z_]\w*)\s*([*+/-])=\s*([^;]+);")
+        .replace_all(&t, |c: &regex::Captures| {
+            let start = c.get(0).map_or(0, |m| m.start());
+            let before = t[..start].trim_end_matches([' ', '\t']);
+            let statement = before.is_empty() || before.ends_with(['\n', ';', '{', '}']);
+            match ints.get(&c[1]) {
+                Some(ty) if statement => format!("{} = {}(float({}) {} ({}));", &c[1], ty, &c[1], &c[2], c[3].trim()),
+                _ => c[0].to_string(),
+            }
         })
         .into_owned()
 }
@@ -862,8 +993,7 @@ fn compile_with(
         for f in ["pow", "max", "min", "clamp"] {
             t = rx(&format!(r"\b{f}\s*\(")).replace_all(&t, format!("wl_{f}(")).into_owned();
         }
-        // lerp with mixed sizes: only when the plain call was refused (see `compile`), as naga
-        // mishandles some calls of the overloads inside the engine's ApplyBlending.
+        // lerp with mixed sizes: only when the plain call was refused (see `compile`).
         if hlsl_mix {
             t = rx(r"\bmix\s*\(").replace_all(&t, "wl_mix(").into_owned();
         }
@@ -880,6 +1010,9 @@ fn compile_with(
         let t = bool_arithmetic(&t);
         let t = narrow_mixed(&t);
         let t = int_conditions(&t);
+        let t = float_conditions(&t);
+        let t = runtime_consts(&t);
+        let t = dead_after_return(&t);
         if truncate { truncate_stores(&t) } else { t }
     };
     let pv = parse(&fix(run(vertex).map_err(|e| format!("vertex: {e}"))?));
@@ -904,6 +1037,10 @@ fn compile_with(
 
     let vs = emit(Stage::Vertex, &pv, &textures, &varyings);
     let fs = emit(Stage::Fragment, &pf, &textures, &varyings);
+    // Debugging: WALLORA_SHADER_DEBUG=1 prints every translated pair, also those naga refuses.
+    if std::env::var_os("WALLORA_SHADER_DEBUG").is_some() {
+        eprintln!("==== vertex (truncate={truncate}, hlsl_mix={hlsl_mix})\n{vs}\n==== fragment\n{fs}");
+    }
     let (vm, vi) = check(Stage::Vertex, &vs).map_err(|e| format!("vertex: {e}"))?;
     let (fm, fi) = check(Stage::Fragment, &fs).map_err(|e| format!("fragment: {e}"))?;
     Ok(Program {
@@ -941,5 +1078,36 @@ mod tests {
             "vec3 f(vec2 u) { vec4 c = vec4(0.); vec3 d; if (u.x > 0.) { return wl_tr3(c); } return d; }"
         );
         assert_eq!(super::int_conditions("m = 0 ? 1 - m : m; if (1) x = 2;"), "m = (0 != 0) ? 1 - m : m; if (1 != 0) x = 2;");
+    }
+
+    #[test]
+    fn lot5_rules() {
+        // frame_builder: a float as condition.
+        assert_eq!(
+            super::float_conditions("float o = 1.0; vec4 f = o ? a : b; if (o) x = 1.0; if (!o) x = 0.0;"),
+            "float o = 1.0; vec4 f = (o != 0.0) ? a : b; if (o != 0.0) x = 1.0; if (o == 0.0) x = 0.0;"
+        );
+        assert_eq!(super::float_conditions("bool o; vec4 f = o ? a : b;"), "bool o; vec4 f = o ? a : b;");
+        // phantomtransitionfx: const with a run-time value.
+        assert_eq!(
+            super::runtime_consts("uniform float u_F;\nconst float F = u_F * 0.5;\nvoid main() { const float k = u_F; x = F + k; }"),
+            "uniform float u_F;\n\nvoid main() { float k = u_F; x = (u_F * 0.5) + k; }"
+        );
+        assert_eq!(super::runtime_consts("uniform float u;\nconst float F = 2.0;"), "uniform float u;\nconst float F = 2.0;");
+        // periodic_shake: integer literal returned by a float function.
+        assert_eq!(super::truncate_returns("float f(float t) { if (t > 0.) { return 1.0; } else { return 0; } }"), "float f(float t) { if (t > 0.) { return 1.0; } else { return float(0); } }");
+        // psyhue: a wider vector next to a swizzle.
+        assert_eq!(super::narrow_mixed("vec4 o; vec4 m; float k = t(o * m.zw + m.xy);"), "vec4 o; vec4 m; float k = t(wl_tr2(o) * m.zw + m.xy);");
+        assert_eq!(super::narrow_mixed("vec4 c; vec3 d = v.rgb * c;"), "vec4 c; vec3 d = v.rgb * wl_tr3(c);");
+        // color_grading: a float stored into a swizzle; Simple_Audio_Bars: two int compound stores on one line.
+        assert_eq!(super::truncate_stores("vec4 a;\n  a.rgb = g(a.rgb);"), "vec4 a;\n  a.rgb = wl_tr3(g(a.rgb));");
+        assert_eq!(
+            super::truncate_stores("bool l; bool r; int a; int b;\n a *= l; b *= r;"),
+            "bool l; bool r; int a; int b;\n a = int(float(a) * (float(l))); b = int(float(b) * (float(r)));"
+        );
+        // old_film: unreachable code after a return.
+        assert_eq!(super::dead_after_return("vec3 f() {\n return a;\n return mix(a, b, c);\n}"), "vec3 f() {\n return a;\n}");
+        assert_eq!(super::dead_after_return("void g() { if (x) return; y = 1; }"), "void g() { if (x) return; y = 1; }");
+        assert_eq!(super::dead_after_return("void g() { switch (k) { case 0: return; case 1: y = 1; } }"), "void g() { switch (k) { case 0: return; case 1: y = 1; } }");
     }
 }
