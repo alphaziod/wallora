@@ -19,11 +19,17 @@ pub enum VertexFormat {
     Skinned,
     /// 84 bytes: like `Skinned` with a morph slot stored after the position.
     SkinnedMorph,
+    /// 20 bytes (MDLV0016): position, uv.
+    Flat,
+    /// 52 bytes (MDLV0016): position, 4 bone indices, 4 weights, uv.
+    FlatSkinned,
 }
 
 impl VertexFormat {
     fn from_flags(flags: u32) -> Option<Self> {
         match flags {
+            0x0000_0009 => Some(Self::Flat),
+            0x0180_0009 => Some(Self::FlatSkinned),
             0x0000_000F => Some(Self::Static),
             0x0180_000F => Some(Self::Skinned),
             0x0181_000E => Some(Self::SkinnedMorph),
@@ -36,7 +42,18 @@ impl VertexFormat {
             Self::Static => 48,
             Self::Skinned => 80,
             Self::SkinnedMorph => 84,
+            Self::Flat => 20,
+            Self::FlatSkinned => 52,
         }
+    }
+
+    fn skinned(self) -> bool {
+        !matches!(self, Self::Static | Self::Flat)
+    }
+
+    /// Normal and tangent stored (every layout but MDLV0016's).
+    fn lit(self) -> bool {
+        !matches!(self, Self::Flat | Self::FlatSkinned)
     }
 }
 
@@ -177,19 +194,20 @@ impl Model {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let version = r.tag("MDLV")?;
-        if version != 17 && version != 21 && version != 23 {
+        if ![16, 17, 19, 21, 23].contains(&version) {
             return Err(Error::Unsupported { what: "model version", value: format!("MDLV{version:04}") });
         }
         let flags = r.u32()?;
         let puppet = match flags {
-            MODEL_STATIC => false,
+            // MDLV0016 static models carry their vertex flags (position + uv) here.
+            MODEL_STATIC | 0x0000_0009 => false,
             MODEL_PUPPET => true,
             _ => return Err(Error::Unsupported { what: "model flags", value: format!("{flags:#010x}") }),
         };
         let groups = r.u32()?;
         let count = r.u32()?;
         ensure(groups == 1 && count > 0, "unexpected mesh header")?;
-        ensure(!puppet || (version >= 21 && count == 1), "unknown puppet profile")?;
+        ensure(!puppet || count == 1, "unknown puppet profile")?;
 
         let mut meshes = Vec::with_capacity(count as usize);
         for _ in 0..count {
@@ -206,9 +224,18 @@ impl Model {
             morphs: None,
         };
         if puppet {
-            // MDLV0021 models carry the same skeleton layout under the tag MDLS0003.
-            let tag = if r.next_is("MDLS0003") { "MDLS0003" } else { "MDLS0004" };
-            let skel = r.section(tag, skeleton)?;
+            // MDLV0021 models carry the same skeleton layout under the tag MDLS0003. MDLV0016 and
+            // MDLV0019 (MDLS0002): the same bones, then constraints not read (no IK targets).
+            let skel = if r.next_is("MDLS0002") {
+                r.section("MDLS0002", |r| {
+                    let bones = bone_list(r)?;
+                    r.bytes(r.remaining())?;
+                    Ok(Skeleton { bones, targets: Vec::new(), order: None })
+                })?
+            } else {
+                let tag = if r.next_is("MDLS0003") { "MDLS0003" } else { "MDLS0004" };
+                r.section(tag, skeleton)?
+            };
             let bone_count = skel.bones.len();
             ensure(bone_count > 0, "empty skeleton")?;
             for m in &model.meshes {
@@ -223,8 +250,11 @@ impl Model {
             }
             let targets = skel.targets.len();
             // Puppets without any animation end right after the skeleton (no MDLA0006 at all).
-            if r.next_is("MDLA0006") {
-                model.animations = r.section("MDLA0006", |r| animations(r, bone_count, targets))?;
+            // Older animations: the same tracks, then only zero bytes (9 in MDLA0003, 34 in MDLA0005).
+            for (tag, tail) in [("MDLA0006", None), ("MDLA0005", Some(34)), ("MDLA0003", Some(9))] {
+                if r.next_is(tag) {
+                    model.animations = r.section(tag, |r| animations(r, bone_count, targets, tail))?;
+                }
             }
             if r.next_is("MDLE0002") {
                 model.extra_matrices = r.section("MDLE0002", |r| extra_matrices(r, bone_count))?;
@@ -265,12 +295,12 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     let material = r.cstr()?.to_string();
     ensure(!material.is_empty(), "empty material")?;
     let mesh_flags = r.u32()?;
-    let bounds = r.f32s::<6>()?;
+    let bounds = if version == 16 { [0.0; 6] } else { r.f32s::<6>()? };
     let vflags = r.u32()?;
     let format = VertexFormat::from_flags(vflags)
         .ok_or_else(|| Error::Unsupported { what: "vertex flags", value: format!("{vflags:#010x}") })?;
     ensure(
-        (format != VertexFormat::Static) == puppet
+        format.skinned() == puppet
             && (mesh_flags & 0x1000 != 0) == (format == VertexFormat::SkinnedMorph),
         "material and vertex flags disagree",
     )?;
@@ -285,9 +315,11 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
             ensure(slot.is_finite() && slot >= 0.0 && slot.fract() == 0.0, "invalid morph slot")?;
             v.morph_slot = slot as u32;
         }
-        v.normal = r.f32s()?;
-        v.tangent = r.f32s()?;
-        if format != VertexFormat::Static {
+        if format.lit() {
+            v.normal = r.f32s()?;
+            v.tangent = r.f32s()?;
+        }
+        if format.skinned() {
             v.bones = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
             v.weights = r.f32s()?;
             ensure(
@@ -370,7 +402,8 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     Ok(Mesh { material, bounds, format, vertices, indices, aux_positions, bone_ranges, clip_masks })
 }
 
-fn skeleton(r: &mut Reader) -> Result<Skeleton> {
+/// The bones: name, parent, local matrix and metadata (same layout in every skeleton version).
+fn bone_list(r: &mut Reader) -> Result<Vec<Bone>> {
     let count = r.u32()? as usize;
     let mut bones = Vec::with_capacity(count.min(4096));
     for i in 0..count {
@@ -383,7 +416,12 @@ fn skeleton(r: &mut Reader) -> Result<Skeleton> {
         let metadata = r.cstr()?.to_string();
         bones.push(Bone { name, parent: usize::try_from(parent).ok(), matrix, metadata });
     }
+    Ok(bones)
+}
 
+fn skeleton(r: &mut Reader) -> Result<Skeleton> {
+    let bones = bone_list(r)?;
+    let count = bones.len();
     let mut targets = Vec::new();
     for _ in 0..r.u16()? {
         r.cstr()?;
@@ -457,7 +495,8 @@ fn attachments(r: &mut Reader, bone_count: usize) -> Result<Vec<Attachment>> {
     Ok(out)
 }
 
-fn animations(r: &mut Reader, bone_count: usize, target_count: usize) -> Result<Vec<Animation>> {
+/// `tail`: older versions (MDLA0003, MDLA0005) end each animation with that many zero bytes.
+fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Option<usize>) -> Result<Vec<Animation>> {
     let n = r.u32()?;
     let mut out = Vec::with_capacity(n.min(1024) as usize);
     for _ in 0..n {
@@ -478,6 +517,11 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize) -> Result<
             ensure(r.u32()? as usize == frame_count * 36, "bad track size")?;
             let keys: Vec<Key> = (0..frame_count).map(|_| r.f32s()).collect::<Result<_>>()?;
             tracks.push(keys);
+        }
+        if let Some(tail) = tail {
+            r.zeros(tail)?;
+            out.push(Animation { id, name, mode, fps, frame_count, tracks, morph_groups: Vec::new(), opacity: Vec::new() });
+            continue;
         }
         r.zeros(4)?;
         let opacity = if r.flag()? { float_tracks(r, tracks_n, frame_count)? } else { Vec::new() };
