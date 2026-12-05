@@ -1040,3 +1040,76 @@ impl Layers {
         out
     }
 }
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn default_camera_projects_around_center_with_animated_zoom() {
+        let scene: Scene = serde_json::from_str(r#"{
+            "general": {"orthogonalprojection": {"width": 200, "height": 100}},
+            "objects": [
+                {"id": 1, "camera": "default", "origin": "10 -5 0", "zoom": {
+                    "value": 1, "animation": {"options": {"fps": 10, "length": 10, "mode": "single"},
+                    "c0": [{"frame": 0, "value": 1}, {"frame": 10, "value": 2}]}
+                }},
+                {"id": 2, "image": "models/layer.json", "origin": "100 50 0", "size": "20 10"}
+            ]
+        }"#).unwrap();
+        let assets = Assets::test_files(&[
+            ("models/layer.json", r#"{"material":"materials/layer.json"}"#),
+            ("materials/layer.json", r#"{"passes":[{}]}"#),
+        ], None);
+        let user = UserValues::new();
+        let first = Layers::build(&scene, &assets, &user, 0.0);
+        let last = Layers::build(&scene, &assets, &user, 1.0);
+        assert_eq!(first.quads[0].corners, [[80.0, 50.0], [100.0, 50.0], [100.0, 60.0], [80.0, 60.0]]);
+        assert_eq!(last.quads[0].corners, [[70.0, 45.0], [110.0, 45.0], [110.0, 65.0], [70.0, 65.0]]);
+    }
+
+    #[test]
+    fn top_left_image_alignment_moves_the_transform_and_the_quad() {
+        let scene: Scene = serde_json::from_str(r#"{"objects": [
+            {"id": 1, "image": "models/layer.json", "origin": "25 35 0", "size": "12 8", "scale": "2 3 1", "alignment": "topleft"}
+        ]}"#).unwrap();
+        let assets = Assets::test_files(&[
+            ("models/layer.json", r#"{"material":"materials/layer.json"}"#),
+            ("materials/layer.json", r#"{"passes":[{}]}"#),
+        ], None);
+        let layers = Layers::build(&scene, &assets, &UserValues::new(), 0.0);
+        let quad = &layers.quads[0];
+        assert_eq!(quad.corners, [[25.0, 11.0], [49.0, 11.0], [49.0, 35.0], [25.0, 35.0]]);
+        assert_eq!(quad.transform, [2.0, 0.0, 0.0, 3.0, 37.0, 23.0]);
+    }
+
+    #[test]
+    fn effect_copy_keeps_its_position_without_consuming_a_material_override() {
+        let scene: Scene = serde_json::from_str(r#"{"objects": [
+            {"id": 1, "image": "models/layer.json", "effects": [
+                {"file":"effects/history.json", "passes": [{"combos":{"TEST":11}}, {"combos":{"TEST":22}}]}
+            ]}
+        ]}"#).unwrap();
+        let assets = Assets::test_files(&[
+            ("models/layer.json", r#"{"material":"materials/layer.json"}"#),
+            ("materials/layer.json", r#"{"passes":[{}]}"#),
+            ("materials/accumulate.json", r#"{"passes":[{"shader":"accumulate"}]}"#),
+            ("materials/combine.json", r#"{"passes":[{"shader":"combine"}]}"#),
+            ("effects/history.json", r#"{"passes":[
+                {"material":"materials/accumulate.json"},
+                {"command":"copy","source":"previous","target":"_rt_history"},
+                {"material":"materials/combine.json"}
+            ]}"#),
+        ], None);
+        let layers = Layers::build(&scene, &assets, &UserValues::new(), 0.0);
+        let passes = &layers.quads[0].effects[0].passes;
+        assert_eq!(passes.len(), 3);
+        assert_eq!(passes[0].shader, "accumulate");
+        assert_eq!(passes[0].combos["TEST"], 11);
+        assert_eq!(passes[1].copy_from.as_deref(), Some("previous"));
+        assert_eq!(passes[1].target.as_deref(), Some("_rt_history"));
+        assert!(passes[1].combos.is_empty());
+        assert_eq!(passes[2].shader, "combine");
+        assert_eq!(passes[2].combos["TEST"], 22);
+    }
+}

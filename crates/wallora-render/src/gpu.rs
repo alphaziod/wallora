@@ -1196,3 +1196,60 @@ mod presentation_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_passthrough_and_compose_leave_the_background_rgb_untinted() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("skipping offscreen composition test: no wgpu adapter");
+            return;
+        };
+        let assets = Assets::test_files(&[
+            ("models/compose.json", r#"{"material":"materials/compose.json"}"#),
+            ("materials/compose.json", r#"{"passes":[{"shader":"composelayer","blending":"normal","textures":["_rt_FullFrameBuffer"]}]}"#),
+            ("models/passthrough.json", r#"{"material":"materials/passthrough.json","passthrough":true}"#),
+            ("materials/passthrough.json", r#"{"passes":[{"shader":"passthrough","blending":"normal"}]}"#),
+        ], None);
+        let scene: wallora_scene::Scene = serde_json::from_str(r#"{
+            "general":{"orthogonalprojection":{"width":16,"height":16},"clearcolor":"0.25 0.5 0.75"},
+            "objects":[
+                {"id":1,"image":"models/compose.json","color":"1 0 0"},
+                {"id":2,"image":"models/passthrough.json","color":"0 1 0"}
+            ]
+        }"#).unwrap();
+        let user = wallora_scene::UserValues::new();
+        let layers = Layers::build(&scene, &assets, &user, 0.0);
+        assert_eq!(layers.quads.len(), 2);
+        assert!(layers.quads.iter().all(|q| q.passthrough));
+        let (pixels, report) = gpu.render(&layers, 16, 16, Some(&assets), 0.0);
+        assert_eq!(report.material_draws, 2);
+        for pixel in pixels.as_chunks::<4>().0 {
+            assert_eq!(*pixel, [64, 128, 191, 255]);
+        }
+    }
+
+    #[test]
+    fn copy_effect_pass_fills_the_named_history_buffer() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("skipping offscreen effect copy test: no wgpu adapter");
+            return;
+        };
+        let input = gpu.target(4, 4);
+        let output = gpu.target(4, 4);
+        let history = gpu.target(4, 4);
+        let mut clear = gpu.device.create_command_encoder(&Default::default());
+        drop(pass(&mut clear, &input.view, Some(wgpu::Color { r: 0.0, g: 0.25, b: 1.0, a: 1.0 })));
+        gpu.queue.submit([clear.finish()]);
+        let copy = EffectPass {
+            shader: String::new(), blend: Blend::Normal, combos: BTreeMap::new(), constants: BTreeMap::new(),
+            textures: BTreeMap::new(), target: Some("_rt_history".into()), copy_from: Some("previous".into()),
+        };
+        let targets = HashMap::from([("_rt_history".to_owned(), history.clone())]);
+        let mut frame = Frame::new(&gpu, None);
+        assert!(frame.effect_pass(&copy, &targets, &input, &output, 1, &input.bound()).is_ok());
+        assert_eq!(gpu.read(&history), [0, 64, 255, 255].repeat(16));
+    }
+}

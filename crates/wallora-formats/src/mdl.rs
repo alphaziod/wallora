@@ -519,3 +519,36 @@ fn morph_shapes(r: &mut Reader, max_slot: u32) -> Result<Morphs> {
     }
     Ok(Morphs { scale, shapes })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mdlv0023_mesh_reads_mask_texture_and_both_bone_lists() {
+        fn words(data: &mut Vec<u8>, values: &[u32]) {
+            data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+        }
+        let mut data = b"materials/example.json\0".to_vec();
+        // Mesh flags, bounds, vertex format and a single 80-byte skinned vertex.
+        words(&mut data, &[0, 0, 0, 0, 0, 0, 0, 0x0180_000F, 80]);
+        words(&mut data, &[0; 14]);
+        words(&mut data, &[1.0_f32.to_bits(), 0, 0, 0, 0, 0]);
+        // One triangle (all indices zero), no auxiliary positions, one bone range.
+        words(&mut data, &[6]);
+        data.extend([0; 6]);
+        data.extend([0, 1]);
+        words(&mut data, &[16, 7, 0, 0, 3]);
+        // One clipping mask with independently ordered source and destination bone lists.
+        words(&mut data, &[1, 9, 0]);
+        data.extend(b"masks/example\0");
+        words(&mut data, &[0, 2, 7, 3, 3, 9, 4, 2]);
+
+        let mut reader = Reader::new(&data);
+        let result = mesh(&mut reader, 23, true).unwrap();
+        assert_eq!(result.clip_masks, [ClipMask {
+            id: 9, texture: "masks/example".into(), sources: vec![7, 3], clipped: vec![9, 4, 2],
+        }]);
+        assert!(reader.is_empty());
+    }
+}
