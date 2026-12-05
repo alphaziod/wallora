@@ -375,6 +375,17 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
 
 const WHITE: &str = "\0white";
 
+/// Texture name of a picture the user chose (`scenetexture` property): prefix + absolute path.
+const USER_FILE: &str = "\0userfile:";
+
+/// The texture of `slot` in a material pass: the user's picture when the pass names a
+/// `scenetexture` property for it (`usertextures`) and that property holds an existing file.
+fn pass_texture(pass: &Json, slot: usize, user: &UserValues) -> Option<String> {
+    let property = pass.get("usertextures")?.get(slot)?.as_str()?;
+    let path = user.get(property)?.as_str()?.trim();
+    (!path.is_empty() && std::path::Path::new(path).is_file()).then(|| format!("{USER_FILE}{path}"))
+}
+
 /// Largest picture side the sheets of an animation are combined into (common GPU limit).
 const MAX_SIDE: u32 = 16_384;
 
@@ -687,6 +698,11 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
     }
     let img = if name == WHITE {
         Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false })
+    } else if let Some(path) = name.strip_prefix(USER_FILE) {
+        image::open(path).map_err(|e| e.to_string()).map(|p| {
+            let p = p.to_rgba8();
+            Image { width: p.width(), height: p.height(), rgba: p.into_raw(), uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: true }
+        })
     } else if let Some(path) = name.strip_prefix(crate::assets::VIDEO_FILE) {
         // A video file (video wallpapers): streamed when live, one frame otherwise.
         if cache.live {
@@ -956,6 +972,7 @@ impl Layers {
                     out.ignore(index, o, "uses a render target");
                     continue;
                 }
+                _ if pass_texture(&pass, 0, user).is_some() => pass_texture(&pass, 0, user).unwrap_or_default(),
                 Some(Json::String(s)) => s.clone(),
                 _ => WHITE.to_string(),
             };
@@ -987,7 +1004,8 @@ impl Layers {
             let mut textures = Vec::new();
             if let Some(list) = pass.get("textures").and_then(Json::as_array) {
                 for (slot, t) in list.iter().enumerate().skip(1) {
-                    if let Some(name) = t.as_str().filter(|n| !n.starts_with("_rt_"))
+                    let chosen = pass_texture(&pass, slot, user);
+                    if let Some(name) = chosen.as_deref().or(t.as_str()).filter(|n| !n.starts_with("_rt_"))
                         && let Some(i) = load(cache, assets, name, time)
                     {
                         textures.push((slot as u32, i));
@@ -1051,6 +1069,28 @@ impl Layers {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[test]
+    fn user_picture_replaces_the_texture_of_its_slot() {
+        let dir = std::env::temp_dir().join(format!("wallora-usertex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("jour.png");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255])).save(&png).unwrap();
+        let pass: Json = serde_json::json!({"textures": ["defaut"], "usertextures": ["newproperty"]});
+        let mut user = UserValues::new();
+        assert_eq!(pass_texture(&pass, 0, &user), None, "no picture chosen: the material's own texture");
+        user.insert("newproperty".into(), Json::String(dir.join("absente.png").display().to_string()));
+        assert_eq!(pass_texture(&pass, 0, &user), None, "a file that is gone is ignored");
+        user.insert("newproperty".into(), Json::String(png.display().to_string()));
+        let name = pass_texture(&pass, 0, &user).unwrap();
+        assert_eq!(pass_texture(&pass, 1, &user), None);
+        let mut cache = Cache::default();
+        let assets = Assets::open(&dir, None).unwrap();
+        let i = load(&mut cache, &assets, &name, 0.0).unwrap();
+        assert_eq!((cache.images[i].width, cache.images[i].height), (3, 2));
+        assert_eq!(&cache.images[i].rgba[..4], &[10, 20, 30, 255]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn default_camera_projects_around_center_with_animated_zoom() {

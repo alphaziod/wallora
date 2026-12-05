@@ -5,7 +5,7 @@
 //! change shows on the desktop within half a second.
 
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use serde_json::{Map, Value as Json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -168,6 +168,51 @@ fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widge
             });
             r.upcast()
         }
+        "scenetexture" => {
+            // A picture the wallpaper shows (day/night backgrounds…): its path, chosen with the file dialog.
+            let r = adw::ActionRow::builder().title(glib::markup_escape_text(&title_or_key)).build();
+            let shown = |r: &adw::ActionRow, path: &str| {
+                let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+                r.set_subtitle(&glib::markup_escape_text(name.as_deref().filter(|_| !path.is_empty()).unwrap_or("Aucune image choisie")));
+            };
+            let path = current.as_str().unwrap_or_default().to_owned();
+            shown(&r, &path);
+            let clear = gtk::Button::builder().icon_name("edit-clear-symbolic").tooltip_text("Retirer l'image").valign(gtk::Align::Center).css_classes(["flat"]).visible(!path.is_empty()).build();
+            let choose = gtk::Button::builder().label("Choisir…").valign(gtk::Align::Center).build();
+            {
+                let (st, key, r, clear) = (st.clone(), key.clone(), r.clone(), clear.clone());
+                choose.connect_clicked(move |b| {
+                    let filter = gtk::FileFilter::new();
+                    filter.set_name(Some("Images"));
+                    filter.add_mime_type("image/png");
+                    filter.add_mime_type("image/jpeg");
+                    filter.add_mime_type("image/gif");
+                    let filters = gio::ListStore::new::<gtk::FileFilter>();
+                    filters.append(&filter);
+                    let dialog = gtk::FileDialog::builder().title("Choisir une image").modal(true).filters(&filters).default_filter(&filter).build();
+                    let window = b.root().and_downcast::<gtk::Window>();
+                    let (st, key, r, clear) = (st.clone(), key.clone(), r.clone(), clear.clone());
+                    dialog.open(window.as_ref(), gio::Cancellable::NONE, move |file| {
+                        let Some(path) = file.ok().and_then(|f| f.path()) else { return };
+                        let path = path.display().to_string();
+                        shown(&r, &path);
+                        clear.set_visible(true);
+                        set(&st, &key, Json::String(path));
+                    });
+                });
+            }
+            {
+                let (st, key, r) = (st.clone(), key.clone(), r.clone());
+                clear.connect_clicked(move |b| {
+                    shown(&r, "");
+                    b.set_visible(false);
+                    set(&st, &key, Json::String(String::new()));
+                });
+            }
+            r.add_suffix(&clear);
+            r.add_suffix(&choose);
+            r.upcast()
+        }
         "textinput" => {
             let r = adw::EntryRow::builder().title(glib::markup_escape_text(&title_or_key)).text(current.as_str().unwrap_or_default()).build();
             r.connect_changed(move |e| set(&st, &key, Json::String(e.text().to_string())));
@@ -237,6 +282,28 @@ fn clean_text(t: &str) -> String {
         "ui_browse_properties_alignment" => Some("Alignement"),
         "ui_browse_properties_volume" => Some("Volume"),
         "ui_browse_properties_playback_rate" => Some("Vitesse de lecture"),
+        // Editor words the wallpaper authors reuse as titles (seen in the library and the corpus).
+        "ui_browse_properties_background_color" => Some("Couleur de fond"),
+        "ui_browse_properties_accent_color" => Some("Couleur d'accent"),
+        "ui_browse_properties_clouds" => Some("Nuages"),
+        "ui_browse_context_menu_default" => Some("Par défaut"),
+        "ui_workshop_tags_background" => Some("Fond"),
+        "ui_editor_importer_type_image" => Some("Image"),
+        "ui_editor_user_properties_type_color" => Some("Couleur"),
+        "ui_editor_properties_pivot_offset_x" => Some("Décalage X"),
+        "ui_editor_properties_pivot_offset_y" => Some("Décalage Y"),
+        "ui_editor_properties_alpha" => Some("Opacité"),
+        "ui_editor_properties_date" => Some("Date"),
+        "ui_editor_preset_clock_title" => Some("Horloge"),
+        "ui_editor_properties_particle" => Some("Particules"),
+        "ui_editor_effect_spin_title" => Some("Rotation"),
+        "ui_editor_gizmo_rotate" => Some("Rotation"),
+        "ui_editor_character_separation_blur" => Some("Flou"),
+        "ui_editor_character_separation_view_background" => Some("Fond"),
+        "ui_editor_welcome_modal_resize_toggle_label" => Some("Taille"),
+        "ui_settings_audio" => Some("Audio"),
+        "ui_editor_script_insert_property_text" => Some("Texte"),
+        "ui_editor_script_insert_property_color" => Some("Couleur"),
         _ => None,
     };
     if let Some(k) = known {
@@ -276,6 +343,7 @@ mod tests {
     #[test]
     fn texts() {
         assert_eq!(clean_text("ui_browse_properties_scheme_color"), "Couleur du thème");
+        assert_eq!(clean_text("ui_editor_importer_type_image"), "Image");
         assert_eq!(clean_text("条纹颜色 A<br>Bar color A<br><br>"), "条纹颜色 A\nBar color A");
         assert_eq!(clean_text("<img src='x'>"), "");
         assert_eq!(clean_text("<br><h4>&nbsp;&nbsp;Hello</h4>"), "Hello");
