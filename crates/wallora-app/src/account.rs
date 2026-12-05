@@ -1,5 +1,5 @@
-//! The "Compte Steam" page of the Workshop: logging in to Steam once, so that downloads no longer
-//! ask for the password.
+//! The Steam account: logging in to Steam once, so that downloads no longer ask for the password.
+//! Shown once when Wallora is first started, then found in the settings ("Réglages → Steam").
 //!
 //! Wallora never keeps the password: it is typed here, handed to steamcmd (Valve's tool) on its
 //! input when steamcmd asks for it, and forgotten. What stays on the disk is the session key
@@ -68,8 +68,33 @@ fn panel() -> gtk::Box {
     gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["wallora-panel"]).build()
 }
 
-/// The page. `back` returns to the Workshop grid.
-pub fn page(back: impl Fn() + 'static) -> gtk::Widget {
+/// Whether there is something left to set up: steamcmd to install, or a login to make.
+pub fn to_set_up() -> bool {
+    !(workshop::steamcmd().is_some() && workshop::saved_login())
+}
+
+/// The page shown when Wallora is first started. `done` runs when the user leaves it.
+pub fn first_launch(done: impl Fn() + 'static) -> gtk::Widget {
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).build();
+    column.append(&gtk::Label::builder().label("Bienvenue dans Wallora").xalign(0.0).css_classes(["title-1"]).build());
+    column.append(
+        &gtk::Label::builder()
+            .label("Tes fonds déjà téléchargés par Steam sont dans la bibliothèque. Pour en télécharger d'autres depuis le Workshop, connecte ton compte Steam. Tu peux le faire plus tard : Réglages → Steam.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    column.append(&content());
+    let leave = gtk::Button::builder().label("Continuer vers la bibliothèque").css_classes(["pill"]).halign(gtk::Align::End).build();
+    leave.connect_clicked(move |_| done());
+    column.append(&leave);
+    let clamp = adw::Clamp::builder().maximum_size(620).margin_top(32).margin_bottom(24).margin_start(12).margin_end(12).child(&column).build();
+    gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&clamp).build().upcast()
+}
+
+/// The Steam account itself: how to install steamcmd, the login, or the session kept.
+pub fn content() -> gtk::Box {
     let saved_account = settings::load().get("steamaccount").and_then(|v| v.as_str()).unwrap_or("").to_owned();
     let w = Widgets {
         states: gtk::Stack::builder().vhomogeneous(false).transition_type(gtk::StackTransitionType::Crossfade).build(),
@@ -127,15 +152,10 @@ pub fn page(back: impl Fn() + 'static) -> gtk::Widget {
     }
     w.states.add_named(&install_panel, Some("install"));
 
-    // --- the page ---
-    let back_button = gtk::Button::builder().child(&adw::ButtonContent::builder().icon_name("go-previous-symbolic").label("Workshop").build()).css_classes(["flat"]).build();
-    back_button.connect_clicked(move |_| back());
-    let top = gtk::Box::builder().spacing(12).margin_top(10).margin_start(12).margin_end(12).build();
-    top.append(&back_button);
-    top.append(&gtk::Label::builder().label("Compte Steam").css_classes(["title-2"]).build());
-    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).build();
-    column.append(&w.states);
-    column.append(
+    // --- together ---
+    let all = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).build();
+    all.append(&w.states);
+    all.append(
         &gtk::Label::builder()
             .label("Wallora n'enregistre jamais ton mot de passe. Il le donne une fois à steamcmd, l'outil de téléchargement de Valve. Steam remet alors à steamcmd une clé de session : c'est elle qui reste sur ce disque, dans un dossier que seul ton compte utilisateur peut lire. « Se déconnecter » l'efface.")
             .xalign(0.0)
@@ -143,10 +163,6 @@ pub fn page(back: impl Fn() + 'static) -> gtk::Widget {
             .css_classes(["caption", "dim-label"])
             .build(),
     );
-    let clamp = adw::Clamp::builder().maximum_size(620).margin_top(24).margin_bottom(24).margin_start(12).margin_end(12).child(&column).build();
-    let all = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    all.append(&top);
-    all.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&clamp).build());
 
     // --- behaviour ---
     if let Err(e) = workshop::secure_home(&workshop::steamcmd_home()) {
@@ -222,7 +238,7 @@ pub fn page(back: impl Fn() + 'static) -> gtk::Widget {
             dialog.present(Some(button));
         });
     }
-    all.upcast()
+    all
 }
 
 /// Shows the state that matches what is on the disk.

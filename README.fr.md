@@ -27,11 +27,12 @@ scripts, visualiseurs audio et réglages.
   s'abonner ou se désabonner (par le client Steam lancé), chercher une collection ou un fond
   par son numéro ou son adresse, et télécharger les abonnements ou une collection entière avec
   steamcmd dans le dossier de Wallora, avec une limite de débit.
-- **Page Compte Steam** : une seule connexion depuis l'appli. Ton mot de passe est donné à
+- **Compte Steam** : proposé une fois au premier lancement de Wallora, puis dans Réglages →
+  Steam. Une seule connexion depuis l'appli. Ton mot de passe est donné à
   steamcmd seulement et Wallora ne l'enregistre jamais ; steamcmd garde la clé de session que
   Steam lui remet, dans un dossier que seul ton compte utilisateur peut lire : les
   téléchargements suivants ne le redemandent plus. « Se déconnecter » l'efface. Si steamcmd
-  manque, la page donne les commandes d'installation pour ta distribution.
+  manque, les commandes d'installation pour ta distribution sont données au même endroit.
 - **Onglet Workshop** : à côté de la bibliothèque, avec la même présentation et les filtres
   de Wallpaper Engine dans un panneau latéral : afficher seulement (approuvés, réactifs au son,
   personnalisables, HDR…), type, catégorie, classement d'âge, résolution et genre. Ordres :

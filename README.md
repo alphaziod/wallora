@@ -27,10 +27,11 @@ audio visualisers and user settings.
   subscribe or unsubscribe (through the running Steam client), look up a collection or a
   wallpaper by number or address, and download subscriptions or a whole collection with
   steamcmd into Wallora's own folder, with a speed limit.
-- **Steam account page**: log in once from the app. Your password is handed to steamcmd only
+- **Steam account**: shown once when Wallora is first started, then in Settings → Steam. Log
+  in once from the app. Your password is handed to steamcmd only
   and Wallora never stores it; steamcmd keeps the session key Steam gives it, in a folder only
   your user account can read, so later downloads do not ask again. "Log out" erases it. When
-  steamcmd is missing, the page gives the install commands for your distribution.
+  steamcmd is missing, it gives the install commands for your distribution.
 - **Workshop tab**: next to the library, in the same layout, with Wallpaper Engine's own
   filters in a side panel: show only (approved, audio responsive, customizable, HDR…), type,
   category, age rating, resolution and genre. Orders: popular today, this week, this month or

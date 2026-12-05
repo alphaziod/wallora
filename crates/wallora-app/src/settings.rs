@@ -202,6 +202,13 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     library.add(&mature);
     dialog.add(&library);
 
+    // --- Steam: the account used to download from the Workshop ---
+    let steam = adw::PreferencesPage::builder().title("Steam").icon_name("folder-download-symbolic").build();
+    let account = adw::PreferencesGroup::builder().title("Compte Steam").description("Pour télécharger des fonds depuis le Workshop.").build();
+    account.add(&crate::account::content());
+    steam.add(&account);
+    dialog.add(&steam);
+
     dialog.connect_closed(move |_| {
         // The two switches are read as they stand when the window closes: what is saved is what was on screen.
         let content = Content { show_mature: !hide.is_active(), blur_mature: blur.is_active() };

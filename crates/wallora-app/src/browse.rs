@@ -1,7 +1,7 @@
 //! The "Workshop" page of the main window: Wallpaper Engine's Workshop as a grid, laid out like
 //! the library (search row, cards, details panel), with an order and a type, page by page. A
 //! wallpaper picked there can be subscribed to, downloaded or filed in one of the user's
-//! collections. The page also leads to the Steam account page and to the subscriptions.
+//! collections. The page also leads to the subscriptions.
 //!
 //! The list comes from the running Steam client (`wallora-steam browse`); the preview pictures are
 //! fetched from Steam's picture servers and kept in the cache folder.
@@ -55,7 +55,7 @@ struct State {
 
 #[derive(Clone)]
 struct Widgets {
-    /// The page itself: the grid, or the Steam account page over it.
+    /// The page itself.
     root: gtk::Stack,
     search: gtk::SearchEntry,
     sort: gtk::DropDown,
@@ -204,7 +204,6 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     let filters_shown = settings::load().get("workshopfilterpanel").and_then(|v| v.as_bool()).unwrap_or(true);
     let filters_button = gtk::ToggleButton::builder().active(filters_shown).tooltip_text("Afficher ou cacher les filtres").build();
     let subscriptions = gtk::Button::builder().label("Abonnements").tooltip_text("Tes abonnements Steam, les collections du Workshop et les téléchargements").build();
-    let account = gtk::Button::builder().label("Compte Steam").tooltip_text("Connexion à Steam pour télécharger").build();
     let controls = gtk::Box::builder().spacing(12).margin_top(10).margin_start(12).margin_end(12).build();
     controls.append(&gtk::Label::builder().label("Workshop").css_classes(["title-2"]).build());
     controls.append(&filters_button);
@@ -213,7 +212,6 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     // What follows is about the account, not about the list: set apart.
     controls.append(&gtk::Separator::builder().orientation(gtk::Orientation::Vertical).margin_top(6).margin_bottom(6).build());
     controls.append(&subscriptions);
-    controls.append(&account);
     let status = gtk::Label::builder().xalign(0.0).wrap(true).margin_start(12).margin_end(12).margin_top(6).css_classes(["dim-label", "caption"]).build();
 
     // --- the grid ---
@@ -282,13 +280,6 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     w.side.set_content(Some(&content));
     w.side.set_sidebar(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&panel).build()));
     w.root.add_named(&w.side, Some("grid"));
-    {
-        // The Steam account page, over the grid; "back" returns to it.
-        let root = w.root.clone();
-        w.root.add_named(&crate::account::page(move || root.set_visible_child_name("grid")), Some("account"));
-        let root = w.root.clone();
-        account.connect_clicked(move |_| root.set_visible_child_name("account"));
-    }
     {
         let hooks = hooks.clone();
         subscriptions.connect_clicked(move |b| (hooks.manage)(b.upcast_ref(), Vec::new()));
