@@ -1,0 +1,299 @@
+//! Running Wallora's two links to Steam: `wallora-steam` (asks the Steam client: subscriptions,
+//! collections) and steamcmd (downloads Workshop items into Wallora's own folder).
+//!
+//! Both are separate programs: a missing or failing one leaves the application standing, with a
+//! sentence saying what to do.
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use wallora_library::steam::{SteamcmdEvent, SteamcmdReader};
+
+// ---------- wallora-steam ----------
+
+/// Why `wallora-steam` could not do what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The program, or Valve's library next to it, is not installed.
+    NoHelper,
+    /// Steam is not running, not logged in, or the account does not own Wallpaper Engine.
+    NoSteam,
+    /// Steam did not answer in time.
+    NoAnswer,
+    /// Some items failed; the program's output says which.
+    Partial(String),
+    Other(String),
+}
+
+impl Failure {
+    /// A sentence for the interface.
+    pub fn message(&self) -> String {
+        match self {
+            Failure::NoHelper => "Le lien avec Steam (wallora-steam) n'est pas installé à côté de Wallora.".into(),
+            Failure::NoSteam => "Steam ne répond pas : lance Steam, connecte-toi avec le compte qui possède Wallpaper Engine, puis réessaie.".into(),
+            Failure::NoAnswer => "Steam n'a pas répondu à temps. Réessaie dans un instant.".into(),
+            Failure::Partial(_) => "Steam a refusé une partie de la demande.".into(),
+            Failure::Other(why) => format!("Le lien avec Steam a échoué : {why}"),
+        }
+    }
+
+    /// From the program's exit status (see `wallora-steam`'s own documentation).
+    fn of(status: Option<i32>, stdout: String, stderr: &str) -> Result<String, Failure> {
+        match status {
+            Some(0) => Ok(stdout),
+            Some(1) => Err(Failure::NoSteam),
+            Some(3) => Err(Failure::Partial(stdout)),
+            Some(4) => Err(Failure::NoAnswer),
+            // The loader's status when libsteam_api.so is missing.
+            Some(127) => Err(Failure::NoHelper),
+            _ => Err(Failure::Other(stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("arrêt inattendu").trim().to_owned())),
+        }
+    }
+}
+
+/// `wallora-steam`, installed next to this program.
+fn helper_path() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("wallora-steam"))).unwrap_or_else(|| PathBuf::from("wallora-steam"))
+}
+
+/// Runs `wallora-steam ARGS…` and returns what it printed. Blocking: call it off the main thread.
+pub fn helper(args: &[String]) -> Result<String, Failure> {
+    let output = match Command::new(helper_path()).args(args).stdin(Stdio::null()).output() {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Failure::NoHelper),
+        Err(e) => return Err(Failure::Other(e.to_string())),
+    };
+    Failure::of(output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), &String::from_utf8_lossy(&output.stderr))
+}
+
+// ---------- steamcmd ----------
+
+/// What a running download reports, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Event(SteamcmdEvent),
+    /// steamcmd ended, with its exit status when it has one.
+    Finished(Option<i32>),
+}
+
+/// A steamcmd download in progress. Dropping it stops steamcmd.
+pub struct Download {
+    child: Arc<Mutex<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    steps: Arc<Mutex<VecDeque<Step>>>,
+}
+
+impl Download {
+    /// Starts steamcmd for `ids` as `account`, `throttle` in kilobits per second (0: no limit).
+    /// Its input stays open: with no saved login it then waits for the password (see `answer`)
+    /// instead of trying an empty one, which Steam counts as a failed login.
+    pub fn start(account: &str, ids: &[String], throttle: u32) -> Result<Self, String> {
+        let program = wallora_library::steam::steamcmd().ok_or("steamcmd n'est pas installé")?;
+        std::fs::create_dir_all(wallora_library::steam::steamcmd_install_dir()).map_err(|e| e.to_string())?;
+        Self::start_with(Command::new(program), &wallora_library::steam::steamcmd_home(), account, ids, throttle)
+    }
+
+    /// `home`: the home folder steamcmd runs with (see `wallora_library::steam::steamcmd_home`).
+    fn start_with(mut command: Command, home: &std::path::Path, account: &str, ids: &[String], throttle: u32) -> Result<Self, String> {
+        std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
+        let mut child = command
+            .args(wallora_library::steam::steamcmd_download_args(account, ids, throttle))
+            .env("HOME", home)
+            // Its own process group: steamcmd is a script that starts the real program, and
+            // stopping it must stop both (see `cancel`).
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdin = child.stdin.take();
+        let mut stdout = child.stdout.take().ok_or("steamcmd sans sortie")?;
+        let child = Arc::new(Mutex::new(child));
+        let steps = Arc::new(Mutex::new(VecDeque::new()));
+        let (child_for_thread, steps_for_thread) = (child.clone(), steps.clone());
+        std::thread::spawn(move || {
+            let mut reader = SteamcmdReader::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                match stdout.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let events = reader.feed(&buffer[..n]);
+                        if !events.is_empty() {
+                            steps_for_thread.lock().unwrap_or_else(|p| p.into_inner()).extend(events.into_iter().map(Step::Event));
+                        }
+                    }
+                }
+            }
+            let status = child_for_thread.lock().unwrap_or_else(|p| p.into_inner()).wait().ok().and_then(|s| s.code());
+            steps_for_thread.lock().unwrap_or_else(|p| p.into_inner()).push_back(Step::Finished(status));
+        });
+        Ok(Download { child, stdin: Mutex::new(stdin), steps })
+    }
+
+    /// What happened since the last call.
+    pub fn take(&self) -> Vec<Step> {
+        self.steps.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect()
+    }
+
+    /// Gives steamcmd the line it is waiting for (the password, a Steam Guard code). The text goes
+    /// to steamcmd's input only: never on a command line, never in a file or a log.
+    pub fn answer(&self, text: &str) {
+        if let Some(stdin) = self.stdin.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            let _ = stdin.write_all(text.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush());
+        }
+    }
+
+    /// Stops steamcmd now.
+    pub fn cancel(&self) {
+        // The whole group is killed (the script and the program it started), and before the input
+        // is closed: a steamcmd that waits for the password and sees its input close tries an
+        // empty password, which Steam counts as a failed login.
+        // (The reading thread holds the child only while it waits for its end: nothing to kill then.)
+        if let Ok(mut child) = self.child.try_lock() {
+            if let Ok(group) = i32::try_from(child.id()) {
+                // SAFETY: plain system call; the group is the one created for this child at spawn.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+        }
+        self.stdin.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn exit_statuses() {
+        assert_eq!(Failure::of(Some(0), "ok 1\n".into(), ""), Ok("ok 1\n".into()));
+        assert_eq!(Failure::of(Some(1), String::new(), "steam unavailable"), Err(Failure::NoSteam));
+        assert_eq!(Failure::of(Some(3), "fail 2 denied\n".into(), ""), Err(Failure::Partial("fail 2 denied\n".into())));
+        assert_eq!(Failure::of(Some(4), String::new(), ""), Err(Failure::NoAnswer));
+        assert_eq!(Failure::of(Some(127), String::new(), "error while loading shared libraries"), Err(Failure::NoHelper));
+        assert_eq!(Failure::of(Some(2), String::new(), "usage: wallora-steam …\n\n"), Err(Failure::Other("usage: wallora-steam …".into())));
+        assert_eq!(Failure::of(None, String::new(), ""), Err(Failure::Other("arrêt inattendu".into())));
+        assert!(Failure::NoSteam.message().contains("lance Steam"));
+    }
+
+    /// All the steps of a download, until steamcmd ends (10 s at most).
+    fn run(download: &Download, mut on_step: impl FnMut(&Step)) -> Vec<Step> {
+        let mut all = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            for step in download.take() {
+                on_step(&step);
+                let done = matches!(step, Step::Finished(_));
+                all.push(step);
+                if done {
+                    return all;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("steamcmd stand-in did not end: {all:?}");
+    }
+
+    /// A stand-in for steamcmd, built like the real one: a script that starts the program proper
+    /// as a child. The program asks for the password and a code (no line break after its
+    /// questions), notes that it got an answer (`attempt-seen`: the real one would log in then),
+    /// checks what it is given, then "downloads".
+    fn stand_in(dir: &std::path::Path) -> Command {
+        std::fs::write(
+            dir.join("program.sh"),
+            "#!/bin/sh\nprintf 'Loading Steam API...OK\\nCached credentials not found.\\n\\npassword: '\nread -r password\n: > \"$(dirname \"$0\")/attempt-seen\"\n\
+             if [ \"$password\" != 'right one' ]; then printf \"\\nLogging in user 'x' [U:1:0] to Steam Public...ERROR (Invalid Password)\\n\"; exit 5; fi\n\
+             printf '\\nSteam Guard code:'\nread -r code\n[ \"$code\" = 'ABCDE' ] || exit 6\n\
+             printf '\\nOK\\nWaiting for user info...OK\\n'\n\
+             printf 'Success. Downloaded item 12 to \"/x/12\" (10 bytes) \\nERROR! Download item 34 failed (Failure).\\n'\n\
+             printf '%s\\n' \"$HOME\" > \"$(dirname \"$0\")/home-seen\"\nprintf '%s ' \"$@\" > \"$(dirname \"$0\")/args-seen\"\n",
+        )
+        .unwrap();
+        let script = dir.join("steamcmd-stand-in.sh");
+        std::fs::write(&script, "#!/bin/sh\nsh \"$(dirname \"$0\")/program.sh\" \"$@\"\n").unwrap();
+        let mut command = Command::new("sh");
+        command.arg(&script);
+        command
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wallora-steam-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_download_asks_for_the_password_then_the_code() {
+        use SteamcmdEvent::*;
+        let dir = temp("login");
+        let download = Download::start_with(stand_in(&dir), &dir.join("home"), "someone", &["12".into(), "34".into()], 0).unwrap();
+        let steps = run(&download, |step| match step {
+            Step::Event(WantsPassword) => download.answer("right one"),
+            Step::Event(WantsGuardCode) => download.answer("ABCDE"),
+            _ => {}
+        });
+        assert_eq!(
+            steps,
+            [
+                Step::Event(NoSavedLogin),
+                Step::Event(WantsPassword),
+                Step::Event(WantsGuardCode),
+                Step::Event(LoggedIn),
+                Step::Event(Downloaded("12".into())),
+                Step::Event(DownloadFailed("34".into(), "Failure".into())),
+                Step::Finished(Some(0)),
+            ]
+        );
+        // steamcmd ran with the home folder it was given, and the password was never an argument.
+        assert_eq!(std::fs::read_to_string(dir.join("home-seen")).unwrap().trim(), dir.join("home").display().to_string());
+        let args = std::fs::read_to_string(dir.join("args-seen")).unwrap();
+        assert!(args.contains("+login someone ") && args.contains("+workshop_download_item 431960 34") && !args.contains("right one"), "{args}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_password_is_reported() {
+        let dir = temp("wrong");
+        let download = Download::start_with(stand_in(&dir), &dir.join("home"), "someone", &["12".into()], 0).unwrap();
+        let steps = run(&download, |step| {
+            if *step == Step::Event(SteamcmdEvent::WantsPassword) {
+                download.answer("wrong one");
+            }
+        });
+        assert!(steps.contains(&Step::Event(SteamcmdEvent::LoginRefused("Invalid Password".into()))), "{steps:?}");
+        assert_eq!(steps.last(), Some(&Step::Finished(Some(5))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancelling_stops_a_download_that_waits_for_the_password() {
+        let dir = temp("cancel");
+        let download = Download::start_with(stand_in(&dir), &dir.join("home"), "someone", &["12".into()], 0).unwrap();
+        let steps = run(&download, |step| {
+            if *step == Step::Event(SteamcmdEvent::WantsPassword) {
+                download.cancel();
+            }
+        });
+        // It ended without trying to log in: neither accepted nor refused.
+        assert!(!steps.iter().any(|s| matches!(s, Step::Event(SteamcmdEvent::LoggedIn | SteamcmdEvent::LoginRefused(_)))), "{steps:?}");
+        assert!(matches!(steps.last(), Some(Step::Finished(_))));
+        // The program started by the script died with it: left alive, it would have seen its input
+        // close and taken that for an (empty) password.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!dir.join("attempt-seen").exists(), "the program behind the script outlived the cancel");
+        assert!(!dir.join("args-seen").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -23,8 +23,11 @@ scripts, visualiseurs audio et réglages.
 - **Réglages des fonds** : les options de chaque fond (couleurs, curseurs, cases, listes) dans
   une appli GTK 4 / libadwaita, appliquées en direct.
 - **Préréglages de qualité** : de Basse (10 i/s) à Ultra (30 i/s), plus MAX jusqu'à 240 i/s.
-- **Workshop** : lit les fonds que Steam a téléchargés pour Wallpaper Engine ; peut télécharger
-  tes abonnements avec steamcmd.
+- **Workshop** : lit les fonds que Steam a téléchargés pour Wallpaper Engine. Depuis l'appli :
+  s'abonner ou se désabonner (par le client Steam lancé), chercher une collection ou un fond
+  par son numéro ou son adresse, et télécharger les abonnements ou une collection entière avec
+  steamcmd dans le dossier de Wallora, avec une limite de débit. Ton mot de passe Steam est
+  donné à steamcmd seulement ; Wallora ne l'enregistre jamais.
 - **Contenu mature** : les fonds que leur auteur a classés « Sensible » ou « Mature » sont masqués
   par défaut ; les Réglages permettent de les lister, avec des aperçus floutés si tu veux.
 

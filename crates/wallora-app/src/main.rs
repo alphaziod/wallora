@@ -6,13 +6,16 @@
 //! Mature content: wallpapers rated questionable or mature are left out of the grid unless Settings
 //! says otherwise, and can be listed with a blurred preview.
 
-mod props;
 mod launch;
+mod props;
 mod settings;
+mod steam;
+mod workshop;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use wallora_library::{Source, Wallpaper};
@@ -66,7 +69,10 @@ fn main() -> glib::ExitCode {
     if let Some(code) = launch::command_line(&args) {
         return glib::ExitCode::from(code as u8);
     }
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    // WALLORA_NON_UNIQUE=1 (development): a second, separate instance next to the one already
+    // open, instead of a window in it. For trying a build without touching the user's session.
+    let flags = if std::env::var_os("WALLORA_NON_UNIQUE").is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
+    let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
@@ -98,6 +104,11 @@ struct Ui {
     hidden: usize,
     /// Mature wallpapers are listed with a blurred preview.
     blur: bool,
+    /// Workshop ids the Steam account is subscribed to (Steam's list on disk, then `changes`).
+    subscribed: HashSet<String>,
+    /// Subscriptions changed from this window (id → subscribed now): Steam's list on disk follows
+    /// a moment later, and a reload in between must not undo what the user just did.
+    changes: HashMap<String, bool>,
     selected: Option<usize>,
     search: String,
     /// Showing the test base instead of the user's library (temporary menu).
@@ -133,6 +144,10 @@ struct Inspector {
     folder: gtk::Label,
     apply: gtk::Button,
     note: gtk::Label,
+    /// "Steam : abonné" and the subscribe / unsubscribe button (Workshop wallpapers only).
+    steam: gtk::Box,
+    steam_state: gtk::Label,
+    steam_button: gtk::Button,
     props: gtk::Box,
 }
 
@@ -150,7 +165,7 @@ fn build(app: &adw::Application) {
         window.present();
         return;
     }
-    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, selected: None, search: String::new(), test: false }));
+    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), test: false }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -254,6 +269,8 @@ fn build(app: &adw::Application) {
     header.pack_start(&refresh);
     let prefs = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text("Réglages (qualité, images par seconde, pauses)").build();
     header.pack_end(&prefs);
+    let shop = gtk::Button::builder().icon_name("folder-download-symbolic").tooltip_text("Workshop (abonnements Steam, collections, téléchargement)").build();
+    header.pack_end(&shop);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -313,6 +330,7 @@ fn build(app: &adw::Application) {
             let ui = ui.borrow();
             if let Some(w) = ui.library.get(i) {
                 show(&inspector, w, ui.blur && w.is_mature());
+                show_steam(&inspector, subscription(&ui, w));
             }
         });
     }
@@ -341,8 +359,17 @@ fn build(app: &adw::Application) {
             }
             stack.set_visible_child_name(if library.is_empty() { "empty" } else { "grid" });
             let start = launch::playing().and_then(|p| library.iter().position(|w| same_dir(&w.dir, &p))).unwrap_or(0);
+            let mut subscribed = wallora_library::steam::subscriptions();
             {
                 let mut ui = ui.borrow_mut();
+                for (id, now) in &ui.changes {
+                    if *now {
+                        subscribed.insert(id.clone());
+                    } else {
+                        subscribed.remove(id);
+                    }
+                }
+                ui.subscribed = subscribed;
                 ui.library = library;
                 ui.hidden = hidden;
                 ui.blur = blur;
@@ -429,6 +456,45 @@ fn build(app: &adw::Application) {
         refresh.connect_clicked(move |_| reload());
     }
     {
+        let (ui, reload) = (ui.clone(), reload.clone());
+        shop.connect_clicked(move |b| {
+            let (ui, reload) = (ui.clone(), reload.clone());
+            workshop::open(b, move |subscribed_now| {
+                ui.borrow_mut().changes.extend(subscribed_now.iter().map(|id| (id.clone(), true)));
+                reload();
+            });
+        });
+    }
+    {
+        // Subscribe to, or unsubscribe from, the wallpaper shown (unsubscribing asks first).
+        let (ui, bar, inspector) = (ui.clone(), bar.clone(), inspector.clone());
+        inspector.steam_button.clone().connect_clicked(move |button| {
+            let Some(w) = ui.borrow().selected.and_then(|i| ui.borrow().library.get(i).cloned()) else { return };
+            let Some(subscribed) = subscription(&ui.borrow(), &w) else { return };
+            let (ui, bar, inspector) = (ui.clone(), bar.clone(), inspector.clone());
+            if !subscribed {
+                change_subscription(ui, bar, inspector, w, true);
+                return;
+            }
+            let body = if w.source == Source::Steam {
+                "Steam supprimera ce fond de ton disque."
+            } else {
+                "Le fond reste sur ton disque : il n'est pas dans le dossier de Steam."
+            };
+            let dialog = adw::AlertDialog::new(Some(&format!("Se désabonner de « {} » ?", w.title)), Some(body));
+            dialog.add_responses(&[("cancel", "Annuler"), ("leave", "Se désabonner")]);
+            dialog.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            dialog.connect_response(None, move |_, response| {
+                if response == "leave" {
+                    change_subscription(ui.clone(), bar.clone(), inspector.clone(), w.clone(), false);
+                }
+            });
+            dialog.present(Some(button));
+        });
+    }
+    {
         let ui = ui.clone();
         let reload = reload.clone();
         which.connect_selected_notify(move |d| {
@@ -449,6 +515,71 @@ fn build(app: &adw::Application) {
     set_playing(&bar, title_playing.as_deref());
 
     window.present();
+}
+
+/// Whether the Steam account is subscribed to `w`; `None` when `w` is not a Workshop wallpaper
+/// (its folder name is not a Workshop number).
+fn subscription(ui: &Ui, w: &Wallpaper) -> Option<bool> {
+    (!w.id.is_empty() && w.id.bytes().all(|b| b.is_ascii_digit())).then(|| ui.subscribed.contains(&w.id))
+}
+
+/// The Steam line of the details panel.
+fn show_steam(i: &Inspector, subscribed: Option<bool>) {
+    i.steam.set_visible(subscribed.is_some());
+    i.steam_button.set_sensitive(true);
+    match subscribed {
+        Some(true) => {
+            i.steam_state.set_label("Steam : abonné");
+            i.steam_button.set_label("Se désabonner");
+        }
+        _ => {
+            i.steam_state.set_label("Steam : pas abonné");
+            i.steam_button.set_label("S'abonner");
+        }
+    }
+}
+
+/// What the bottom bar says after Steam answered a subscription change.
+fn subscription_outcome(title: &str, subscribe: bool, result: &Result<String, steam::Failure>) -> (bool, String) {
+    let output = match result {
+        Ok(output) | Err(steam::Failure::Partial(output)) => output,
+        Err(failure) => return (false, failure.message()),
+    };
+    let (done, failed) = wallora_library::steam::parse_changes(output);
+    match (done.is_empty(), failed.first(), subscribe) {
+        (false, _, true) => (true, format!("Abonné à « {title} » sur Steam.")),
+        (false, _, false) => (true, format!("Désabonné de « {title} » sur Steam.")),
+        (true, Some((_, why)), _) => (false, format!("Steam a refusé pour « {title} » : {why}")),
+        (true, None, _) => (false, format!("Steam n'a rien répondu pour « {title} ».")),
+    }
+}
+
+/// Asks Steam to subscribe to (or unsubscribe from) `w`, then shows the outcome.
+fn change_subscription(ui: Rc<RefCell<Ui>>, bar: Bar, inspector: Inspector, w: Wallpaper, subscribe: bool) {
+    inspector.steam_button.set_sensitive(false);
+    bar.label.set_label(if subscribe { "Abonnement sur Steam…" } else { "Désabonnement sur Steam…" });
+    glib::spawn_future_local(async move {
+        let args = vec![if subscribe { "subscribe" } else { "unsubscribe" }.to_owned(), w.id.clone()];
+        let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(steam::Failure::Other("arrêt inattendu".into())));
+        let (changed, text) = subscription_outcome(&w.title, subscribe, &result);
+        if changed {
+            let mut ui = ui.borrow_mut();
+            ui.changes.insert(w.id.clone(), subscribe);
+            if subscribe {
+                ui.subscribed.insert(w.id.clone());
+            } else {
+                ui.subscribed.remove(&w.id);
+            }
+        }
+        bar.label.set_label(&text);
+        // The panel may show another wallpaper by now: only the one asked about is updated.
+        let ui = ui.borrow();
+        if ui.selected.and_then(|i| ui.library.get(i)).is_some_and(|shown| shown.id == w.id) {
+            show_steam(&inspector, subscription(&ui, &w));
+        } else {
+            inspector.steam_button.set_sensitive(true);
+        }
+    });
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -603,6 +734,9 @@ fn inspector() -> Inspector {
             .build(),
         apply: gtk::Button::builder().label("Appliquer").css_classes(["suggested-action", "pill"]).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
+        steam: gtk::Box::builder().spacing(8).visible(false).build(),
+        steam_state: gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["caption"]).build(),
+        steam_button: gtk::Button::builder().css_classes(["flat"]).build(),
         props: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build(),
     }
 }
@@ -623,6 +757,9 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
     b.append(&i.tags);
     b.append(&i.apply);
     b.append(&i.note);
+    i.steam.append(&i.steam_state);
+    i.steam.append(&i.steam_button);
+    b.append(&i.steam);
     b.append(&i.props);
     b.append(&i.folder);
     b
@@ -635,6 +772,7 @@ fn clear(i: &Inspector) {
         label.set_label("");
     }
     i.apply.set_sensitive(false);
+    i.steam.set_visible(false);
     while let Some(c) = i.props.first_child() {
         i.props.remove(&c);
     }
@@ -678,6 +816,24 @@ mod tests {
     fn rating_is_named_only_when_not_for_everyone() {
         assert_eq!(meta_line(&wallpaper("1", Rating::Everyone)), "Scène · Steam");
         assert_eq!(meta_line(&wallpaper("3", Rating::Mature)), "Scène · Steam · Mature");
+    }
+
+    #[test]
+    fn subscription_state_and_outcome() {
+        let mut ui = Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), test: false };
+        assert_eq!(subscription(&ui, &wallpaper("42", Rating::Everyone)), Some(true));
+        assert_eq!(subscription(&ui, &wallpaper("43", Rating::Everyone)), Some(false));
+        // A local folder that is not a Workshop number has no Steam line at all.
+        assert_eq!(subscription(&ui, &wallpaper("mon-fond", Rating::Everyone)), None);
+        ui.subscribed.clear();
+        assert_eq!(subscription(&ui, &wallpaper("42", Rating::Everyone)), Some(false));
+
+        assert_eq!(subscription_outcome("T", true, &Ok("ok 42\n".into())), (true, "Abonné à « T » sur Steam.".into()));
+        assert_eq!(subscription_outcome("T", false, &Ok("ok 42\n".into())), (true, "Désabonné de « T » sur Steam.".into()));
+        assert_eq!(subscription_outcome("T", true, &Err(steam::Failure::Partial("fail 42 access denied\n".into()))), (false, "Steam a refusé pour « T » : access denied".into()));
+        let (changed, text) = subscription_outcome("T", true, &Err(steam::Failure::NoSteam));
+        assert!(!changed && text.contains("lance Steam"), "{text}");
+        assert!(!subscription_outcome("T", true, &Ok(String::new())).0);
     }
 
     #[test]

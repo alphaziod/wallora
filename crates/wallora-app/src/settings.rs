@@ -48,7 +48,7 @@ pub fn path() -> Option<PathBuf> {
     Some(base.join("wallora/config.json"))
 }
 
-fn load() -> Map<String, Value> {
+pub fn load() -> Map<String, Value> {
     path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -56,7 +56,7 @@ fn load() -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn save(m: &Map<String, Value>) {
+pub fn save(m: &Map<String, Value>) {
     let Some(p) = path() else { return };
     let text = serde_json::to_string_pretty(&Value::Object(m.clone())).unwrap_or_default();
     if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(&p)).and_then(|_| std::fs::write(&p, text)) {

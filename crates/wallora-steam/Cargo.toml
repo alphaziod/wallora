@@ -1,0 +1,12 @@
+[package]
+name = "wallora-steam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wallora's link to the running Steam client: Workshop subscriptions and collections"
+
+# Kept apart from the application on purpose: this program loads Valve's Steamworks library
+# (libsteam_api.so, fetched by the steamworks-sys crate, never stored in this repository). The
+# application only runs it, so it starts and works without Steam.
+[dependencies]
+steamworks = "0.11"

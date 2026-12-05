@@ -23,8 +23,11 @@ audio visualisers and user settings.
 - **Wallpaper settings**: each wallpaper's own options (colours, sliders, switches, lists)
   in a GTK 4 / libadwaita app, applied live.
 - **Quality presets**: Low (10 fps) to Ultra (30 fps), plus MAX up to 240 fps.
-- **Workshop**: reads the wallpapers Steam downloaded for Wallpaper Engine; can download
-  your subscriptions with steamcmd.
+- **Workshop**: reads the wallpapers Steam downloaded for Wallpaper Engine. From the app:
+  subscribe or unsubscribe (through the running Steam client), look up a collection or a
+  wallpaper by number or address, and download subscriptions or a whole collection with
+  steamcmd into Wallora's own folder, with a speed limit. Your Steam password is handed to
+  steamcmd only; Wallora never stores it.
 - **Mature content**: wallpapers their author rated Questionable or Mature are hidden by
   default; Settings can list them, with blurred previews if you like.
 

@@ -45,6 +45,15 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | Tous | Dossier de Wallpaper Engine cherché dans `WALLORA_ASSETS`, puis chaque bibliothèque Steam (`steamapps/common/wallpaper_engine/assets`), puis `~/.local/share/wallora/assets`. Sans lui, seuls les fonds vidéo marchent. | Proposer le téléchargement de WE par steamcmd (`+@sSteamCmdForcePlatformType windows +app_update 431960`). |
 
 
+## Steam et Workshop (2026-12-05)
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🔴 | Paquets | `wallora-steam` (abonnements, collections) se lie à `libsteam_api.so`, bibliothèque propriétaire de Valve fournie par la crate `steamworks-sys`. Wallora est sous GPL-3.0 : à trancher avant toute distribution de binaires. | C'est un programme séparé, lancé par l'appli : on peut le livrer à part, ou ne pas le livrer (l'appli dit alors « l'outil Steam de Wallora est introuvable » et le reste marche). Décision de l'utilisateur. |
+| 🟡 | Tous | Pendant chaque question posée à Steam (1 à 3 s), Steam affiche le compte « en jeu : Wallpaper Engine ». | Inévitable avec Steamworks ; les appels sont courts. |
+| 🟡 | Tous | Téléchargement steamcmd : la connexion complète (mot de passe, Steam Guard, puis téléchargement réel) n'a pas été jouée depuis l'appli, seulement jusqu'à la demande de mot de passe puis l'annulation. Le reste est testé avec un faux steamcmd. | À jouer une fois par l'utilisateur : Workshop → Télécharger. |
+| 🟡 | Tous | steamcmd absent : l'appli le dit et grise « Télécharger », mais ne l'installe pas elle-même (`tools/download-test-base.sh` sait le faire). | Proposer l'installation depuis l'appli. |
+| 🟡 | Tous | Désabonnement d'un fond du dossier de Steam : Steam supprime ses fichiers ; si ce fond est en cours de lecture, comportement non testé. | À tester avec un fond du dossier Steam. |
+
 ## Textes (2026-12-05)
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|

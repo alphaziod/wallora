@@ -8,6 +8,8 @@
 //!
 //! Each wallpaper is a folder holding a `project.json`.
 
+pub mod steam;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
