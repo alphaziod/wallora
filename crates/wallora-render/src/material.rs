@@ -64,10 +64,13 @@ impl Material {
         };
         let mut program = wallora_shaders::compile(&vs, &fs, &include, combos).map_err(|e| format!("{shader}: {e}"))?;
         // A texture slot annotated with a combo (`{"combo":"MASK"}`) switches it on when a texture is bound.
+        // Annotations are read from the raw text: older shaders declare the slot inside its own
+        // `#if MASK == 1`, so the texture is not in `program.textures` until the combo is on.
         let mut with_textures = combos.clone();
-        for t in &program.textures {
-            if let Some(c) = program.annotations.uniforms.get(&t.name).and_then(|a| a.get("combo")).and_then(Json::as_str)
-                && bound.contains(&t.slot)
+        for (name, a) in &program.annotations.uniforms {
+            if let Some(slot) = name.strip_prefix("g_Texture").and_then(|n| n.parse::<u32>().ok())
+                && let Some(c) = a.get("combo").and_then(Json::as_str)
+                && bound.contains(&slot)
                 && !combos.contains_key(c)
             {
                 with_textures.insert(c.to_string(), 1);
