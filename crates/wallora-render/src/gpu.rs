@@ -314,7 +314,8 @@ fn composite_id(name: &str) -> Option<i64> {
 }
 
 /// An effect's render target by the name a pass or the scene uses: with or without `_rt_`, and with
-/// the numeric suffixes scenes append to unique targets (`_rt_KoiOffset_1672_941_2`, `_rt_KoiPainting_12`).
+/// the numeric suffixes scenes append to unique targets (`_rt_KoiOffset_1672_941_2`, `_rt_KoiPainting_12`),
+/// also after `_fullscreen` on fullscreen layers (`_rt_FullCompoBuffer1_fullscreen_90`, 1444077782).
 fn fbo<'t>(fbos: &'t HashMap<String, Target>, name: &str) -> Option<&'t Target> {
     let mut n = name;
     loop {
@@ -324,7 +325,7 @@ fn fbo<'t>(fbos: &'t HashMap<String, Target>, name: &str) -> Option<&'t Target> 
             }
         }
         match n.rsplit_once('_') {
-            Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => n = head,
+            Some((head, tail)) if (!tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())) || tail == "fullscreen" => n = head,
             _ => return None,
         }
     }
@@ -660,6 +661,18 @@ impl<'a> Frame<'a> {
             },
             None => output,
         };
+        if let Some(src) = &p.copy_from {
+            // `"command": "copy"`: keeps a history buffer for the next frame (motionblur).
+            let Some(src) = (if src == "previous" { Some(input) } else { fbo(fbos, src) }) else { return false };
+            if std::ptr::eq(src, dst) || src.size != dst.size || src.format != dst.format {
+                return false;
+            }
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            let size = wgpu::Extent3d { width: src.size.0, height: src.size.1, depth_or_array_layers: 1 };
+            enc.copy_texture_to_texture(src.texture.as_image_copy(), dst.texture.as_image_copy(), size);
+            self.gpu.queue.submit([enc.finish()]);
+            return true;
+        }
         let mut textures = BTreeMap::new();
         for (&slot, name) in &p.textures {
             let b = if name == "previous" {
@@ -899,7 +912,10 @@ impl<'a> Frame<'a> {
         let (hw, hh) = (q.size[0] / 2.0, q.size[1] / 2.0);
         // Sprite-sheet shaders (combo SPRITESHEET) place the frame themselves from these uniforms,
         // with texture coordinates over the whole quad.
-        let sprite = effected.is_none() && q.combos.iter().any(|(k, &v)| k.eq_ignore_ascii_case("spritesheet") && v != 0);
+        // After effects the source is the effect buffer holding the current frame alone (uv
+        // 0..1): the frame placement becomes the identity, else the shader would read one texel
+        // (1444077782 rain: light rectangles over the road).
+        let sprite = q.combos.iter().any(|(k, &v)| k.eq_ignore_ascii_case("spritesheet") && v != 0);
         let [u0, v0, u1, v1] = if sprite {
             engine.insert("g_Texture0Translation".into(), vec![uv[0], uv[1]]);
             engine.insert("g_Texture0Rotation".into(), vec![uv[2] - uv[0], 0.0, 0.0, uv[3] - uv[1]]);

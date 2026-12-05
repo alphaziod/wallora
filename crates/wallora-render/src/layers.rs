@@ -43,6 +43,8 @@ pub struct EffectPass {
     pub textures: BTreeMap<u32, String>,
     /// Render target written; `None` = the layer's ping-pong buffer (becomes `previous`).
     pub target: Option<String>,
+    /// `"command": "copy"` pass: copies this render target into `target` (no shader).
+    pub copy_from: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,7 +178,27 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
             })
             .unwrap_or_default();
         let mut passes = Vec::new();
-        for (i, p) in def.get("passes").and_then(Json::as_array).into_iter().flatten().enumerate() {
+        // The scene's per-pass settings list only the passes with a material (motionblur: 2 for
+        // accumulation, copy, combine).
+        let mut i = 0;
+        for p in def.get("passes").and_then(Json::as_array).into_iter().flatten() {
+            if p.get("command").and_then(Json::as_str) == Some("copy") {
+                let name = |k: &str| p.get(k).and_then(Json::as_str).map(str::to_string);
+                if let (Some(source), Some(target)) = (name("source"), name("target")) {
+                    passes.push(EffectPass {
+                        shader: String::new(),
+                        blend: Blend::Normal,
+                        combos: BTreeMap::new(),
+                        constants: BTreeMap::new(),
+                        textures: BTreeMap::new(),
+                        target: Some(target),
+                        copy_from: Some(source),
+                    });
+                }
+                continue;
+            }
+            i += 1;
+            let i = i - 1;
             let Some(mat) = p.get("material").and_then(Json::as_str).and_then(|m| assets.json(m)) else { continue };
             let Some(mp) = mat.get("passes").and_then(|l| l.get(0)) else { continue };
             let over = e.passes.get(i);
@@ -216,11 +238,33 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
                 constants,
                 textures,
                 target: p.get("target").and_then(Json::as_str).map(str::to_string),
+                copy_from: None,
             });
         }
         out.push(EffectChain { file: e.file.clone(), index, fbos, passes });
     }
     out
+}
+
+/// View of a scene camera object (`"camera": "default"`): zoom (keyframes allowed) around the
+/// screen centre, then its origin. `None` without a visible camera object.
+fn camera_view(scene: &Scene, user: &UserValues, (w, h): (u32, u32), time: f32) -> Option<Affine> {
+    let o = scene.objects.iter().find(|o| o.other.contains_key("camera"))?;
+    if !o.visible.as_ref().and_then(|v| v.bool(user)).unwrap_or(true) {
+        return None;
+    }
+    let zoom = o
+        .other
+        .get("zoom")
+        .map(|z| serde_json::from_value::<Live>(z.clone()).map(|l| l.animated(user, time as f64)).unwrap_or_else(|_| z.clone()))
+        .and_then(|z| wallora_scene::live::as_f32(&z))
+        .unwrap_or(1.0)
+        .max(1e-3);
+    // The origin is a shift of the picture in screen pixels (0 0 = centred), applied after the zoom:
+    // a camera that zooms in on a face (3521337568 Lucy) or out of a framed portrait (3841310696).
+    let [x, y, _] = vec3(&o.origin, user, [0.0; 3]);
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    Some([zoom, 0.0, 0.0, zoom, cx - cx * zoom - x, cy - cy * zoom - y])
 }
 
 fn local(o: &Object, user: &UserValues) -> Affine {
@@ -717,6 +761,7 @@ impl Layers {
                 attached.insert(o.id, a);
             }
         }
+        let view = camera_view(scene, user, (width, height), time);
         let world = |o: &Object| {
             let mut m = local(o, user);
             if let Some(a) = attached.get(&o.id) {
@@ -742,6 +787,9 @@ impl Layers {
                 let [dx, dy, _] = vec3(&root.parallax_depth, user, [0.0; 3]);
                 m[4] += (ox - cam[0]) * amount * dx;
                 m[5] += (oy - cam[1]) * amount * dy;
+            }
+            if let Some(v) = &view {
+                m = mul(v, &m);
             }
             (m, visible)
         };

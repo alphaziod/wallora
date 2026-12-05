@@ -198,6 +198,12 @@ impl Scene {
             fix(l, user, time);
         }
         for o in &mut self.objects {
+            // A camera object's keyframes move it from where it stands (3521337568 ends at "0 0").
+            if o.other.contains_key("camera")
+                && let Some(a) = o.origin.as_mut().and_then(|l| l.animation.as_mut())
+            {
+                a.relative = true;
+            }
             for l in o.values_mut().flatten() {
                 fix(l, user, time);
             }

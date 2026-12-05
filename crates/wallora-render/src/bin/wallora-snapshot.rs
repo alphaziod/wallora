@@ -58,6 +58,12 @@ fn main() {
         }
         let mut renderer = Renderer::new(&gpu, Some(&assets));
         renderer.render(&Layers::build(&initial, &assets, &user, 0.0), width, height, 0.0);
+        // Accumulating effects (motionblur at rate 0.13…) start from an empty buffer: after one
+        // frame the picture is mostly black, while playback has converged within a second. Draw
+        // the frame a second's worth of times first (1444077782 rain was half as bright).
+        for _ in 0..30 {
+            renderer.render(&layers, width, height, time);
+        }
         let report = renderer.render(&layers, width, height, time).1.clone();
         (gpu.read_target(&renderer), report)
     } else {

@@ -72,6 +72,18 @@ pub struct Mesh {
     /// Extra per-vertex positions (puppets, role not settled).
     pub aux_positions: Vec<Vec<[f32; 3]>>,
     pub bone_ranges: Vec<BoneRange>,
+    /// Clipping masks of a puppet (MDLV0023): parts drawn only where a mask texture allows.
+    pub clip_masks: Vec<ClipMask>,
+}
+
+/// Clipping mask of a puppet: the triangles of `clipped` bones are kept only inside `texture`
+/// (a mask made in the editor from the `sources` bones).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipMask {
+    pub id: u32,
+    pub texture: String,
+    pub sources: Vec<u32>,
+    pub clipped: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +306,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
 
     let mut aux_positions = Vec::new();
     let mut bone_ranges = Vec::new();
+    let mut clip_masks = Vec::new();
     if version >= 21 {
         if r.flag()? {
             ensure(puppet, "auxiliary positions on a static model")?;
@@ -331,10 +344,25 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
             ensure(covered as usize == indices.len(), "bone ranges do not cover all triangles")?;
         }
         if version == 23 {
-            r.zeros(4)?;
+            // Count of clipping masks (0 in most files), each: id, 0, mask texture, 0, then the
+            // bone lists that make and that use the mask.
+            for _ in 0..r.u32()? {
+                let id = r.u32()?;
+                r.zeros(4)?;
+                let texture = r.cstr()?.to_string();
+                r.zeros(4)?;
+                let list = |r: &mut Reader| -> Result<Vec<u32>> {
+                    let n = r.u32()? as usize;
+                    ensure(n <= 4096, "too many clipping bones")?;
+                    (0..n).map(|_| r.u32()).collect()
+                };
+                let sources = list(r)?;
+                let clipped = list(r)?;
+                clip_masks.push(ClipMask { id, texture, sources, clipped });
+            }
         }
     }
-    Ok(Mesh { material, bounds, format, vertices, indices, aux_positions, bone_ranges })
+    Ok(Mesh { material, bounds, format, vertices, indices, aux_positions, bone_ranges, clip_masks })
 }
 
 fn skeleton(r: &mut Reader) -> Result<Skeleton> {
