@@ -844,7 +844,10 @@ impl<'a> Frame<'a> {
         if let (Some(b), false) = (s.bloom, levels.is_empty()) {
             let knee = (b.threshold * b.feather).max(1e-4);
             let mut consts = BTreeMap::new();
-            consts.insert("bloomstrength".to_string(), Json::from(b.strength));
+            // Each level adds the smaller ones (× scatter): the sum is brought back to one level's weight.
+            let levels_weight: f32 = (0..levels.len()).map(|k| b.scatter.powi(k as i32)).sum();
+            let strength = b.strength / levels_weight.max(1.0) * std::env::var("WALLORA_BLOOM_SUM").map_or(1.0, |_| levels_weight.max(1.0));
+            consts.insert("bloomstrength".to_string(), Json::from(strength));
             consts.insert("blend".to_string(), Json::from(format!("{} {} {} {}", b.threshold, b.threshold - knee, 2.0 * knee, 0.25 / knee)));
             consts.insert("bloomtint".to_string(), Json::from(format!("{} {} {}", b.tint[0], b.tint[1], b.tint[2])));
             consts.insert("scatter".to_string(), Json::from(b.scatter));

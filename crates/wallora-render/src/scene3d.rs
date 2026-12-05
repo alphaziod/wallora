@@ -325,13 +325,15 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
                 }
             }
             // HDR scenes: materials apply their `brightness` (values above 1 feed the bloom).
-            if hdr {
+            if hdr && !std::env::var("WALLORA_3D_DEBUG").is_ok_and(|d| d.contains("nohdrcombo")) {
                 combos.insert("HDR".into(), 1);
             }
             let blending = pass.get("blending").and_then(Json::as_str).unwrap_or("normal");
             let blend = if blending == "alphatocoverage" {
+                // The shader sharpens its alpha to 0 or 1 (`ALPHATOCOVERAGE`); blended, that cuts
+                // the shape out (eye highlights) without multisampling.
                 combos.insert("ALPHATOCOVERAGE".into(), 1);
-                crate::layers::Blend::Normal
+                crate::layers::Blend::Translucent
             } else {
                 blend_of(&pass)
             };
