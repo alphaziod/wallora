@@ -6,6 +6,10 @@ use std::borrow::Cow;
 
 /// Header flag bits whose meaning is known.
 pub mod flags {
+    /// Sampled without interpolation (nearest pixel).
+    pub const NO_INTERPOLATION: u32 = 0x1;
+    /// Edges clamped rather than repeated when sampled.
+    pub const CLAMP_UVS: u32 = 0x2;
     /// Sprite-sheet animation: a `TEXS` block follows the images.
     pub const ANIMATED: u32 = 0x4;
     /// The first mip level holds a complete MP4 file.

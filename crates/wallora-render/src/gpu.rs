@@ -100,11 +100,13 @@ struct Bound {
     size: (u32, u32),
     /// Useful image area inside it (textures are often padded to a power of two).
     image: (u32, u32),
+    /// Sampled with clamped edges (the texture's `ClampUVs` flag).
+    clamp: bool,
 }
 
 impl Target {
     fn bound(&self) -> Bound {
-        Bound { view: self.view.clone(), size: self.size, image: self.size }
+        Bound { view: self.view.clone(), size: self.size, image: self.size, clamp: false }
     }
 }
 
@@ -315,7 +317,7 @@ fn fullscreen() -> [MatVertex; 6] {
 
 fn bound_image(gpu: &Gpu, i: &crate::layers::Image) -> Bound {
     let image = ((i.width as f32 * i.uv[2]).round() as u32, (i.height as f32 * i.uv[3]).round() as u32);
-    Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image }
+    Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image, clamp: i.clamp }
 }
 
 /// Layer id in `_rt_imageLayerComposite_<id>_a` / `_b`.
@@ -359,6 +361,7 @@ struct Frame<'a> {
     assets: Option<&'a Assets>,
     time: f32,
     sampler: wgpu::Sampler,
+    clamp_sampler: wgpu::Sampler,
     white: Bound,
     images: Vec<Bound>,
     named: HashMap<String, Option<Bound>>,
@@ -444,7 +447,8 @@ impl<'a> Frame<'a> {
                 address_mode_v: wgpu::AddressMode::Repeat,
                 ..Default::default()
             }),
-            white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1) },
+            clamp_sampler: d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
+            white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1), clamp: false },
             images: Vec::new(),
             uploads: HashMap::new(),
             pointer: [0.5, 0.5],
@@ -555,6 +559,11 @@ impl<'a> Frame<'a> {
             e.insert(name.clone(), v.clone());
         }
         e
+    }
+
+    /// Clamped edges for textures that ask for them, repeated otherwise.
+    fn sampler_for(&self, b: &Bound) -> &wgpu::Sampler {
+        if b.clamp { &self.clamp_sampler } else { &self.sampler }
     }
 
     /// Our simple shader: copies `src` (region `uv`) onto `dst` at the clip-space corners.
@@ -671,7 +680,7 @@ impl<'a> Frame<'a> {
         for &slot in &m.slots {
             let b = all.get(&slot).unwrap_or(&self.white);
             e1.push(wgpu::BindGroupEntry { binding: slot * 2, resource: wgpu::BindingResource::TextureView(&b.view) });
-            e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(&self.sampler) });
+            e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(b)) });
         }
         let g1 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group1, entries: &e1 });
         let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX });
@@ -839,7 +848,7 @@ impl<'a> Frame<'a> {
             layout: &self.simple_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.images[q.image].view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(&self.images[q.image])) },
             ],
         });
         let (mut enc, query) = self.encoder();
@@ -879,7 +888,7 @@ impl<'a> Frame<'a> {
                 layout: &self.simple_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.images[q.image].view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(&self.images[q.image])) },
                 ],
             });
             let (mut enc, query) = self.encoder();

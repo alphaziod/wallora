@@ -31,6 +31,9 @@ pub struct Image {
     pub frames: Vec<([f32; 4], f32)>,
     /// Engine pixel format code (`TEXnFORMAT`): 8 = RG88, 9 = R8 need converting by the shader.
     pub format: u32,
+    /// The texture asks for its edges to be clamped (`ClampUVs`, flag 2) rather than repeated:
+    /// sampling past an edge must not bring the opposite edge in (thin lines along layer borders).
+    pub clamp: bool,
 }
 
 /// One pass of an effect, fully resolved (material + effect file + scene overrides).
@@ -294,7 +297,7 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
     if t.is_video() {
         let data = mip.data().map_err(|e| e.to_string())?;
         let (width, height, rgba) = crate::video::Video::from_bytes(&data)?.frame_at(time as f64)?;
-        return Ok(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
+        return Ok(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false });
     }
     let decode = |mip: &wallora_formats::tex::Mip<'_>| -> Result<(u32, u32, Vec<u8>), String> {
         Ok(match t.encoding {
@@ -365,7 +368,7 @@ pub fn decode_texture(bytes: &[u8], time: f32) -> Result<Image, String> {
         uv = f.0;
     }
     let format = if matches!(t.encoding, Encoding::Raw) { t.format.code() } else { 0 };
-    Ok(Image { width, height, rgba, uv, frames, format })
+    Ok(Image { width, height, rgba, uv, frames, format, clamp: t.flags & wallora_formats::tex::flags::CLAMP_UVS != 0 })
 }
 
 const WHITE: &str = "\0white";
@@ -461,7 +464,7 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
                 return Err("font unreadable");
             };
             let (w, h, rgba) = crate::text::render(&font, &layout);
-            let i = cache.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
+            let i = cache.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false });
             cache.texts.insert(key, i);
             i
         }
@@ -629,7 +632,7 @@ impl Cache {
     fn tick(&mut self, time: f32) {
         for (&i, v) in &mut self.videos {
             if let Some((width, height, rgba)) = v.frame_at(time as f64) {
-                self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
+                self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false });
             }
         }
     }
@@ -680,7 +683,7 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
         return i;
     }
     let img = if name == WHITE {
-        Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 })
+        Ok(Image { width: 1, height: 1, rgba: vec![255; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false })
     } else if let Some(path) = name.strip_prefix(crate::assets::VIDEO_FILE) {
         // A video file (video wallpapers): streamed when live, one frame otherwise.
         if cache.live {
@@ -688,8 +691,8 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
                 Ok(mut st) => {
                     let first = st.frame_at(time as f64);
                     let i = cache.push(match first {
-                        Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
-                        None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
+                        Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
+                        None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
                     });
                     cache.videos.insert(i, st);
                     cache.names.insert(name.to_string(), Some(i));
@@ -705,6 +708,7 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
                 uv: [0.0, 0.0, 1.0, 1.0],
                 frames: Vec::new(),
                 format: 0,
+                clamp: false,
             })
         }
     } else {
@@ -719,8 +723,8 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
                     Some(mut st) => {
                         let first = st.frame_at(time as f64);
                         let i = cache.push(match first {
-                            Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
-                            None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 },
+                            Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
+                            None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
                         });
                         cache.videos.insert(i, st);
                         cache.names.insert(name.to_string(), Some(i));
