@@ -2,6 +2,8 @@
 //! puppets, text or scripts yet), drawn on the GPU into a PNG.
 
 pub mod assets;
+pub mod diagnostics;
+mod timing;
 pub mod gpu;
 pub mod layers;
 pub mod material;

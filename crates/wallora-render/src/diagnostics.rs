@@ -1,0 +1,202 @@
+//! Observations from the renderer, shared by live and offscreen reports.
+
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy)]
+pub struct Cover {
+    pub uv: [f32; 4],
+    surface: [f32; 2],
+}
+
+impl Cover {
+    pub fn new((tw, th): (u32, u32), (sw, sh): (u32, u32)) -> Self {
+        let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+        let (sw, sh) = (sw.max(1) as f32, sh.max(1) as f32);
+        let (cw, ch) = if tw / th > sw / sh {
+            ((th * sw / sh) / tw, 1.0)
+        } else {
+            (1.0, (tw * sh / sw) / th)
+        };
+        Self {
+            uv: [(1.0 - cw) / 2.0, (1.0 - ch) / 2.0, cw, ch],
+            surface: [sw, sh],
+        }
+    }
+
+    /// The offscreen picture is sampled in full, without the presentation blit.
+    pub fn uncropped((w, h): (u32, u32)) -> Self {
+        Self {
+            uv: [0.0, 0.0, 1.0, 1.0],
+            surface: [w.max(1) as f32, h.max(1) as f32],
+        }
+    }
+
+    /// Scale from scene units to pixel units, after presentation.
+    pub fn scale(self, (w, h): (u32, u32)) -> [f32; 2] {
+        [
+            self.surface[0] / (self.uv[2] * w.max(1) as f32),
+            self.surface[1] / (self.uv[3] * h.max(1) as f32),
+        ]
+    }
+
+    /// Offset in pixels from the top left of the scaled scene.
+    pub fn offset(self) -> [f32; 2] {
+        [
+            -self.uv[0] / self.uv[2] * self.surface[0],
+            -self.uv[1] / self.uv[3] * self.surface[1],
+        ]
+    }
+
+    pub fn point(self, [x, y]: [f32; 2], (w, h): (u32, u32)) -> [f32; 2] {
+        let [sx, sy] = self.scale((w, h));
+        let [dx, dy] = self.offset();
+        [x * sx + dx, (h as f32 - y) * sy + dy]
+    }
+
+    pub fn unproject(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        [
+            self.uv[0] + x / self.surface[0] * self.uv[2],
+            self.uv[1] + y / self.surface[1] * self.uv[3],
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl Bounds {
+    pub fn from_points(points: impl IntoIterator<Item = [f32; 2]>) -> Option<Self> {
+        let mut points = points
+            .into_iter()
+            .filter(|p| p.iter().all(|n| n.is_finite()));
+        let start = points.next()?;
+        Some(points.fold(
+            Self {
+                min: start,
+                max: start,
+            },
+            |bounds, p| bounds.union(Self { min: p, max: p }),
+        ))
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: std::array::from_fn(|i| self.min[i].min(other.min[i])),
+            max: std::array::from_fn(|i| self.max[i].max(other.max[i])),
+        }
+    }
+
+    pub fn rect(self) -> [f32; 4] {
+        [
+            self.min[0],
+            self.min[1],
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+        ]
+    }
+
+    pub fn clipped(self, (w, h): (u32, u32)) -> Option<Self> {
+        let min = self.min.map(|n| n.max(0.0));
+        let max = [self.max[0].min(w as f32), self.max[1].min(h as f32)];
+        (max[0] > min[0] && max[1] > min[1]).then_some(Self { min, max })
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ResourceIssue {
+    pub kind: &'static str,
+    pub path: String,
+    pub reason: &'static str,
+}
+
+#[derive(Clone, Default)]
+pub struct Resources {
+    pub texture_versions: BTreeSet<String>,
+    pub model_versions: BTreeSet<String>,
+    pub issues: BTreeSet<ResourceIssue>,
+}
+
+impl Resources {
+    pub(crate) fn issue(&mut self, kind: &'static str, path: &str, reason: &'static str) {
+        self.issues.insert(ResourceIssue {
+            kind,
+            path: path.into(),
+            reason,
+        });
+    }
+
+    pub(crate) fn observe(&mut self, path: &str, data: Option<&[u8]>) {
+        let kind = if path.ends_with(".tex") {
+            "texture"
+        } else if path.ends_with(".mdl") || path.starts_with("models/") {
+            "model"
+        } else if path.starts_with("effects/") {
+            "effect"
+        } else if path.starts_with("materials/") && path.ends_with(".json") {
+            "material"
+        } else if path.starts_with("particles/") {
+            "particle"
+        } else {
+            return;
+        };
+        let Some(data) = data else {
+            self.issue(kind, path, "file missing");
+            return;
+        };
+        if path.ends_with(".tex") {
+            for (offset, prefix) in [(0, "TEXV"), (9, "TEXI"), (46, "TEXB"), (50, "TEXB")] {
+                if let Some(tag) = version_tag(data, offset, prefix) {
+                    self.texture_versions.insert(tag.to_string());
+                }
+            }
+        } else if path.ends_with(".mdl")
+            && let Some(tag) = version_tag(data, 0, "MDLV")
+        {
+            self.model_versions.insert(tag.to_string());
+        }
+    }
+}
+
+fn version_tag<'a>(data: &'a [u8], offset: usize, prefix: &str) -> Option<&'a str> {
+    let tag = std::str::from_utf8(data.get(offset..offset + 8)?).ok()?;
+    tag.strip_prefix(prefix)?
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then_some(tag)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_projects_scene_points_into_the_presented_crop() {
+        let cover = Cover::new((400, 200), (150, 150));
+        assert_eq!(cover.uv, [0.25, 0.0, 0.5, 1.0]);
+        assert_eq!(cover.point([200.0, 100.0], (400, 200)), [75.0, 75.0]);
+        assert_eq!(cover.point([100.0, 200.0], (400, 200)), [0.0, 0.0]);
+        assert_eq!(cover.point([300.0, 0.0], (400, 200)), [150.0, 150.0]);
+    }
+
+    #[test]
+    fn format_tags_are_only_read_at_their_header_offsets() {
+        let mut log = Resources::default();
+        log.observe("materials/a.tex", Some(b"TEXV0005\0TEXI0001\0"));
+        log.observe("models/b.mdl", Some(b"MDLV0023\0"));
+        log.observe("models/c.mdl", Some(b"xMDLV0111\0"));
+        log.observe("materials/missing.tex", None);
+        assert!(log.texture_versions.contains("TEXV0005"));
+        assert!(log.texture_versions.contains("TEXI0001"));
+        assert_eq!(
+            log.model_versions.into_iter().collect::<Vec<_>>(),
+            ["MDLV0023"]
+        );
+        assert!(
+            log.issues
+                .iter()
+                .any(|e| e.kind == "texture" && e.path == "materials/missing.tex")
+        );
+    }
+}

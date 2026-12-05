@@ -1,6 +1,7 @@
 //! Turns a scene into a flat list of textured quads (image layers only, no effects yet).
 
 use crate::assets::Assets;
+use crate::diagnostics::{Bounds, Cover};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -71,6 +72,7 @@ pub struct Quad {
     pub name: String,
     /// Scene object id (other layers read this layer's result as `_rt_imageLayerComposite_<id>_a`).
     pub id: i64,
+    pub object_index: usize,
     /// A hidden layer kept only because another layer's effect reads its result
     /// (`_rt_imageLayerComposite_<id>_a`): rendered off screen first, never drawn in the scene.
     pub offscreen: bool,
@@ -110,6 +112,8 @@ pub struct Layers {
     pub quads: Vec<Quad>,
     /// Objects not drawn yet, with the reason (for reports).
     pub skipped: Vec<(String, &'static str)>,
+    pub visibility: Vec<bool>,
+    pub ignored: Vec<(usize, &'static str)>,
 }
 
 /// 2D affine transform `[a, b, c, d, tx, ty]`: x' = a x + c y + tx, y' = b x + d y + ty.
@@ -194,13 +198,21 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
                         target: Some(target),
                         copy_from: Some(source),
                     });
+                } else {
+                    assets.issue("effect", &e.file, "copy pass is missing its source or target");
                 }
                 continue;
             }
             i += 1;
             let i = i - 1;
-            let Some(mat) = p.get("material").and_then(Json::as_str).and_then(|m| assets.json(m)) else { continue };
-            let Some(mp) = mat.get("passes").and_then(|l| l.get(0)) else { continue };
+            let Some(mat) = p.get("material").and_then(Json::as_str).and_then(|m| assets.json(m)) else {
+                assets.issue("effect", &e.file, "pass material missing or unreadable");
+                continue;
+            };
+            let Some(mp) = mat.get("passes").and_then(|l| l.get(0)) else {
+                assets.issue("effect", &e.file, "pass material has no passes");
+                continue;
+            };
             let over = e.passes.get(i);
             let mut textures = BTreeMap::new();
             for (slot, t) in mp.get("textures").and_then(Json::as_array).into_iter().flatten().enumerate() {
@@ -444,7 +456,10 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
         Some(&i) => i,
         None => {
             let bytes = assets.get(&font_name).map(|b| b.into_owned());
-            let font = crate::text::load_font(bytes, &font_name).ok_or("font unreadable")?;
+            let Some(font) = crate::text::load_font(bytes, &font_name) else {
+                assets.issue("font", &font_name, "font unavailable or unreadable");
+                return Err("font unreadable");
+            };
             let (w, h, rgba) = crate::text::render(&font, &layout);
             let i = cache.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0 });
             cache.texts.insert(key, i);
@@ -470,6 +485,7 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
     Ok(Quad {
         name: o.name.clone(),
         id: o.id,
+        object_index: 0,
         offscreen: false,
         passthrough: false,
         copy_background: true,
@@ -559,6 +575,7 @@ fn particle_layer(
     Ok(Quad {
         name: o.name.clone(),
         id: o.id,
+        object_index: 0,
         offscreen: false,
         passthrough: false,
         copy_background: true,
@@ -649,7 +666,11 @@ impl Cache {
     fn model(&mut self, assets: &Assets, path: &str) -> Option<Arc<wallora_formats::mdl::Model>> {
         self.models
             .entry(path.to_string())
-            .or_insert_with(|| assets.get(path).and_then(|b| wallora_formats::mdl::Model::parse(&b).ok()).map(Arc::new))
+            .or_insert_with(|| {
+                let b = assets.get(path)?;
+                let model = wallora_formats::mdl::Model::parse(&b).map_err(|_| assets.issue("model", path, "model unreadable or unsupported")).ok()?;
+                Some(Arc::new(model))
+            })
             .clone()
     }
 }
@@ -712,12 +733,42 @@ fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usi
             None => Err("texture missing".into()),
         }
     };
+    if img.is_err() {
+        let kind = if name.starts_with(crate::assets::VIDEO_FILE) { "video" } else { "texture" };
+        assets.issue(kind, name, "texture or video could not be decoded");
+    }
     let i = img.ok().map(|i| cache.push(i));
     cache.names.insert(name.to_string(), i);
     i
 }
 
 impl Layers {
+    fn ignore(&mut self, index: usize, object: &Object, reason: &'static str) {
+        self.skipped.push((object.name.clone(), reason));
+        if !self.visibility.is_empty() {
+            self.ignored.push((index, reason));
+        }
+    }
+
+    /// Pixel bounds of the geometry supplied to the draw calls, before fragment opacity.
+    pub fn pixel_bounds(&self, cover: Cover, simple: bool) -> Vec<Option<Bounds>> {
+        let mut bounds: Vec<Option<Bounds>> = vec![None; self.visibility.len()];
+        for q in &self.quads {
+            if q.offscreen || (simple && q.passthrough) {
+                continue;
+            }
+            let project = |p| cover.point(p, (self.width, self.height));
+            let next = match &q.sprites {
+                Some(sprites) => Bounds::from_points(sprites.iter().flat_map(|s| s.corners.map(project))),
+                None => Bounds::from_points(q.corners.map(project)),
+            };
+            if let (Some(slot), Some(rect)) = (bounds.get_mut(q.object_index), next) {
+                *slot = Some(slot.map_or(rect, |previous| previous.union(rect)));
+            }
+        }
+        bounds
+    }
+
     /// Layers of `scene` at `time` seconds (video textures show the frame of that time).
     pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, time: f32) -> Self {
         Self::build_with(scene, assets, user, time, &mut Cache::default())
@@ -734,7 +785,12 @@ impl Layers {
             })
             .unwrap_or((1920, 1080));
         let clear = general("clearcolor").and_then(|l| l.vec3(user)).unwrap_or([0.0; 3]);
-        let mut out = Layers { width, height, clear, images: vec![], quads: vec![], skipped: vec![] };
+        let diagnostic = assets.diagnostics_enabled();
+        let mut out = Layers {
+            width, height, clear, images: vec![], quads: vec![], skipped: vec![],
+            visibility: if diagnostic { Vec::with_capacity(scene.objects.len()) } else { Vec::new() },
+            ignored: Vec::new(),
+        };
 
         let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
         // Layers whose result another layer's effect reads: kept even when hidden (a default album
@@ -796,12 +852,19 @@ impl Layers {
 
         // Debugging aid: WALLORA_HIDE=id1,id2 leaves layers out (images, texts and particles).
         let hide = std::env::var("WALLORA_HIDE").unwrap_or_default();
-        for o in &scene.objects {
+        for (index, o) in scene.objects.iter().enumerate() {
+            let (m, visible) = if diagnostic || matches!(o.kind(), ObjectKind::Image | ObjectKind::Text | ObjectKind::Particle) {
+                world(o)
+            } else {
+                ([0.0; 6], false)
+            };
+            if diagnostic {
+                out.visibility.push(visible);
+            }
             if hide.split(',').any(|x| x.trim() == o.id.to_string()) {
                 continue;
             }
             if o.kind() == ObjectKind::Particle {
-                let (m, visible) = world(o);
                 if visible {
                     let overrides = o.instanceoverride.as_ref().and_then(Json::as_object).map(|m| {
                         Json::Object(
@@ -824,39 +887,42 @@ impl Layers {
                         }
                         systems.push(def);
                     } else {
-                        out.skipped.push((o.name.clone(), "particle file missing"));
+                        out.ignore(index, o, "particle file missing");
                     }
                     for (k, def) in systems.into_iter().enumerate() {
                         match particle_layer(o, k, def, overrides.as_ref(), assets, cache, m, time) {
-                            Ok(q) => out.quads.push(q),
-                            Err(why) => out.skipped.push((o.name.clone(), why)),
+                            Ok(mut q) => { q.object_index = index; out.quads.push(q); }
+                            Err(why) => out.ignore(index, o, why),
                         }
                     }
                 }
                 continue;
             }
             if o.kind() == ObjectKind::Text {
-                let (m, visible) = world(o);
                 if visible {
                     match text_layer(o, assets, user, cache, m) {
-                        Ok(q) => out.quads.push(q),
-                        Err(why) => out.skipped.push((o.name.clone(), why)),
+                        Ok(mut q) => { q.object_index = index; out.quads.push(q); }
+                        Err(why) => out.ignore(index, o, why),
                     }
                 }
                 continue;
             }
             if o.kind() != ObjectKind::Image {
                 if o.kind() != ObjectKind::Group {
-                    out.skipped.push((o.name.clone(), "not an image layer yet"));
+                    out.ignore(index, o, match o.kind() {
+                        ObjectKind::Model => "3D model not rendered",
+                        ObjectKind::Sound => "scene sound not played",
+                        ObjectKind::Light => "scene light not rendered",
+                        _ => "object type not rendered",
+                    });
                 }
                 continue;
             }
-            let (m, visible) = world(o);
             if !visible && !read_by_others.contains(&o.id) {
                 continue;
             }
             let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else {
-                out.skipped.push((o.name.clone(), "image model missing"));
+                out.ignore(index, o, "image model missing");
                 continue;
             };
             let Some(pass) = model
@@ -865,7 +931,7 @@ impl Layers {
                 .and_then(|p| assets.json(p))
                 .and_then(|m| m.get("passes")?.get(0).cloned())
             else {
-                out.skipped.push((o.name.clone(), "material missing"));
+                out.ignore(index, o, "material missing");
                 continue;
             };
             let blend = match pass.get("blending").and_then(Json::as_str) {
@@ -880,7 +946,7 @@ impl Layers {
                     WHITE.to_string()
                 }
                 Some(Json::String(s)) if s.starts_with("_rt_") => {
-                    out.skipped.push((o.name.clone(), "uses a render target"));
+                    out.ignore(index, o, "uses a render target");
                     continue;
                 }
                 Some(Json::String(s)) => s.clone(),
@@ -888,7 +954,7 @@ impl Layers {
             };
             let image = load(cache, assets, &tex_name, time);
             let Some(image) = image else {
-                out.skipped.push((o.name.clone(), "texture unreadable (video or missing)"));
+                out.ignore(index, o, "texture unreadable (video or missing)");
                 continue;
             };
             let img = &cache.images[image];
@@ -933,6 +999,7 @@ impl Layers {
             out.quads.push(Quad {
                 name: o.name.clone(),
                 id: o.id,
+                object_index: index,
                 offscreen: !visible,
                 passthrough,
                 copy_background: o.other.get("copybackground").and_then(Json::as_bool).unwrap_or(true),

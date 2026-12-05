@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 use wallora_formats::Package;
+use crate::diagnostics::Resources;
+use std::sync::{Mutex, OnceLock};
 
 pub struct Assets {
     package: Option<Package>,
@@ -12,6 +14,8 @@ pub struct Assets {
     /// The scene's own name when it is not `scene.json` (project `file`, e.g. `gifscene.json`):
     /// `get("scene.json")` returns it.
     scene_file: Option<String>,
+    auto_projection: bool,
+    diagnostics: OnceLock<Mutex<Resources>>,
 }
 
 /// Texture name of a video file played as a texture (`VIDEO_FILE` + absolute path).
@@ -37,9 +41,10 @@ impl Assets {
             (Some(p), vec![])
         };
         dirs.extend(shared);
-        let mut this = Self { package, dirs, virtual_files: Default::default(), scene_file: None };
+        let mut this = Self { package, dirs, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new() };
         if let Some(fixed) = this.get(scene_file).and_then(|b| auto_projection(&b)) {
             this.virtual_files.insert(scene_file.to_string(), fixed);
+            this.auto_projection = true;
         }
         this.scene_file = (scene_file != "scene.json").then(|| scene_file.to_string());
         Ok(this)
@@ -81,7 +86,33 @@ impl Assets {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string().into_bytes()))
         .collect();
-        Self { package: None, dirs: shared.into_iter().collect(), virtual_files, scene_file: None }
+        Self { package: None, dirs: shared.into_iter().collect(), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new() }
+    }
+
+    pub fn enable_diagnostics(&self) {
+        self.diagnostics.get_or_init(Mutex::default);
+    }
+
+    pub fn diagnostics_enabled(&self) -> bool {
+        self.diagnostics.get().is_some()
+    }
+
+    pub fn resources(&self) -> Resources {
+        self.diagnostics.get().map(|log| log.lock().unwrap().clone()).unwrap_or_default()
+    }
+
+    pub fn package_version(&self) -> Option<u32> {
+        self.package.as_ref().map(|p| p.version)
+    }
+
+    pub fn auto_projection(&self) -> bool {
+        self.auto_projection
+    }
+
+    pub(crate) fn issue(&self, kind: &'static str, path: &str, reason: &'static str) {
+        if let Some(log) = self.diagnostics.get() {
+            log.lock().unwrap().issue(kind, path, reason);
+        }
     }
 
     pub fn get(&self, path: &str) -> Option<Cow<'_, [u8]>> {
@@ -89,13 +120,15 @@ impl Assets {
             Some(f) if path == "scene.json" => f.as_str(),
             _ => path,
         };
-        if let Some(b) = self.virtual_files.get(path) {
-            return Some(Cow::Borrowed(b));
+        let data = self.virtual_files.get(path).map(|b| Cow::Borrowed(b.as_slice()))
+            .or_else(|| self.package.as_ref().and_then(|p| p.get(path)).map(Cow::Borrowed))
+            .or_else(|| self.dirs.iter().find_map(|d| std::fs::read(d.join(path)).ok()).map(Cow::Owned));
+        if let Some(log) = self.diagnostics.get()
+            && matches!(std::path::Path::new(path).extension().and_then(|e| e.to_str()), Some("mdl" | "tex" | "json"))
+        {
+            log.lock().unwrap().observe(path, data.as_deref());
         }
-        if let Some(b) = self.package.as_ref().and_then(|p| p.get(path)) {
-            return Some(Cow::Borrowed(b));
-        }
-        self.dirs.iter().find_map(|d| std::fs::read(d.join(path)).ok()).map(Cow::Owned)
+        data
     }
 
     pub fn json(&self, path: &str) -> Option<serde_json::Value> {
