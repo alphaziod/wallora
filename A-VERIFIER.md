@@ -17,7 +17,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟢 | Tous (systemd) | Lancé depuis un terminal, le fond était dans le groupe systemd du terminal : fermer le terminal le tuait (`setsid` n'en sort pas). | Réglé : le lanceur passe par `systemd-run --user --unit=wallora`. |
 | 🟢 | GNOME en conteneur (arch3) | Le Xwayland de mutter n'écoute que sur la socket abstraite `@/tmp/.X11-unix/X0` ; x11rb ne l'essaie pas. | `connect_abstract()` dans wallora-desktop. |
 | 🟡 | GNOME | Fichier d'autorisation `.mutter-Xwaylandauth.*` : emplacement variable selon la distribution (`$XDG_RUNTIME_DIR` ou sous-dossier). | Le lanceur cherche les deux ; vérifier ailleurs. |
-| 🟡 | niri | Fond par layer-shell, testé dans un niri imbriqué seulement. | Tester dans la vraie session niri, avec l'écran tourné. |
+| 🟢 | niri | Fond par layer-shell, testé dans un niri imbriqué seulement. | Testé 2026-12-05 dans la vraie session niri 26.04 (Samsung 1.2 + Predator tourné) : les 2 écrans dessinés, au-dessus du fond de DMS. Lecteur passé en Mailbox et cadence comptée depuis le début de l'image : 27 → 54 i/s sur 麻匪. |
 | 🟡 | KDE Plasma, Hyprland, Sway | layer-shell supporté, jamais testé. | Tester chacun (VM). |
 | 🟡 | Openbox / X11 pur | Fenêtre « bureau » X11 : dépend du gestionnaire de fenêtres et du compositeur (picom). | Tester Openbox + picom, Xfce, i3. |
 | 🟡 | Tous | Écran branché/débranché pendant que le fond tourne : les fenêtres ne sont créées qu'au démarrage. | Suivre les changements d'écrans. |
@@ -28,7 +28,8 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | xwayland-satellite (niri, arch3) | Les fenêtres X11 gardent leur taille et la position 0,0 même en plein écran : impossible de savoir sur quel écran est le jeu. | Contourné : « écran des jeux » = clé `gamescreen` (1, 2…) sinon écran principal de GNOME, sinon tous. Sous niri sans GNOME : pas d'écran principal → tous (à régler). |
 | 🟢 | Tous | Batterie d'une souris sans fil (G903, `scope=Device`) prise pour celle d'un portable. | Réglé : les batteries d'appareils sont ignorées. |
 | 🟢 | GNOME | `_NET_ACTIVE_WINDOW` pointe une fenêtre interne de mutter quand une appli Wayland a le focus. | Réglé : seules les fenêtres de la liste des programmes comptent. |
-| 🟡 | Tous | Jeux Wayland natifs (osu! par ex.) : pas vus comme plein écran. Détectés seulement via GameMode. | Lancer avec `gamemoderun`, ou extension par bureau. |
+| 🟡 | Tous | Jeux Wayland natifs (osu! par ex.) : pas vus comme plein écran. Détectés seulement via GameMode. | Lancer avec `gamemoderun`, ou extension par bureau. 🟢 GNOME (extension) et niri (socket IPC `$NIRI_SOCKET` : fenêtre affichée de l'espace actif dont la tuile remplit l'écran ; vue d'ensemble = le fond tourne). Testé 2026-12-05 : pause puis reprise sur le bon écran. |
+| 🟡 | niri | Pas de position de tuile dans l'IPC de cette version (`tile_pos_in_workspace_view` vide) : « plein écran » = fenêtre active de l'espace affiché + tuile de la taille de l'écran. | Utiliser la position quand niri la donne. |
 | 🟡 | Sans systemd (Void, Alpine, Gentoo OpenRC) | `busctl` absent : GameMode et l'état des écrans GNOME ne sont pas lus (sans erreur visible). | Client D-Bus intégré (zbus) si besoin. |
 | 🟡 | Portables | Batterie lue dans `/sys/class/power_supply`. | Tester sur un portable. |
 
@@ -41,7 +42,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | Tous | Son des fonds réactifs : capture du son système via PipeWire/PulseAudio. | Tester sans PipeWire. |
 | 🟡 | Flatpak | Lecture de `/proc/<gnome-shell>/environ` impossible dans le bac à sable. | Prévoir une permission ou une autre voie. |
 | 🟡 | Tous | Lanceur dans l'appli (`wallora-app --apply DIR` / `--stop`, 2026-12-04) : exige **systemd** (`systemd-run --user`). | Prévoir un lancement détaché sans systemd (Void, Alpine, Gentoo OpenRC). |
-| 🟡 | niri / Sway / Hyprland / KDE | Lanceur : `wallora-wayland` choisi quand GNOME ne tourne pas et que `WAYLAND_DISPLAY` existe. Pas encore testé par ce chemin. | Tester sous niri. |
+| 🟡 | niri / Sway / Hyprland / KDE | Lanceur : `wallora-wayland` choisi quand GNOME ne tourne pas et que `WAYLAND_DISPLAY` existe. | 🟢 niri (2026-12-05). Reste Sway, Hyprland, KDE. Le lecteur suit maintenant les propriétés réglées dans l'appli et l'échelle de rendu, comme sous GNOME. |
 | 🟡 | Tous | Dossier de Wallpaper Engine cherché dans `WALLORA_ASSETS`, puis chaque bibliothèque Steam (`steamapps/common/wallpaper_engine/assets`), puis `~/.local/share/wallora/assets`. Sans lui, seuls les fonds vidéo marchent. | Proposer le téléchargement de WE par steamcmd (`+@sSteamCmdForcePlatformType windows +app_update 431960`). |
 
 

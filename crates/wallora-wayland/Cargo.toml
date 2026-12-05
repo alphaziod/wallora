@@ -10,6 +10,7 @@ raw-window-handle = "0.6"
 smithay-client-toolkit = "0.21.1"
 wallora-audio = { version = "0.1.0", path = "../wallora-audio" }
 wallora-desktop = { version = "0.1.0", path = "../wallora-desktop" }
+wallora-library = { version = "0.1.0", path = "../wallora-library" }
 wallora-render = { version = "0.1.0", path = "../wallora-render" }
 wallora-report = { version = "0.1.0", path = "../wallora-report" }
 wallora-scene = { version = "0.1.0", path = "../wallora-scene" }

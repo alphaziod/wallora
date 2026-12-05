@@ -108,7 +108,12 @@ impl Desktop {
             Self::GnomeX11 { display, auth } => {
                 (view, Some("--desktop"), vec![format!("DISPLAY={display}"), format!("XAUTHORITY={}", auth.display()), "WAYLAND_DISPLAY=".into()])
             }
-            Self::Wayland(w) => (bin("wallora-wayland"), None, vec![format!("WAYLAND_DISPLAY={w}")]),
+            Self::Wayland(w) => {
+                let mut env = vec![format!("WAYLAND_DISPLAY={w}")];
+                // niri tells which windows hide the wallpaper through its IPC socket.
+                env.extend(wallora_desktop::niri::socket().map(|s| format!("NIRI_SOCKET={s}")));
+                (bin("wallora-wayland"), None, env)
+            }
             Self::X11(d) => {
                 let mut env = vec![format!("DISPLAY={d}"), "WAYLAND_DISPLAY=".into()];
                 env.extend(std::env::var("XAUTHORITY").ok().map(|a| format!("XAUTHORITY={a}")));

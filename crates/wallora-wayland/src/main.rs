@@ -3,7 +3,9 @@
 //! Shows a scene wallpaper as the desktop background on Wayland compositors with the layer-shell
 //! protocol (niri, Sway, Hyprland, KDE Plasma…): one background surface per screen, all playing
 //! the same scene. The pointer reaches the wallpaper where no window covers it. Drawing pauses
-//! while a game runs under GameMode (unless --no-pause).
+//! on a screen hidden by a fullscreen window (read from niri's IPC socket under niri; elsewhere
+//! while a game runs under GameMode), unless --no-pause. The wallpaper's properties set in the
+//! app are read at start and followed while it plays.
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use smithay_client_toolkit::{
@@ -73,7 +75,14 @@ struct State {
     assets: &'static Assets,
     base: Scene,
     user: UserValues,
+    /// The wallpaper's own defaults, under the values saved in the app.
+    defaults: UserValues,
+    /// Wallpaper id (its folder name), where the app saves its values.
+    id: String,
+    values_seen: Option<std::time::SystemTime>,
+    values_checked: Instant,
     scene_size: (u32, u32),
+    settings: wallora_desktop::Settings,
     cache: Cache,
     host: Option<wallora_script::Host>,
     audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
@@ -83,8 +92,14 @@ struct State {
     /// The first frame has been shown (announced once in the log).
     shown: bool,
     counted_since: Instant,
-    /// Pauses while a game runs (GameMode); None with --no-pause.
+    /// Playback rules, started once the screens are known; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
+    pause: bool,
+    /// The screens the playback rules know, by output name, in their order.
+    connectors: Vec<String>,
+    /// Frames drawn since the start (the first second is always drawn).
+    drawn: u32,
+    frame_ms: f64,
     paused_since: Option<Instant>,
     diagnostic: LiveReport,
 }
@@ -135,14 +150,61 @@ impl State {
         }
     }
 
+    /// Starts the playback rules once every screen has its name (outputs come after start-up).
+    fn start_playback(&mut self) {
+        if !self.pause || self.playback.is_some() || self.screens.is_empty() {
+            return;
+        }
+        let names: Option<Vec<String>> = self.screens.iter().map(|s| self.output_state.info(&s.output).and_then(|i| i.name)).collect();
+        let Some(names) = names else { return };
+        let settings = self.settings.clone();
+        self.playback = Some(match wallora_desktop::niri::socket() {
+            Some(socket) => wallora_desktop::Playback::start_niri(settings, names.clone(), socket),
+            None => wallora_desktop::Playback::start(settings, Vec::new(), Vec::new()),
+        });
+        self.connectors = names;
+    }
+
+    /// Rereads the user's values when the app changed them (checked twice a second). Scripts are
+    /// started again so that values they read at start-up follow too.
+    fn reload_values(&mut self) {
+        if self.values_checked.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.values_checked = Instant::now();
+        let seen = values_mtime(&self.id);
+        if seen == self.values_seen {
+            return;
+        }
+        self.values_seen = seen;
+        let user = with_saved_values(&self.defaults, &self.id);
+        if user == self.user {
+            return;
+        }
+        self.user = user;
+        println!("properties changed");
+        if self.host.is_some() {
+            let opts = wallora_script::Options { width: self.scene_size.0, height: self.scene_size.1, ..Default::default() };
+            self.host = wallora_script::Host::new(&self.base, &self.user, &opts).unwrap_or_else(|error| {
+                self.diagnostic.scripts(&[error]);
+                None
+            });
+        }
+    }
+
     fn draw(&mut self) {
         let Some(gpu) = self.gpu else { return };
         if self.screens.iter().all(|s| s.config.is_none()) {
             return;
         }
+        self.start_playback();
+        self.reload_values();
         let begin = Instant::now();
-        // While a game runs nothing is drawn, and the wallpaper's time stands still.
-        if self.playback.as_ref().is_some_and(|p| p.all_paused()) {
+        // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
+        // The first second is always drawn, so a wallpaper started behind a fullscreen window
+        // still has a picture (seen in the overview).
+        let warming_up = (self.drawn as f32) < self.settings.fps.clamp(1.0, 60.0);
+        if !warming_up && self.playback.as_ref().is_some_and(|p| p.all_paused()) {
             self.paused_since.get_or_insert(begin);
             self.last = begin;
             return;
@@ -183,14 +245,22 @@ impl State {
         let layers = Layers::build_with(&scene, self.assets, &self.user, time, &mut self.cache);
         let mut outputs = Vec::new();
         let mut gpu_ms = None;
+        let (playback, connectors) = (&self.playback, &self.connectors);
         for s in &mut self.screens {
             let Some(config) = s.config.as_ref() else { continue };
+            // A paused screen keeps its last image.
+            let name = self.output_state.info(&s.output).and_then(|i| i.name);
+            let index = name.and_then(|n| connectors.iter().position(|c| *c == n));
+            if !warming_up && index.is_some_and(|i| playback.as_ref().is_some_and(|p| p.paused(i))) {
+                continue;
+            }
             if let Some(b) = &spectrum {
                 s.renderer.set_audio(b.uniforms());
             }
             s.renderer.set_pointer(pointer);
             let (ww, wh) = (config.width as f32, config.height as f32);
-            let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32);
+            // At most the screen's own resolution (`renderscale` can only lower it).
+            let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
             if let Some(sample) = s.renderer.take_gpu_ms() {
@@ -217,16 +287,35 @@ impl State {
             }
         }
         let screens = self.output_state.outputs().filter_map(|output| ScreenInfo::from_wayland(&self.output_state.info(&output)?)).collect();
+        let cpu_ms = begin.elapsed().as_secs_f64() * 1000.0;
         self.diagnostic.frame(self.assets, gpu, &self.user, DiagnosticFrame {
-            scene, layers, outputs, screens, cpu_ms: begin.elapsed().as_secs_f64() * 1000.0, gpu_ms,
+            scene, layers, outputs, screens, cpu_ms, gpu_ms,
         });
+        self.drawn += 1;
         self.frames += 1;
+        self.frame_ms += cpu_ms;
         if self.counted_since.elapsed() >= Duration::from_secs(10) {
-            println!("{:.0} fps", self.frames as f64 / self.counted_since.elapsed().as_secs_f64());
+            println!("{:.0} fps, {:.1} ms per frame of work", self.frames as f64 / self.counted_since.elapsed().as_secs_f64(), self.frame_ms / self.frames.max(1) as f64);
             self.frames = 0;
+            self.frame_ms = 0.0;
             self.counted_since = Instant::now();
         }
     }
+}
+
+/// The defaults with the user's saved values on top (only for properties the wallpaper has).
+fn with_saved_values(defaults: &UserValues, id: &str) -> UserValues {
+    let mut user = defaults.clone();
+    for (k, v) in wallora_library::load_user_values(id) {
+        if user.contains_key(&k) {
+            user.insert(k, v);
+        }
+    }
+    user
+}
+
+fn values_mtime(id: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(wallora_library::user_values_path(id)).and_then(|m| m.modified()).ok()
 }
 
 /// A point on a screen (logical pixels) as a point of the scene, 0..1 from the top left, through
@@ -256,14 +345,15 @@ impl LayerShellHandler for State {
             format,
             width: w,
             height: h,
-            present_mode: wgpu::PresentMode::Fifo,
+            // Several screens must not wait for each other's refresh one after the other.
+            present_mode: if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo },
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         s.surface.configure(gpu.device(), &config);
-        println!("screen {}×{} (logical {}×{})", w, h, s.logical.0, s.logical.1);
+        println!("screen {}×{} (logical {}×{}), present {:?}", w, h, s.logical.0, s.logical.1, config.present_mode);
         s.config = Some(config);
     }
 }
@@ -360,7 +450,10 @@ fn main() {
     let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
     let base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
-    let user = project.default_values();
+    let defaults = project.default_values();
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let user = with_saved_values(&defaults, &id);
+    let values_seen = values_mtime(&id);
     let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
     let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let scene_size = (dim("width").max(1), dim("height").max(1));
@@ -406,7 +499,12 @@ fn main() {
         assets,
         base,
         user,
+        defaults,
+        id,
+        values_seen,
+        values_checked: now,
         scene_size,
+        settings: settings.clone(),
         cache: Cache::live(),
         host,
         audio,
@@ -415,7 +513,11 @@ fn main() {
         frames: 0,
         shown: false,
         counted_since: now,
-        playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new(), Vec::new())),
+        playback: None,
+        pause: !args.iter().any(|a| a == "--no-pause"),
+        connectors: Vec::new(),
+        drawn: 0,
+        frame_ms: 0.0,
         paused_since: None,
         diagnostic,
     };
@@ -446,8 +548,11 @@ fn main() {
     event_loop
         .handle()
         .insert_source(Timer::from_duration(period(&state)), move |_, _, state: &mut State| {
+            // The next frame is counted from the start of this one, so the drawing time is not
+            // added to every period (60 i/s asked gave 27).
+            let started = Instant::now();
             state.draw();
-            TimeoutAction::ToDuration(period(state))
+            TimeoutAction::ToInstant(started + period(state))
         })
         .expect("timer");
     while !wallora_report::shutdown_requested() {

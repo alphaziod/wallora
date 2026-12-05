@@ -3051,6 +3051,7 @@ dependencies = [
  "smithay-client-toolkit 0.21.1",
  "wallora-audio",
  "wallora-desktop",
+ "wallora-library",
  "wallora-render",
  "wallora-report",
  "wallora-scene",

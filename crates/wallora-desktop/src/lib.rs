@@ -12,9 +12,11 @@
 //! - the computer runs on battery: the "battery" rule.
 //!
 //! Wayland windows cannot be seen by other programs, so a maximized Wayland window does not
-//! pause the wallpaper (fullscreen Wayland games do, through GameMode).
+//! pause the wallpaper (fullscreen Wayland games do, through GameMode), except where the
+//! desktop tells: GNOME with the Wallora extension, and niri through its IPC socket.
 
 pub mod gnome;
+pub mod niri;
 pub mod session;
 pub mod settings;
 
@@ -327,6 +329,16 @@ impl Playback {
     /// `connectors`: under GNOME with the Wallora extension, the screens by connector name;
     /// the extension then reports every window (Wayland ones too) instead of X11.
     pub fn start(settings: Settings, screens: Vec<Rect>, connectors: Vec<String>) -> Self {
+        Self::start_with(settings, screens, connectors, None)
+    }
+
+    /// Under niri: the windows are read from niri's IPC socket; `connectors` are the screens by
+    /// output name (DP-1…), in the order the player draws them.
+    pub fn start_niri(settings: Settings, connectors: Vec<String>, socket: String) -> Self {
+        Self::start_with(settings, Vec::new(), connectors, Some(socket))
+    }
+
+    fn start_with(settings: Settings, screens: Vec<Rect>, connectors: Vec<String>, niri_socket: Option<String>) -> Self {
         let n = screens.len().max(connectors.len()).max(1);
         let paused = Arc::new(Mutex::new(vec![false; n]));
         let any = Arc::new(AtomicBool::new(false));
@@ -335,7 +347,7 @@ impl Playback {
             let mut x11 = X11Windows::connect(None);
             let mut satellites: Vec<(String, Option<X11Windows>)> = Vec::new();
             let mut tick = 0u32;
-            let bus = gnome::bus();
+            let bus = if niri_socket.is_some() { None } else { gnome::bus() };
             // Where games of unknown screen are: the user's choice, else GNOME's main screen.
             let gnome_screens = bus.as_deref().and_then(gnome::screens).unwrap_or_default();
             let game_screen = settings.game_screen.filter(|&i| i < n).or_else(|| {
@@ -353,8 +365,12 @@ impl Playback {
             loop {
                 let mut reasons: Vec<(Option<usize>, Action, String)> = Vec::new();
                 let mut seen_apps: Vec<(SeenApp, bool)> = Vec::new();
-                // GNOME with the Wallora extension: every window, on its screen.
-                let shell = if connectors.is_empty() { None } else { bus.as_deref().and_then(|b| gnome::shell_windows(b, &gnome_screens)) };
+                // GNOME with the Wallora extension, or niri: every window, on its screen.
+                let shell = match &niri_socket {
+                    _ if connectors.is_empty() => None,
+                    Some(socket) => niri::state(socket),
+                    None => bus.as_deref().and_then(|b| gnome::shell_windows(b, &gnome_screens)),
+                };
                 // GameMode only says a game runs, not whether it shows: used only when the windows
                 // themselves cannot be seen. With the extension, a game minimized or left with
                 // Alt+Tab no longer keeps the wallpaper paused.
@@ -362,7 +378,12 @@ impl Playback {
                     reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
                 if told_extension != Some(shell.is_some()) && !connectors.is_empty() {
-                    println!("{}", if shell.is_some() { "windows seen through the Wallora GNOME extension" } else { "Wallora GNOME extension not answering: X11 windows only" });
+                    let (seen, blind) = if niri_socket.is_some() {
+                        ("windows seen through niri", "niri not answering: GameMode and X11 windows only")
+                    } else {
+                        ("windows seen through the Wallora GNOME extension", "Wallora GNOME extension not answering: X11 windows only")
+                    };
+                    println!("{}", if shell.is_some() { seen } else { blind });
                     told_extension = Some(shell.is_some());
                 }
                 if let Some(state) = &shell {
