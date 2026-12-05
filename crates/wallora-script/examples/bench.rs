@@ -13,9 +13,21 @@ fn main() {
     let mut times = Vec::new();
     for f in 0..frames {
         let mut s = scene.clone();
+        // WALLORA_BENCH_CLICK=x,y: left button pressed at frame 20, released at frame 24 (scene pixels from the top left).
+        if let Some((x, y)) = std::env::var("WALLORA_BENCH_CLICK").ok().and_then(|v| { let (a, b) = v.split_once(',')?; Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)) }) {
+            host.set_pointer([x, y], [x, 1080.0 - y], (20..24).contains(&f), false);
+        }
         let t = Instant::now();
         let out = host.step(&mut s, 1.0 / 60.0);
         times.push(t.elapsed().as_secs_f64() * 1e3);
+        if std::env::var_os("WALLORA_BENCH_CLICK").is_some() && (f == 19 || f == 30) {
+            let r: Vec<String> = s.objects.iter().flat_map(|o| o.effects.iter().enumerate().map(move |(ei, e)| (o.name.clone(), ei, e)))
+                .flat_map(|(n, ei, e)| e.scripted_materials.iter().map(move |(mi, m)| (n.clone(), ei, *mi, m)))
+                .map(|(n, ei, mi, m)| format!("{n}/{ei}/{mi}: t={} tap={} r0={},{},{},{}", m.get("uTime").map_or("-".into(), |v| v.to_string()), m.get("uHasTap").map_or("-".into(), |v| v.to_string()),
+                    m.get("r0_0").map_or("-".into(), |v| v.to_string()), m.get("r0_1").map_or("-".into(), |v| v.to_string()), m.get("r0_2").map_or("-".into(), |v| v.to_string()), m.get("r0_3").map_or("-".into(), |v| v.to_string())))
+                .collect();
+            println!("frame {f}: {r:?}");
+        }
         if f + 1 == frames {
             for l in &s.script_layers {
                 let sh: Vec<String> = l.shapes.iter().map(|x| format!("{} {:?} v{} i{}", x.material, x.format, x.vertices.len(), x.indices.len())).collect();
