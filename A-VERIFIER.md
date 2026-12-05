@@ -44,3 +44,9 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | niri / Sway / Hyprland / KDE | Lanceur : `wallora-wayland` choisi quand GNOME ne tourne pas et que `WAYLAND_DISPLAY` existe. Pas encore testé par ce chemin. | Tester sous niri. |
 | 🟡 | Tous | Dossier de Wallpaper Engine cherché dans `WALLORA_ASSETS`, puis chaque bibliothèque Steam (`steamapps/common/wallpaper_engine/assets`), puis `~/.local/share/wallora/assets`. Sans lui, seuls les fonds vidéo marchent. | Proposer le téléchargement de WE par steamcmd (`+@sSteamCmdForcePlatformType windows +app_update 431960`). |
 
+
+## Textes (2026-12-05)
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🟡 | Tous | Règle d'ancrage des textes changée pour tous (bord du texte sur l'origine, marge dehors, retour à la ligne `maxwidth`). Validée au pixel sur 麻匪 seulement. | Revérifier l'horloge de Tree Light et 2-3 fonds avec textes alignés à droite/en bas. |
+| 🟡 | Tous | Son : échelle linéaire calée sur les scripts du corpus, pas lue dans WE. | Mesure réelle dans WE (Windows/Wine) un jour. |
