@@ -45,8 +45,9 @@ Programmes : `wallora-app` (bibliothèque et réglages), `wallora-view` (lecteur
 ## Base de test (testeurs)
 
 `tools/download-test-base.sh` télécharge les fonds qui servent à vérifier le moteur (188, 3,2 Go, plus
-53 en option choisis par le développeur, 2,9 Go ; tous classés « Everyone »). Il faut un compte Steam (sans compte, Steam refuse) ; Wallpaper Engine installé est conseillé, car les
-fonds « scène » utilisent ses fichiers communs ; le script installe steamcmd (l'outil de Valve) s'il manque, et ton mot de passe
+53 en option choisis par le développeur, 2,9 Go ; tous classés « Everyone »). Il faut un compte Steam qui possède la licence Wallpaper Engine (Steam l'exige ; sans compte, refusé),
+mais pas besoin de l'installer ni de le lancer : le script récupère aussi ses fichiers communs par steamcmd
+s'ils manquent ; le script installe steamcmd (l'outil de Valve) s'il manque, et ton mot de passe
 se tape dans steamcmd, jamais dans le script. Ensuite, choisis « Base de test » en haut de la bibliothèque.
 `--uninstall` l'enlève, `--help` liste les options.
 

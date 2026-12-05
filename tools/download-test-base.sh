@@ -102,10 +102,10 @@ t "plus, si tu veux, la sélection du développeur : $dev_n fonds ($(mb dev) Go)
 t "Ils iront dans : $DEST" "They go to: $DEST"
 
 say "Ce qu'il faut" "What you need"
-t "1. Un compte Steam (sans compte, Steam refuse le téléchargement : vérifié)." \
-  "1. A Steam account (without one, Steam refuses the download: checked)."
-t "   Wallpaper Engine installé est conseillé : ses fichiers communs (shaders) servent aux fonds « scène » ; sans eux, seuls les fonds vidéo s'affichent." \
-  "   Wallpaper Engine installed is advised: its shared files (shaders) are used by \"scene\" wallpapers; without them only video wallpapers show."
+t "1. Un compte Steam qui possède la licence Wallpaper Engine (Steam l'exige pour le Workshop ; sans compte, refusé : vérifié)." \
+  "1. A Steam account that owns a Wallpaper Engine licence (Steam requires it for the Workshop; anonymous is refused: checked)."
+t "   Pas besoin de l'installer ni de le lancer : si ses fichiers communs manquent, ce script les récupère aussi par steamcmd." \
+  "   No need to install or run it: if its shared files are missing, this script fetches them through steamcmd too."
 t "2. steamcmd, l'outil de téléchargement officiel de Valve (installé ci-dessous si absent)." \
   "2. steamcmd, Valve's official download tool (installed below if missing)."
 t "3. curl ou wget, et tar (presque toujours déjà là)." "3. curl or wget, and tar (almost always there already)."
@@ -113,8 +113,8 @@ found_assets=0
 for a in "${WALLORA_ASSETS:-}" "$DATA/assets" "$HOME/.local/share/Steam/steamapps/common/wallpaper_engine/assets" "$HOME/.steam/steam/steamapps/common/wallpaper_engine/assets"; do
 	[ -n "$a" ] && [ -d "$a/shaders" ] && { found_assets=1; break; }
 done
-[ "$found_assets" = 1 ] || t "⚠ Fichiers de Wallpaper Engine introuvables sur ce PC : les fonds « scène » de la base resteront noirs ou incomplets dans Wallora." \
-	"⚠ Wallpaper Engine's files not found on this PC: the base's \"scene\" wallpapers will stay black or incomplete in Wallora."
+[ "$found_assets" = 1 ] || t "Fichiers communs de Wallpaper Engine absents de ce PC : ils seront téléchargés après la connexion (~1 Go)." \
+	"Wallpaper Engine's shared files are not on this PC: they will be downloaded after the login (~1 GB)."
 ask "On continue ?" "Continue?" o || exit 0
 
 # ---- steamcmd ----
@@ -167,6 +167,24 @@ fi
 logged_in || fail "La connexion n'a pas abouti. Relance le script et vérifie le compte, le mot de passe et le code Steam Guard." \
 	        "The login did not succeed. Run the script again and check the account, password and Steam Guard code."
 t "Connecté ✓" "Logged in ✓"
+
+# ---- Wallpaper Engine's shared files (shaders, materials) for scene wallpapers ----
+# The Windows build's files, through the account's licence; Wallpaper Engine itself never runs.
+if [ "$found_assets" = 0 ]; then
+	say "Fichiers communs de Wallpaper Engine (~1 Go)" "Wallpaper Engine's shared files (~1 GB)"
+	if ask "Les télécharger maintenant ? (sans eux, seuls les fonds vidéo s'affichent)" "Download them now? (without them only video wallpapers show)" o; then
+		WE="$DATA/wallpaper_engine"
+		scmd +@sSteamCmdForcePlatformType windows +force_install_dir "$WE" +login "$ACCOUNT" +app_update "$APP" validate +quit 2>&1 \
+			| sed -u 's/\x1b\[[0-9;]*m//g' | grep --line-buffered -o -E "Success! App '$APP'[^.]*|ERROR![^.]*|Update state[^,]*, progress: [0-9.]+" | uniq
+		if [ -d "$WE/assets/shaders" ]; then
+			[ -e "$DATA/assets" ] || ln -s "$WE/assets" "$DATA/assets"
+			t "Fichiers communs installés ✓ ($WE)" "Shared files installed ✓ ($WE)"
+		else
+			t "⚠ Échec : ce compte n'a sans doute pas la licence Wallpaper Engine. Les fonds « scène » resteront noirs." \
+			  "⚠ Failed: this account probably has no Wallpaper Engine licence. Scene wallpapers will stay black."
+		fi
+	fi
+fi
 
 # ---- what to download ----
 if [ -z "$DEV" ]; then
