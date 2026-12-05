@@ -9,6 +9,7 @@
 mod account;
 mod browse;
 mod collections;
+mod filters;
 mod launch;
 mod props;
 mod settings;
@@ -62,6 +63,12 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-inspector-thumb { border-radius: 6px; background: #08090b; }
 .wallora-panel { padding: 22px; border-radius: 12px; background: #131418; border: 1px solid #1f2126; }
 .wallora-tabs { font-weight: 600; }
+.wallora-filters { background: #0f1013; border-right: 1px solid #1f2126; }
+.wallora-filter-title { font-weight: 650; }
+.wallora-filter-group { padding: 4px 0; border-bottom: 1px solid #1a1c20; }
+.wallora-filters checkbutton { padding: 2px 0; min-height: 22px; }
+.wallora-filters checkbutton label { font-size: 0.93em; }
+.wallora-filters button.caption { padding: 2px 8px; min-height: 22px; }
 ";
 
 fn main() -> glib::ExitCode {

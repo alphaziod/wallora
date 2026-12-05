@@ -31,8 +31,11 @@ audio visualisers and user settings.
   and Wallora never stores it; steamcmd keeps the session key Steam gives it, in a folder only
   your user account can read, so later downloads do not ask again. "Log out" erases it. When
   steamcmd is missing, the page gives the install commands for your distribution.
-- **Workshop tab**: next to the library, in the same layout. Search, trends, newest, most
-  subscribed, by type, page by page, with
+- **Workshop tab**: next to the library, in the same layout, with Wallpaper Engine's own
+  filters in a side panel: show only (approved, audio responsive, customizable, HDR…), type,
+  category, age rating, resolution and genre. Orders: popular today, this week, this month or
+  this year, newest, last updated, most subscribed, top rated. Filters are remembered. Search
+  page by page, with
   previews; subscribe, download or file a wallpaper in a collection from there. Needs the Steam
   client running. Only the start of each animated preview is fetched (128 KB at most).
 - **Collections**: your own named sets of wallpapers, picked from the library menu. Right-click

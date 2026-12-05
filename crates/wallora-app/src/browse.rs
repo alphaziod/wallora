@@ -8,6 +8,7 @@
 
 use crate::collections;
 use crate::settings;
+use crate::filters::{self, Filter};
 use crate::steam::{self, Failure};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -19,12 +20,6 @@ use std::time::Duration;
 use wallora_library::Rating;
 use wallora_library::steam::{self as workshop, WorkshopItem, WorkshopPage};
 
-/// The orders offered, as the menu shows them and as `wallora-steam browse` names them.
-const SORTS: [(&str, &str); 5] = [("Tendances", "trend"), ("Plus récents", "recent"), ("Plus d'abonnés", "subscribed"), ("Mis à jour", "updated"), ("Mieux notés", "votes")];
-/// The types offered and the Workshop tag of each (none: every type Wallora can play).
-const KINDS: [(&str, Option<&str>); 3] = [("Scènes et vidéos", None), ("Scènes", Some("Scene")), ("Vidéos", Some("Video"))];
-/// Types Wallora cannot play: never listed.
-const UNPLAYABLE: [&str; 2] = ["Web", "Application"];
 /// How much of a preview is fetched first. Most previews are animated GIFs of about a megabyte;
 /// their first picture, the only one a card shows, sits in the first tens of kilobytes.
 const PREVIEW_START: u64 = 128 * 1024;
@@ -64,7 +59,8 @@ struct Widgets {
     root: gtk::Stack,
     search: gtk::SearchEntry,
     sort: gtk::DropDown,
-    kind: gtk::DropDown,
+    /// "Filtres", with the number of boxes that differ from the defaults.
+    filters: gtk::ToggleButton,
     status: gtk::Label,
     flow: gtk::FlowBox,
     previous: gtk::Button,
@@ -83,24 +79,6 @@ struct Widgets {
     note: gtk::Label,
 }
 
-/// The arguments of `wallora-steam browse` for what the window shows.
-fn request(sort: usize, kind: usize, text: &str, page: u32, hide_mature: bool) -> Vec<String> {
-    let mut args = vec!["browse".to_owned(), SORTS.get(sort).map_or("trend", |s| s.1).to_owned(), page.max(1).to_string()];
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !text.is_empty() {
-        args.push(format!("text={text}"));
-    }
-    if let Some(tag) = KINDS.get(kind).and_then(|k| k.1) {
-        args.push(format!("tag={tag}"));
-    }
-    // Every wallpaper of the Workshop carries its author's age rating as a tag.
-    if hide_mature {
-        args.push("tag=Everyone".to_owned());
-    }
-    args.extend(UNPLAYABLE.iter().map(|t| format!("not={t}")));
-    args
-}
-
 /// "2 713 554": a count with its thousands apart (narrow no-break spaces).
 fn thousands(n: u32) -> String {
     let digits = n.to_string();
@@ -117,7 +95,7 @@ fn thousands(n: u32) -> String {
 /// The line under a title: the tags that tell what the wallpaper is (not its size or approval).
 fn tag_line(item: &WorkshopItem) -> String {
     let dull = ["Wallpaper", "Approved", "Everyone", "Questionable", "Mature", "Customizable", "Audio responsive"];
-    let mut tags: Vec<&str> = item.tags.iter().map(String::as_str).filter(|t| !dull.contains(t) && !t.contains(" x ") && !t.contains("resolution")).take(4).collect();
+    let mut tags: Vec<&str> = item.tags.iter().map(String::as_str).filter(|t| !dull.contains(t) && !t.contains(" x ") && !t.contains("resolution") && !t.contains("Definition")).take(4).map(|t| filters::label(t).unwrap_or(t)).collect();
     if item.rating() != Rating::Everyone {
         tags.push(item.rating().label());
     }
@@ -218,16 +196,22 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     }));
 
     // --- what to list: the same row as the library ---
+    let filter = Rc::new(RefCell::new(Filter::from_settings(&settings::load())));
     let search = gtk::SearchEntry::builder().placeholder_text("Rechercher dans le Workshop").hexpand(true).search_delay(700).build();
-    let sort = gtk::DropDown::from_strings(&SORTS.map(|s| s.0));
-    let kind = gtk::DropDown::from_strings(&KINDS.map(|k| k.0));
+    let sort = gtk::DropDown::from_strings(&filters::SORTS.map(|s| s.0));
+    sort.set_selected(filter.borrow().sort as u32);
+    sort.set_tooltip_text(Some("Ordre de la liste"));
+    let filters_shown = settings::load().get("workshopfilterpanel").and_then(|v| v.as_bool()).unwrap_or(true);
+    let filters_button = gtk::ToggleButton::builder().active(filters_shown).tooltip_text("Afficher ou cacher les filtres").build();
     let subscriptions = gtk::Button::builder().label("Abonnements").tooltip_text("Tes abonnements Steam, les collections du Workshop et les téléchargements").build();
     let account = gtk::Button::builder().label("Compte Steam").tooltip_text("Connexion à Steam pour télécharger").build();
     let controls = gtk::Box::builder().spacing(12).margin_top(10).margin_start(12).margin_end(12).build();
     controls.append(&gtk::Label::builder().label("Workshop").css_classes(["title-2"]).build());
+    controls.append(&filters_button);
     controls.append(&search);
     controls.append(&sort);
-    controls.append(&kind);
+    // What follows is about the account, not about the list: set apart.
+    controls.append(&gtk::Separator::builder().orientation(gtk::Orientation::Vertical).margin_top(6).margin_bottom(6).build());
     controls.append(&subscriptions);
     controls.append(&account);
     let status = gtk::Label::builder().xalign(0.0).wrap(true).margin_start(12).margin_end(12).margin_top(6).css_classes(["dim-label", "caption"]).build();
@@ -254,7 +238,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         root: gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build(),
         search,
         sort,
-        kind,
+        filters: filters_button,
         status,
         flow,
         previous: gtk::Button::builder().label("Page précédente").build(),
@@ -283,11 +267,18 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     pager.append(&w.previous);
     pager.append(&w.page);
     pager.append(&w.next);
+    // Filters on the left, the grid and its pages next to them.
+    let filters_place = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideRight).reveal_child(w.filters.is_active()).build();
+    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+    list.append(&scroller);
+    list.append(&pager);
+    let body = gtk::Box::builder().vexpand(true).margin_top(8).build();
+    body.append(&filters_place);
+    body.append(&list);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&controls);
     content.append(&w.status);
-    content.append(&scroller);
-    content.append(&pager);
+    content.append(&body);
     w.side.set_content(Some(&content));
     w.side.set_sidebar(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&panel).build()));
     w.root.add_named(&w.side, Some("grid"));
@@ -306,12 +297,12 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     // --- behaviour ---
     // Asks Steam for the page on screen.
     let load: Rc<dyn Fn()> = {
-        let (w, state) = (w.clone(), state.clone());
+        let (w, state, filter) = (w.clone(), state.clone(), filter.clone());
         Rc::new(move || {
             let (args, id) = {
                 let mut s = state.borrow_mut();
                 s.request += 1;
-                (request(w.sort.selected() as usize, w.kind.selected() as usize, &w.search.text(), s.page, s.hide_mature), s.request)
+                (filter.borrow().args(&w.search.text(), s.page, s.hide_mature), s.request)
             };
             w.status.set_label("Question posée à Steam…");
             w.previous.set_sensitive(false);
@@ -346,12 +337,43 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         w.search.connect_search_changed(move |_| restart());
     }
     {
-        let restart = restart.clone();
-        w.sort.connect_selected_notify(move |_| restart());
+        let (restart, filter) = (restart.clone(), filter.clone());
+        w.sort.connect_selected_notify(move |sort| {
+            filter.borrow_mut().sort = sort.selected() as usize;
+            filter.borrow().save();
+            restart();
+        });
     }
     {
+        // The filters panel. Several boxes ticked in a row make one question to Steam, not one each.
+        let show_count = {
+            let (w, filter) = (w.clone(), filter.clone());
+            move || {
+                let changes = filter.borrow().changes();
+                w.filters.set_label(&if changes == 0 { "Filtres".to_owned() } else { format!("Filtres ({changes})") });
+            }
+        };
+        show_count();
+        let waiting = Rc::new(std::cell::Cell::new(0u64));
         let restart = restart.clone();
-        w.kind.connect_selected_notify(move |_| restart());
+        let hide_mature = state.borrow().hide_mature;
+        filters_place.set_child(Some(&filters::panel(&filter, hide_mature, move || {
+            show_count();
+            let turn = waiting.get() + 1;
+            waiting.set(turn);
+            let (waiting, restart) = (waiting.clone(), restart.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(450), move || {
+                if waiting.get() == turn {
+                    restart();
+                }
+            });
+        })));
+        w.filters.connect_toggled(move |button| {
+            filters_place.set_reveal_child(button.is_active());
+            let mut cfg = settings::load();
+            cfg.insert("workshopfilterpanel".into(), button.is_active().into());
+            settings::save(&cfg);
+        });
     }
     for (button, step) in [(&w.previous, -1i64), (&w.next, 1)] {
         let (state, load) = (state.clone(), load.clone());
@@ -501,7 +523,7 @@ fn show_picked(w: &Widgets, s: &State) {
     w.side.set_show_sidebar(true);
     show_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
     w.title.set_label(&item.title);
-    w.tags.set_label(&item.tags.join(" · "));
+    w.tags.set_label(&item.tags.iter().map(|t| filters::label(t).unwrap_or(t)).collect::<Vec<_>>().join(" · "));
     // The download folder is looked at again: a download may have ended since the window opened.
     let here = s.present.contains(&item.id) || wallora_library::wallora_workshop_dir().join(&item.id).is_dir();
     let subscribed = s.subscribed.contains(&item.id);
@@ -562,17 +584,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests() {
-        // Trends, every playable type, mature hidden: only wallpapers rated for everyone.
-        assert_eq!(request(0, 0, "", 1, true), ["browse", "trend", "1", "tag=Everyone", "not=Web", "not=Application"]);
-        // A search among scenes, third page, mature shown.
-        assert_eq!(request(2, 1, "  night   city ", 3, false), ["browse", "subscribed", "3", "text=night city", "tag=Scene", "not=Web", "not=Application"]);
-        assert_eq!(request(1, 2, "", 0, false), ["browse", "recent", "1", "tag=Video", "not=Web", "not=Application"]);
-        // Out of range (never from the menus): the first entries.
-        assert_eq!(request(99, 99, "", 2, false), ["browse", "trend", "2", "not=Web", "not=Application"]);
-    }
-
-    #[test]
     fn sentences() {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
@@ -586,9 +597,9 @@ mod tests {
     #[test]
     fn tags_under_a_card() {
         let item = |tags: &[&str]| WorkshopItem { id: "1".into(), collection: false, children: 0, tags: tags.iter().map(|t| t.to_string()).collect(), title: "T".into() };
-        assert_eq!(tag_line(&item(&["Scene", "Anime", "Wallpaper", "Audio responsive", "Customizable", "3840 x 2160", "Puppet Warp", "Everyone", "Approved"])), "Scene · Anime · Puppet Warp");
-        assert_eq!(tag_line(&item(&["Video", "Dynamic resolution", "Mature"])), "Video · Mature");
-        assert_eq!(tag_line(&item(&["Scene", "Questionable"])), "Scene · Sensible");
+        assert_eq!(tag_line(&item(&["Scene", "Anime", "Wallpaper", "Audio responsive", "Customizable", "3840 x 2160", "Puppet Warp", "Everyone", "Approved"])), "Scène · Anime · Personnage animé");
+        assert_eq!(tag_line(&item(&["Video", "Dynamic resolution", "Ultrawide Standard Definition", "Sci-Fi", "Mature"])), "Vidéo · Science-fiction · Mature");
+        assert_eq!(tag_line(&item(&["Scene", "Questionable"])), "Scène · Sensible");
         assert_eq!(tag_line(&item(&[])), "");
     }
 

@@ -6,7 +6,7 @@
 //! wallora-steam unsubscribe <id>…    ok <id>  |  fail <id> <reason>
 //! wallora-steam details <id>…        item <id> <kind> <children> <tags> <title>      (tab-separated)
 //! wallora-steam collection <id>      collection <id> <title>, then one "item …" line per wallpaper in it
-//! wallora-steam browse <sort> <page> [text=…] [tag=…]… [not=…]…
+//! wallora-steam browse <sort> <page> [text=…] [tag=…]… [not=…]… [days=N]
 //!                                    total <n>, then per wallpaper an "item …" line and "preview <id> <url>"
 //!                                    sort: trend | recent | subscribed | updated | votes ; pages start at 1
 //! ```
@@ -82,6 +82,8 @@ struct Browse {
     /// Tags every wallpaper listed must have, and tags none may have.
     tags: Vec<String>,
     not: Vec<String>,
+    /// For the trend order: over how many days (1 to 365) popularity is counted.
+    days: u32,
 }
 
 impl Browse {
@@ -96,7 +98,7 @@ impl Browse {
             _ => return None,
         };
         let page = page.parse().ok().filter(|p| *p >= 1)?;
-        let mut browse = Browse { sort, page, text: String::new(), tags: Vec::new(), not: Vec::new() };
+        let mut browse = Browse { sort, page, text: String::new(), tags: Vec::new(), not: Vec::new(), days: 7 };
         for filter in filters {
             let (key, value) = filter.split_once('=')?;
             // Steam takes these as C strings: no NUL inside, and an empty one filters nothing.
@@ -107,6 +109,7 @@ impl Browse {
                 "text" => browse.text = value.to_owned(),
                 "tag" => browse.tags.push(value.to_owned()),
                 "not" => browse.not.push(value.to_owned()),
+                "days" => browse.days = value.parse().ok().filter(|d| (1..=365).contains(d))?,
                 _ => return None,
             }
         }
@@ -331,7 +334,7 @@ fn browse(client: &Client<ClientManager>, single: &SingleClient<ClientManager>, 
             return SOME_FAILED;
         }
     };
-    let mut query = if what.sort == Sort::Trend && what.text.is_empty() { query.set_ranked_by_trend_days(7) } else { query };
+    let mut query = if what.sort == Sort::Trend && what.text.is_empty() { query.set_ranked_by_trend_days(what.days) } else { query };
     if !what.text.is_empty() {
         query = query.set_search_text(&what.text);
     }
@@ -396,10 +399,23 @@ mod tests {
         }
     }
 
+    fn plain_days(list: &[&str]) -> Option<u32> {
+        match Command::parse(&args(list)) {
+            Some(Command::Browse(b)) => Some(b.days),
+            _ => None,
+        }
+    }
+
     #[test]
     fn browsing() {
         let Some(Command::Browse(b)) = Command::parse(&args(&["browse", "trend", "2", "text=night city", "tag=Scene", "tag=Everyone", "not=Mature"])) else { panic!("not parsed") };
-        assert_eq!(b, Browse { sort: Sort::Trend, page: 2, text: "night city".into(), tags: vec!["Scene".into(), "Everyone".into()], not: vec!["Mature".into()] });
+        assert_eq!(b, Browse { sort: Sort::Trend, page: 2, text: "night city".into(), tags: vec!["Scene".into(), "Everyone".into()], not: vec!["Mature".into()], days: 7 });
+        assert_eq!(plain_days(&["browse", "trend", "1", "days=365"]), Some(365));
+        assert_eq!(plain_days(&["browse", "trend", "1", "days=1"]), Some(1));
+        // Out of what Steam accepts.
+        for wrong in ["days=0", "days=366", "days=week"] {
+            assert_eq!(plain_days(&["browse", "trend", "1", wrong]), None, "{wrong}");
+        }
         // Words typed: ranked by how well they match, unless another order is asked.
         assert!(matches!(b.query_type(), UGCQueryType::RankedByTextSearch));
         let plain = |sort: &str| match Command::parse(&args(&["browse", sort, "1"])) {

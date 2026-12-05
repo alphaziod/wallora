@@ -32,8 +32,11 @@ scripts, visualiseurs audio et réglages.
   Steam lui remet, dans un dossier que seul ton compte utilisateur peut lire : les
   téléchargements suivants ne le redemandent plus. « Se déconnecter » l'efface. Si steamcmd
   manque, la page donne les commandes d'installation pour ta distribution.
-- **Onglet Workshop** : à côté de la bibliothèque, avec la même présentation. Recherche,
-  tendances, nouveautés, plus d'abonnés, par type, page
+- **Onglet Workshop** : à côté de la bibliothèque, avec la même présentation et les filtres
+  de Wallpaper Engine dans un panneau latéral : afficher seulement (approuvés, réactifs au son,
+  personnalisables, HDR…), type, catégorie, classement d'âge, résolution et genre. Ordres :
+  populaires aujourd'hui, cette semaine, ce mois ou cette année, plus récents, mis à jour,
+  plus d'abonnés, mieux notés. Les filtres sont gardés. Recherche page
   par page, avec les aperçus ; s'abonner, télécharger ou ranger un fond dans une collection
   depuis cette page. Il faut le client Steam lancé. Seul le début de chaque aperçu animé est
   téléchargé (128 Ko au plus).
