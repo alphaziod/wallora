@@ -309,15 +309,29 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
         valign: crate::text::Align::vertical(other(o, "verticalalign", user).as_ref().and_then(Json::as_str).unwrap_or("center")),
         shadow,
         fit: !other(o, "limitwidth", user).and_then(|v| v.as_bool()).unwrap_or(false),
+        max_width: other(o, "limitwidth", user)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            .then(|| other_f32(o, "maxwidth", user, 0.0))
+            .filter(|w| *w > 0.0),
+        max_rows: other(o, "limitrows", user)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            .then(|| other_f32(o, "maxrows", user, 0.0).round() as usize)
+            .filter(|r| *r > 0),
+        ellipsis: other(o, "limituseellipsis", user).and_then(|v| v.as_bool()).unwrap_or(false),
     };
     // Rasterised once per distinct text (a clock changes once a minute).
     let key = format!(
-        "{font_name}|{text}|{}|{size:?}|{padding}|{:?}|{:?}|{}|{}",
+        "{font_name}|{text}|{}|{size:?}|{padding}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}",
         layout.points,
         layout.halign,
         layout.valign,
         layout.shadow.as_ref().map(|s| format!("{:?}{:?}{}{}", s.color, s.offset, s.opacity, s.size)).unwrap_or_default(),
-        layout.fit
+        layout.fit,
+        layout.max_width,
+        layout.max_rows,
+        layout.ellipsis
     );
     let image = match cache.texts.get(&key) {
         Some(&i) => i,
@@ -332,9 +346,11 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
     };
     let (w, h) = (cache.images[image].width, cache.images[image].height);
     let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
-    // A fitted text is anchored at the origin by its alignment (scene y goes up: a text aligned
-    // to its top hangs below the origin).
-    let (dx, dy) = if layout.fit { (layout.halign.anchor(w as f32), -layout.valign.anchor(h as f32)) } else { (0.0, 0.0) };
+    // Every text, boxed (`limitwidth`) or not, is anchored at the origin by its alignment
+    // (scene y goes up: a text aligned to its top hangs below the origin), so a longer text
+    // grows away from that edge. Checked on 2938612768: its top-left title box at (1360, 1360)
+    // then sits 48 pixels inside its card on both sides; centred on the origin it overflowed.
+    let (dx, dy) = (layout.halign.anchor(w as f32), -layout.valign.anchor(h as f32));
     // The shift goes into the transform itself: materials place the quad from it, not from the corners.
     let m = mul(&m, &[1.0, 0.0, 0.0, 1.0, dx, dy]);
     let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];

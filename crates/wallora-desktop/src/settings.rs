@@ -57,8 +57,22 @@ pub enum PostProcessing {
     Ultra,
 }
 
-/// The quality presets, slowest first (Wallpaper Engine's four, then Wallora's `max`).
-pub const PRESETS: [&str; 5] = ["low", "medium", "high", "ultra", "max"];
+/// The quality presets, slowest first (Wallpaper Engine's four, then Wallora's `max` and `screen`).
+pub const PRESETS: [&str; 6] = ["low", "medium", "high", "ultra", "max", "screen"];
+
+/// Frame rate of the `screen` preset: above any screen, so the players lower it to the refresh
+/// rate of the fastest screen (120, 170, 240, 360 Hz…), whatever it is.
+pub const SCREEN_RATE: f32 = 10_000.0;
+
+/// Frame rate used when the screens' refresh rate cannot be read.
+pub const UNKNOWN_SCREEN_RATE: f32 = 240.0;
+
+/// Highest frame rate worth drawing: `fps`, lowered to the fastest screen's refresh rate
+/// (`hz`, when known; otherwise `UNKNOWN_SCREEN_RATE` caps the `screen` preset).
+pub fn frame_rate(fps: f32, hz: Option<f32>) -> f32 {
+    let cap = hz.filter(|h| *h >= 1.0).map(f32::round).unwrap_or(UNKNOWN_SCREEN_RATE);
+    fps.min(cap).max(1.0)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -102,8 +116,10 @@ impl Settings {
             "low" => (10.0, 1, PostProcessing::Disabled, false),
             "high" => (25.0, 2, PostProcessing::Enabled, true),
             "ultra" => (30.0, 2, PostProcessing::Ultra, true),
-            // Wallora's own: as fast as the screen shows frames (up to 240 Hz).
-            "max" => (240.0, 2, PostProcessing::Ultra, true),
+            // Wallora's own: MAX at 60 frames per second, and `screen` (shown as ULTRA) at the
+            // fastest screen's own refresh rate.
+            "max" => (60.0, 2, PostProcessing::Ultra, true),
+            "screen" => (SCREEN_RATE, 2, PostProcessing::Ultra, true),
             _ => (15.0, 1, PostProcessing::Enabled, true),
         };
         let preset = if PRESETS.contains(&name) { name } else { "medium" };
@@ -217,7 +233,12 @@ mod tests {
         let s = Settings::from_json(&v);
         assert_eq!((s.fps, s.msaa, s.maximized, s.postprocessing), (60.0, 4, Action::Run, PostProcessing::Enabled));
         let x = Settings::from_json(&serde_json::from_str(r#"{"preset":"max","renderscale":3}"#).unwrap());
-        assert_eq!((x.preset.as_str(), x.fps, x.render_scale), ("max", 240.0, 1.0));
+        assert_eq!((x.preset.as_str(), x.fps, x.render_scale), ("max", 60.0, 1.0));
+        let u = Settings::preset("screen");
+        assert_eq!(frame_rate(u.fps, Some(239.96)), 240.0);
+        assert_eq!(frame_rate(u.fps, Some(560.0)), 560.0);
+        assert_eq!(frame_rate(u.fps, None), UNKNOWN_SCREEN_RATE);
+        assert_eq!(frame_rate(60.0, Some(170.0)), 60.0);
         let g: Value = serde_json::from_str(r#"{"gamescreen":2}"#).unwrap();
         assert_eq!(Settings::from_json(&g).game_screen, Some(1));
         let a: Value = serde_json::from_str(r#"{"apprules":[{"executable":"osu!","condition":"running","action":"pause"},{"executable":"x","condition":"bad","action":"pause"}]}"#).unwrap();

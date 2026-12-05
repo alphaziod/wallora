@@ -69,6 +69,90 @@ pub struct Layout<'a> {
     /// `limitwidth` off: the box is the text itself (the saved `size` is only what the editor
     /// last measured), and the alignment says where the text sits against the origin.
     pub fit: bool,
+    /// `limitwidth` on: lines wider than `maxwidth` pixels wrap (between words, or between
+    /// characters for scripts written without spaces and for a word longer than a line).
+    pub max_width: Option<f32>,
+    /// `limitrows` on: at most `maxrows` lines, the last one ending in "…" with `limituseellipsis`.
+    pub max_rows: Option<usize>,
+    pub ellipsis: bool,
+}
+
+/// Width of one line, kerning included.
+fn line_width<F: Font>(sf: &ab_glyph::PxScaleFont<&F>, line: &str) -> f32 {
+    let mut w = 0.0;
+    let mut prev = None;
+    for c in line.chars() {
+        let id = sf.glyph_id(c);
+        if let Some(p) = prev {
+            w += sf.kern(p, id);
+        }
+        w += sf.h_advance(id);
+        prev = Some(id);
+    }
+    w
+}
+
+/// Characters that can be wrapped on their own (CJK, kana, full-width forms).
+fn breaks_alone(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FFFF)
+}
+
+/// The text as drawn: its own lines, wrapped to `max_width`, cut to `max_rows`.
+fn wrap<F: Font>(sf: &ab_glyph::PxScaleFont<&F>, l: &Layout) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in l.text.split('\n') {
+        let Some(max) = l.max_width.filter(|m| *m > 0.0) else {
+            out.push(line.to_string());
+            continue;
+        };
+        // Pieces that stay together: a word with the spaces after it, or one CJK character.
+        let mut pieces: Vec<String> = Vec::new();
+        for c in line.chars() {
+            let glue = pieces.last().is_some_and(|p| !p.ends_with(' ') && !p.chars().last().is_some_and(breaks_alone) && !breaks_alone(c));
+            if glue || (c == ' ' && !pieces.is_empty()) {
+                pieces.last_mut().unwrap().push(c);
+            } else {
+                pieces.push(c.to_string());
+            }
+        }
+        let mut cur = String::new();
+        for piece in pieces {
+            let next = format!("{cur}{piece}");
+            if cur.is_empty() || line_width(sf, next.trim_end()) <= max {
+                cur = next;
+                // A single piece wider than a line is cut between characters.
+                while line_width(sf, cur.trim_end()) > max && cur.chars().count() > 1 {
+                    let mut head = String::new();
+                    for c in cur.chars() {
+                        if !head.is_empty() && line_width(sf, &format!("{head}{c}")) > max {
+                            break;
+                        }
+                        head.push(c);
+                    }
+                    cur = cur[head.len()..].to_string();
+                    out.push(head);
+                }
+            } else {
+                out.push(cur.trim_end().to_string());
+                cur = piece;
+            }
+        }
+        out.push(cur.trim_end().to_string());
+    }
+    if let Some(rows) = l.max_rows.filter(|r| *r > 0)
+        && out.len() > rows
+    {
+        out.truncate(rows);
+        if l.ellipsis {
+            let last = out.last_mut().unwrap();
+            let max = l.max_width.unwrap_or(f32::INFINITY);
+            while !last.is_empty() && line_width(sf, &format!("{last}…")) > max {
+                last.pop();
+            }
+            last.push('…');
+        }
+    }
+    out
 }
 
 /// A font file: from the wallpaper, or `systemfont_<name>` through fontconfig.
@@ -87,23 +171,8 @@ pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
     let px = (l.points * PIXELS_PER_POINT).max(1.0);
     let sf = font.as_scaled(PxScale::from(px));
     let line_h = sf.height() + sf.line_gap();
-    let lines: Vec<&str> = l.text.split('\n').collect();
-    let widths: Vec<f32> = lines
-        .iter()
-        .map(|line| {
-            let mut w = 0.0;
-            let mut prev = None;
-            for c in line.chars() {
-                let id = sf.glyph_id(c);
-                if let Some(p) = prev {
-                    w += sf.kern(p, id);
-                }
-                w += sf.h_advance(id);
-                prev = Some(id);
-            }
-            w
-        })
-        .collect();
+    let lines = wrap(&sf, l);
+    let widths: Vec<f32> = lines.iter().map(|line| line_width(&sf, line)).collect();
     let block_h = line_h * lines.len() as f32;
     // The saved box fits the text the editor showed; a longer text (a clock, a date) grows it.
     let text_w = widths.iter().copied().fold(0.0, f32::max).ceil();

@@ -401,16 +401,32 @@ fn main() {
         playback: (!args.iter().any(|a| a == "--no-pause")).then(|| wallora_desktop::Playback::start(settings.clone(), Vec::new(), Vec::new())),
         paused_since: None,
     };
-    println!("{} — {} fps", project.title, fps);
+    if fps >= wallora_desktop::settings::SCREEN_RATE {
+        println!("{} — fps of the fastest screen", project.title);
+    } else {
+        println!("{} — {} fps", project.title, fps);
+    }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new().expect("event loop");
     WaylandSource::new(conn, event_queue).insert(event_loop.handle()).expect("Wayland source");
-    let period = Duration::from_secs_f32(1.0 / fps.max(1.0));
+    // Outputs are announced after start-up (and can change): the frame period follows the
+    // fastest screen's current refresh rate at every frame (ULTRA = that rate exactly).
+    let period = move |state: &State| {
+        let hz = state
+            .output_state
+            .outputs()
+            .filter_map(|o| state.output_state.info(&o))
+            .filter_map(|i| i.modes.iter().find(|m| m.current).map(|m| m.refresh_rate))
+            .filter(|&mhz| mhz > 0)
+            .max()
+            .map(|mhz| mhz as f32 / 1000.0);
+        Duration::from_secs_f32(1.0 / wallora_desktop::settings::frame_rate(fps, hz))
+    };
     event_loop
         .handle()
-        .insert_source(Timer::from_duration(period), move |_, _, state: &mut State| {
+        .insert_source(Timer::from_duration(period(&state)), move |_, _, state: &mut State| {
             state.draw();
-            TimeoutAction::ToDuration(period)
+            TimeoutAction::ToDuration(period(state))
         })
         .expect("timer");
     loop {

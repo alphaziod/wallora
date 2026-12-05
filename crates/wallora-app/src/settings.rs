@@ -1,4 +1,4 @@
-//! The Settings window: quality (Wallpaper Engine's presets plus Wallora's MAX), frame rate,
+//! The Settings window: quality (Wallpaper Engine's presets plus Wallora's MAX and ULTRA), frame rate,
 //! sharpness and when the wallpaper pauses. Written to `~/.config/wallora/config.json` with
 //! Wallpaper Engine's key names; other keys in the file are kept.
 
@@ -8,14 +8,34 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// Presets as the engine knows them: key, label, frames per second.
-const PRESETS: [(&str, &str, u32); 5] = [
+/// Presets as the engine knows them: key, label, frames per second (0: the screen's own rate).
+/// Wallpaper Engine's `ultra` (30 i/s) is labelled "Très haute" so that ULTRA names Wallora's
+/// fastest preset (key `screen`).
+const PRESETS: [(&str, &str, u32); 6] = [
     ("low", "Basse — 10 i/s", 10),
     ("medium", "Moyenne — 15 i/s", 15),
     ("high", "Haute — 25 i/s", 25),
-    ("ultra", "Ultra — 30 i/s", 30),
-    ("max", "MAX — jusqu'à 240 i/s (Hz de l'écran)", 240),
+    ("ultra", "Très haute — 30 i/s", 30),
+    ("max", "MAX — 60 i/s", 60),
+    ("screen", "ULTRA — fréquence de l'écran", 0),
 ];
+
+/// Refresh rate of the fastest screen, in Hz (GDK gives millihertz).
+fn screen_rate() -> Option<u32> {
+    let display = gtk::gdk::Display::default()?;
+    let monitors = display.monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i)?.downcast::<gtk::gdk::Monitor>().ok())
+        .map(|m| m.refresh_rate())
+        .filter(|&mhz| mhz > 0)
+        .max()
+        .map(|mhz| ((mhz as f32) / 1000.0).round() as u32)
+}
+
+/// A preset's frame rate, ULTRA's being the fastest screen's refresh rate.
+fn preset_rate(rate: u32) -> u32 {
+    if rate == 0 { screen_rate().unwrap_or(wallora_desktop::settings::UNKNOWN_SCREEN_RATE as u32) } else { rate }
+}
 
 /// Playback actions for "another window is maximized / fullscreen / focused".
 const ACTIONS: [(&str, &str); 3] = [("run", "Continuer"), ("pause", "Pause sur cet écran"), ("pauseall", "Pause sur tous les écrans")];
@@ -58,17 +78,17 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) {
     // --- quality ---
     let quality = adw::PreferencesGroup::builder()
         .title("Qualité")
-.description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX suit la fréquence de l'écran le plus rapide (240 Hz au plus). Le fond est toujours dessiné à la résolution de chaque écran, jamais au-dessus.")
+.description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX dessine 60 images par seconde. ULTRA suit la fréquence de l'écran le plus rapide (120, 170, 240 Hz ou plus). Le fond est toujours dessiné à la résolution de chaque écran, jamais au-dessus.")
         .build();
     let c = cfg.borrow();
     let preset_now = c.get("preset").and_then(Value::as_str).unwrap_or("medium");
     let preset_i = PRESETS.iter().position(|p| p.0 == preset_now).unwrap_or(1);
-    let fps_now = c.get("fps").and_then(Value::as_f64).unwrap_or(PRESETS[preset_i].2 as f64);
+    let fps_now = c.get("fps").and_then(Value::as_f64).unwrap_or(preset_rate(PRESETS[preset_i].2) as f64);
     let preset = combo("Préréglage", "Images par seconde et effets", &PRESETS.map(|p| p.1), preset_i);
     let fps = adw::SpinRow::builder()
         .title("Images par seconde")
         .subtitle("Plafonnées à la fréquence de l'écran le plus rapide")
-        .adjustment(&gtk::Adjustment::new(fps_now, 1.0, 240.0, 1.0, 10.0, 0.0))
+        .adjustment(&gtk::Adjustment::new(fps_now, 1.0, preset_rate(0).max(240) as f64, 1.0, 10.0, 0.0))
         .build();
     quality.add(&preset);
     quality.add(&fps);
@@ -98,7 +118,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) {
             c.remove("fps");
             changed.set(true);
             syncing.set(true);
-            fps.set_value(rate as f64);
+            fps.set_value(preset_rate(rate) as f64);
             syncing.set(false);
         });
     }

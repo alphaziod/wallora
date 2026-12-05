@@ -4,11 +4,13 @@
 //! bands per channel, values about 0 to 1 (shader uniforms `g_AudioSpectrum16Left` …, script
 //! `engine.registerAudioBuffers`). Here: the system sound is captured (PipeWire/PulseAudio
 //! monitor of the default output, or a file for tests), the latest 2048 samples are analysed
-//! with a Hann window and an FFT, bands are log-spaced from 30 Hz to 16 kHz, levels are mapped
-//! from decibels to 0..1, then smoothed (fast rise, slower fall).
+//! with a Hann window and an FFT, bands are log-spaced from 30 Hz to 16 kHz, each band's level is
+//! its peak amplitude (1 = a full-scale sine), then smoothed (fast rise, slower fall).
 //!
-//! The engine's exact band layout and scaling are not reproduced yet: values follow the same
-//! range and behaviour, not the same numbers.
+//! The engine's exact band layout is not reproduced yet. The scale is: wallpapers' own scripts
+//! expect small values (a bass band about 0.15, the 16 bands adding up to more than 1 while music
+//! plays, exactly 0 in silence), which linear amplitude gives on real music; decibels mapped to
+//! 0..1 kept every band near 1 and pushed audio-driven sizes to their maximum.
 
 use rustfft::{num_complex::Complex32, FftPlanner};
 use std::collections::VecDeque;
@@ -20,9 +22,8 @@ pub const RATE: u32 = 44_100;
 const WINDOW: usize = 2048;
 const LOW_HZ: f32 = 30.0;
 const HIGH_HZ: f32 = 16_000.0;
-/// Level mapped to 0 and to 1, in dB relative to a full-scale sine.
-const FLOOR_DB: f32 = -70.0;
-const TOP_DB: f32 = -10.0;
+/// Levels under this (about -60 dB) count as silence: exactly 0, as scripts test `!!sum`.
+const GATE: f32 = 0.001;
 /// Time for a band to fall halfway back.
 const RELEASE_HALF_LIFE: f32 = 0.08;
 
@@ -130,10 +131,12 @@ impl Analyzer {
             let full = WINDOW as f32 / 4.0;
             for (b, &(lo, hi)) in self.edges.iter().enumerate() {
                 let peak = buf[lo..hi].iter().map(|z| z.norm()).fold(0.0f32, f32::max) / full;
-                let db = 20.0 * peak.max(1e-9).log10();
-                let level = ((db - FLOOR_DB) / (TOP_DB - FLOOR_DB)).clamp(0.0, 1.0);
+                let level = if peak < GATE { 0.0 } else { peak.min(1.0) };
                 let s = &mut self.smooth[c][b];
                 *s = if level > *s { level } else { level.max(*s * fall) };
+                if *s < GATE {
+                    *s = 0.0;
+                }
             }
             let side = if c == 0 { &mut out.left } else { &mut out.right };
             side[2].copy_from_slice(&self.smooth[c]);
@@ -256,7 +259,7 @@ mod tests {
         let (lo, hi) = a.edges[top];
         let bin_hz = RATE as f32 / WINDOW as f32;
         assert!((lo as f32 * bin_hz) <= 1000.0 + bin_hz && (hi as f32 * bin_hz) >= 1000.0 - bin_hz, "band {top}");
-        assert!(left[top] > 0.7, "{}", left[top]);
+        assert!((left[top] - 0.5).abs() < 0.1, "a sine of amplitude 0.5 reads about 0.5: {}", left[top]);
         assert!(left[2] < 0.2 && left[63] < 0.2);
         assert!(b.right(64)[top] < left[top]);
         // Lower resolutions keep the peak.
@@ -274,6 +277,6 @@ mod tests {
         for _ in 0..30 {
             a.bands(1.0 / 30.0);
         }
-        assert!(a.bands(1.0 / 30.0).left(16).iter().all(|&v| v < 0.01));
+        assert!(a.bands(1.0 / 30.0).left(16).iter().all(|&v| v == 0.0), "silence is exactly 0");
     }
 }
