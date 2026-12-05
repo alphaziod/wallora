@@ -25,6 +25,8 @@ scripts, visualiseurs audio et réglages.
 - **Préréglages de qualité** : de Basse (10 i/s) à Ultra (30 i/s), plus MAX jusqu'à 240 i/s.
 - **Workshop** : lit les fonds que Steam a téléchargés pour Wallpaper Engine ; peut télécharger
   tes abonnements avec steamcmd.
+- **Contenu mature** : les fonds que leur auteur a classés « Sensible » ou « Mature » sont masqués
+  par défaut ; les Réglages permettent de les lister, avec des aperçus floutés si tu veux.
 
 ## Prérequis
 

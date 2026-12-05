@@ -1,6 +1,9 @@
 //! The Settings window: quality (Wallpaper Engine's presets plus Wallora's MAX and ULTRA), frame rate,
 //! sharpness and when the wallpaper pauses. Written to `~/.config/wallora/config.json` with
 //! Wallpaper Engine's key names; other keys in the file are kept.
+//!
+//! A second page holds what the library shows: mature content (keys `showmature`, `blurmature`,
+//! Wallora's own).
 
 use adw::prelude::*;
 use serde_json::{Map, Value};
@@ -61,6 +64,36 @@ fn save(m: &Map<String, Value>) {
     }
 }
 
+/// What the library shows of the wallpapers rated questionable or mature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Content {
+    /// Listed at all (off by default).
+    pub show_mature: bool,
+    /// Listed with a blurred preview.
+    pub blur_mature: bool,
+}
+
+impl Content {
+    fn of(cfg: &Map<String, Value>) -> Self {
+        let on = |k: &str| cfg.get(k).and_then(Value::as_bool).unwrap_or(false);
+        Content { show_mature: on("showmature"), blur_mature: on("blurmature") }
+    }
+
+    /// As saved in the settings file.
+    pub fn load() -> Self {
+        Self::of(&load())
+    }
+}
+
+/// What a visit to the Settings window changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Changed {
+    /// Quality or pauses: the wallpaper playing must be restarted.
+    pub playback: bool,
+    /// What the library shows: the grid must be rebuilt.
+    pub library: bool,
+}
+
 fn combo(title: &str, subtitle: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
     let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(labels)).build();
     row.set_selected(selected as u32);
@@ -68,10 +101,11 @@ fn combo(title: &str, subtitle: &str, labels: &[&str], selected: usize) -> adw::
 }
 
 /// Opens the Settings window over `parent`. `on_change` runs once when it closes, if anything
-/// changed (the wallpaper playing is restarted with the new settings).
-pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) {
+/// changed, with what did.
+pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'static) {
     let cfg = Rc::new(RefCell::new(load()));
     let changed = Rc::new(Cell::new(false));
+    let content_before = Content::of(&cfg.borrow());
     let dialog = adw::PreferencesDialog::builder().title("Réglages").build();
     let page = adw::PreferencesPage::builder().title("Lecture").icon_name("applications-graphics-symbolic").build();
 
@@ -142,11 +176,60 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn() + 'static) {
     }
 
     dialog.add(&page);
+
+    // --- library: mature content ---
+    let library = adw::PreferencesPage::builder().title("Bibliothèque").icon_name("folder-pictures-symbolic").build();
+    let mature = adw::PreferencesGroup::builder()
+        .title("Contenu mature")
+        .description("Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les deux interrupteurs éteints : ces fonds sont listés comme les autres.")
+        .build();
+    // The switch reads "hide" and is on by default, so that everything off means nothing is held
+    // back; the file keeps the opposite, `showmature`, off by default.
+    let hide = adw::SwitchRow::builder()
+        .title("Masquer le contenu mature")
+        .subtitle("Ces fonds ne sont pas listés dans la bibliothèque")
+        .active(!content_before.show_mature)
+        .build();
+    let blur = adw::SwitchRow::builder()
+        .title("Flouter le contenu mature")
+        .subtitle("Ces fonds sont listés, avec un aperçu flou")
+        .active(content_before.blur_mature)
+        .build();
+    // Blurring only means something for wallpapers that are listed.
+    hide.bind_property("active", &blur, "sensitive").invert_boolean().sync_create().build();
+    mature.add(&hide);
+    mature.add(&blur);
+    library.add(&mature);
+    dialog.add(&library);
+
     dialog.connect_closed(move |_| {
-        if changed.get() {
+        // The two switches are read as they stand when the window closes: what is saved is what was on screen.
+        let content = Content { show_mature: !hide.is_active(), blur_mature: blur.is_active() };
+        let what = Changed { playback: changed.get(), library: content != content_before };
+        if what.library {
+            let mut c = cfg.borrow_mut();
+            c.insert("showmature".into(), content.show_mature.into());
+            c.insert("blurmature".into(), content.blur_mature.into());
+        }
+        if what.playback || what.library {
             save(&cfg.borrow());
-            on_change();
+            on_change(what);
         }
     });
     dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mature_content_is_hidden_by_default() {
+        let cfg = |v: Value| Content::of(v.as_object().unwrap());
+        assert_eq!(cfg(serde_json::json!({})), Content { show_mature: false, blur_mature: false });
+        assert_eq!(cfg(serde_json::json!({"preset": "max", "showmature": true})), Content { show_mature: true, blur_mature: false });
+        assert_eq!(cfg(serde_json::json!({"showmature": true, "blurmature": true})), Content { show_mature: true, blur_mature: true });
+        // Anything that is not `true` keeps them hidden.
+        assert!(!cfg(serde_json::json!({"showmature": "yes"})).show_mature);
+    }
 }

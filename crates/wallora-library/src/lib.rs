@@ -64,6 +64,63 @@ pub enum Source {
     Test,
 }
 
+/// A wallpaper's age rating, from the mildest to the strongest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rating {
+    Everyone,
+    Questionable,
+    Mature,
+}
+
+impl Rating {
+    /// French label shown in the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Rating::Everyone => "Tout public",
+            Rating::Questionable => "Sensible",
+            Rating::Mature => "Mature",
+        }
+    }
+
+    /// The rating of a wallpaper from its `project.json`: the strongest of what its author declared.
+    /// - `contentrating`: "Everyone", "Questionable", "Mature";
+    /// - `ratingsex`: "none", "mild" (questionable), "adult" and "full" (mature);
+    /// - `ratingviolence`: "none", "included" (questionable);
+    /// - a tag named "Questionable" or "Mature" (the Workshop's age rating tags).
+    ///
+    /// A wallpaper with no `contentrating` at all whose title says "R18", "R-18" or "18+" is
+    /// mature: Wallpaper Engine rates it so itself when such a wallpaper is published.
+    pub fn of(project: &serde_json::Value) -> Self {
+        let text = |k: &str| project.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        let word = |w: &str| match w {
+            "mature" => Rating::Mature,
+            "questionable" => Rating::Questionable,
+            _ => Rating::Everyone,
+        };
+        let declared = text("contentrating");
+        let mut rating = word(&declared);
+        rating = rating.max(match text("ratingsex").as_str() {
+            "" | "none" => Rating::Everyone,
+            "mild" => Rating::Questionable,
+            _ => Rating::Mature,
+        });
+        rating = rating.max(match text("ratingviolence").as_str() {
+            "" | "none" => Rating::Everyone,
+            _ => Rating::Questionable,
+        });
+        for tag in project.get("tags").and_then(|t| t.as_array()).into_iter().flatten() {
+            rating = rating.max(word(&tag.as_str().unwrap_or("").trim().to_ascii_lowercase()));
+        }
+        if declared.is_empty() {
+            let title = text("title");
+            if ["r18", "r-18", "18+"].iter().any(|m| title.contains(m)) {
+                rating = Rating::Mature;
+            }
+        }
+        rating
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Wallpaper {
     /// Workshop id, or the folder name for local wallpapers.
@@ -73,9 +130,16 @@ pub struct Wallpaper {
     pub kind: Kind,
     pub preview: Option<PathBuf>,
     pub tags: Vec<String>,
-    /// "Everyone", "Questionable", "Mature" as written by Wallpaper Engine.
-    pub rating: Option<String>,
+    /// Age rating (see [`Rating::of`]); `Everyone` when the wallpaper declares nothing.
+    pub rating: Rating,
     pub source: Source,
+}
+
+impl Wallpaper {
+    /// Questionable or mature: left out of the library unless the user asked to see such wallpapers.
+    pub fn is_mature(&self) -> bool {
+        self.rating != Rating::Everyone
+    }
 }
 
 /// Reads one wallpaper folder; `None` when it has no readable `project.json`.
@@ -94,7 +158,7 @@ pub fn read_wallpaper(dir: &Path, source: Source) -> Option<Wallpaper> {
             .and_then(|t| t.as_array())
             .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
             .unwrap_or_default(),
-        rating: str_of("contentrating"),
+        rating: Rating::of(&json),
         id,
         dir: dir.to_owned(),
         source,
@@ -231,6 +295,47 @@ mod tests {
         let twice = scan_folders(&[(samples(), Source::Local), (samples(), Source::Wallora)]);
         assert_eq!(twice.len(), 17);
         assert!(twice.iter().all(|w| w.source == Source::Local));
+    }
+
+    #[test]
+    fn ratings() {
+        use serde_json::json;
+        let r = |v: serde_json::Value| Rating::of(&v);
+        assert_eq!(r(json!({})), Rating::Everyone, "nothing declared");
+        assert_eq!(r(json!({"contentrating": "Everyone", "ratingsex": "none", "ratingviolence": "none"})), Rating::Everyone);
+        assert_eq!(r(json!({"contentrating": "Questionable"})), Rating::Questionable);
+        assert_eq!(r(json!({"contentrating": "Mature"})), Rating::Mature);
+        assert_eq!(r(json!({"contentrating": "mature "})), Rating::Mature, "case and spaces");
+        // The detailed ratings win over a milder `contentrating`.
+        assert_eq!(r(json!({"contentrating": "Everyone", "ratingsex": "mild"})), Rating::Questionable);
+        assert_eq!(r(json!({"contentrating": "Everyone", "ratingsex": "adult"})), Rating::Mature);
+        assert_eq!(r(json!({"ratingsex": "full"})), Rating::Mature);
+        assert_eq!(r(json!({"contentrating": "Everyone", "ratingviolence": "included"})), Rating::Questionable);
+        // ... and never lower a stronger one.
+        assert_eq!(r(json!({"contentrating": "Mature", "ratingsex": "none", "ratingviolence": "none"})), Rating::Mature);
+        // The Workshop's age rating tags.
+        assert_eq!(r(json!({"contentrating": "Everyone", "tags": ["Anime", "Mature"]})), Rating::Mature);
+        assert_eq!(r(json!({"tags": ["questionable"]})), Rating::Questionable);
+        assert_eq!(r(json!({"tags": ["Anime", "Girls"]})), Rating::Everyone);
+        // A title that says so, only when nothing is declared.
+        assert_eq!(r(json!({"title": "Night city [R18]"})), Rating::Mature);
+        assert_eq!(r(json!({"title": "Beach 18+"})), Rating::Mature);
+        assert_eq!(r(json!({"title": "Not R-18", "contentrating": "Everyone"})), Rating::Everyone);
+        assert!(Rating::Everyone < Rating::Questionable && Rating::Questionable < Rating::Mature);
+    }
+
+    #[test]
+    fn mature_wallpapers_are_read_from_disk() {
+        let dir = std::env::temp_dir().join(format!("wallora-rating-test-{}", std::process::id()));
+        for (id, project) in [("1", r#"{"title":"A","type":"video","contentrating":"Mature"}"#), ("2", "\u{feff}{\"title\":\"B\",\"type\":\"scene\"}")] {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            std::fs::write(dir.join(id).join("project.json"), project).unwrap();
+        }
+        let all = scan_folders(&[(dir.clone(), Source::Local)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mature: Vec<&str> = all.iter().filter(|w| w.is_mature()).map(|w| w.id.as_str()).collect();
+        assert_eq!(all.len(), 2);
+        assert_eq!(mature, ["1"]);
     }
 
     #[test]

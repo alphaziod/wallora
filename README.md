@@ -25,6 +25,8 @@ audio visualisers and user settings.
 - **Quality presets**: Low (10 fps) to Ultra (30 fps), plus MAX up to 240 fps.
 - **Workshop**: reads the wallpapers Steam downloaded for Wallpaper Engine; can download
   your subscriptions with steamcmd.
+- **Mature content**: wallpapers their author rated Questionable or Mature are hidden by
+  default; Settings can list them, with blurred previews if you like.
 
 ## Requirements
 

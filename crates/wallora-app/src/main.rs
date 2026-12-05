@@ -3,6 +3,8 @@
 //! Step 1 (2026-12-04): library grid with previews and search, details panel, apply / stop.
 //! Step 2: the wallpaper's own settings, applied live (see `props`).
 //! Applying goes through the `wallora-gnome` launcher for now (GNOME extension or X11 fallback).
+//! Mature content: wallpapers rated questionable or mature are left out of the grid unless Settings
+//! says otherwise, and can be listed with a blurred preview.
 
 mod props;
 mod launch;
@@ -18,6 +20,8 @@ use wallora_library::{Source, Wallpaper};
 const APP_ID: &str = "io.github.wallora.Wallora";
 const CARD_W: i32 = 228;
 const CARD_H: i32 = 128;
+/// Longest side, in pixels, of the picture a blurred preview is made from (see `blurred`).
+const BLUR_SIZE: u32 = 40;
 
 /// Same palette as Saya Studio (studio/src/style.css): dark only, blue accent taken from the icon,
 /// warm orange for the name and the active item.
@@ -88,12 +92,36 @@ fn failed(what: &str, why: &str) -> String {
 }
 
 struct Ui {
+    /// The wallpapers listed (without the mature ones when they are hidden).
     library: Vec<Wallpaper>,
+    /// How many mature wallpapers were left out of `library`.
+    hidden: usize,
+    /// Mature wallpapers are listed with a blurred preview.
+    blur: bool,
     selected: Option<usize>,
     search: String,
     /// Showing the test base instead of the user's library (temporary menu).
     test: bool,
 }
+
+/// The wallpapers to list and how many were left out: the questionable and mature ones stay out
+/// unless the user asked to see them.
+fn visible(all: Vec<Wallpaper>, show_mature: bool) -> (Vec<Wallpaper>, usize) {
+    let total = all.len();
+    let shown: Vec<Wallpaper> = all.into_iter().filter(|w| show_mature || !w.is_mature()).collect();
+    let hidden = total - shown.len();
+    (shown, hidden)
+}
+
+/// Whether `w` answers the search `q` (lower case; empty: everything does).
+fn matches(w: &Wallpaper, q: &str) -> bool {
+    q.is_empty() || w.title.to_lowercase().contains(q) || w.tags.iter().any(|t| t.to_lowercase().contains(q)) || w.id.contains(q)
+}
+
+const EMPTY_TITLE: &str = "Aucun fond trouvé";
+const EMPTY_TEXT: &str = "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. \
+                          Abonne-toi à des fonds sur le Workshop, ou ajoute-les ici bientôt.";
+const HIDDEN_HINT: &str = "Contenu mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu mature ».";
 
 #[derive(Clone)]
 struct Inspector {
@@ -116,8 +144,13 @@ struct Bar {
 }
 
 fn build(app: &adw::Application) {
-    let library = wallora_library::scan();
-    let ui = Rc::new(RefCell::new(Ui { library, selected: None, search: String::new(), test: false }));
+    // Started a second time, the application shows the window it already has: two windows would
+    // not follow each other's library and settings.
+    if let Some(window) = app.active_window() {
+        window.present();
+        return;
+    }
+    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, selected: None, search: String::new(), test: false }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -133,24 +166,12 @@ fn build(app: &adw::Application) {
         .margin_start(12)
         .margin_end(12)
         .build();
-    for (i, w) in ui.borrow().library.iter().enumerate() {
-        flow.append(&card(w, i));
-    }
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
 
-    let empty = adw::StatusPage::builder()
-        .icon_name(APP_ID)
-        .title("Aucun fond trouvé")
-        .description(
-            "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. \
-             Abonne-toi à des fonds sur le Workshop, ou ajoute-les ici bientôt.",
-        )
-        .vexpand(true)
-        .build();
+    let empty = adw::StatusPage::builder().icon_name(APP_ID).title(EMPTY_TITLE).description(EMPTY_TEXT).vexpand(true).build();
     let stack = gtk::Stack::new();
     stack.add_named(&scroller, Some("grid"));
     stack.add_named(&empty, Some("empty"));
-    stack.set_visible_child_name(if ui.borrow().library.is_empty() { "empty" } else { "grid" });
 
     // --- search ---
     let search = gtk::SearchEntry::builder().placeholder_text("Rechercher un fond ou un tag").hexpand(true).build();
@@ -248,26 +269,28 @@ fn build(app: &adw::Application) {
         .build();
 
     // --- behaviour ---
+    // "12 fonds", "3 / 12 fonds" while searching, then how many mature wallpapers are left out.
     let update_count = {
         let ui = ui.clone();
         let count = count.clone();
-        move |shown: usize| {
-            let total = ui.borrow().library.len();
-            count.set_label(&if shown == total { format!("{total} fonds") } else { format!("{shown} / {total} fonds") });
+        move || {
+            let ui = ui.borrow();
+            let total = ui.library.len();
+            let shown = ui.library.iter().filter(|w| matches(w, &ui.search)).count();
+            let mut text = if shown == total { format!("{total} fonds") } else { format!("{shown} / {total} fonds") };
+            if ui.hidden > 0 {
+                text.push_str(&format!(" · {} masqué{}", ui.hidden, if ui.hidden > 1 { "s" } else { "" }));
+            }
+            count.set_label(&text);
+            count.set_tooltip_text((ui.hidden > 0).then_some(HIDDEN_HINT));
         }
     };
-    update_count(ui.borrow().library.len());
 
     {
         let ui = ui.clone();
         flow.set_filter_func(move |child| {
             let ui = ui.borrow();
-            let Some(w) = ui.library.get(child.index() as usize) else { return true };
-            let q = &ui.search;
-            q.is_empty()
-                || w.title.to_lowercase().contains(q)
-                || w.tags.iter().any(|t| t.to_lowercase().contains(q))
-                || w.id.contains(q)
+            ui.library.get(child.index() as usize).is_none_or(|w| matches(w, &ui.search))
         });
     }
     {
@@ -277,20 +300,7 @@ fn build(app: &adw::Application) {
         search.connect_search_changed(move |s| {
             ui.borrow_mut().search = s.text().to_lowercase();
             flow.invalidate_filter();
-            let shown = {
-                let ui = ui.borrow();
-                ui.library
-                    .iter()
-                    .filter(|w| {
-                        let q = &ui.search;
-                        q.is_empty()
-                            || w.title.to_lowercase().contains(q)
-                            || w.tags.iter().any(|t| t.to_lowercase().contains(q))
-                            || w.id.contains(q)
-                    })
-                    .count()
-            };
-            update_count(shown);
+            update_count();
         });
     }
     {
@@ -300,11 +310,51 @@ fn build(app: &adw::Application) {
             let Some(child) = f.selected_children().into_iter().next() else { return };
             let i = child.index() as usize;
             ui.borrow_mut().selected = Some(i);
-            if let Some(w) = ui.borrow().library.get(i) {
-                show(&inspector, w);
+            let ui = ui.borrow();
+            if let Some(w) = ui.library.get(i) {
+                show(&inspector, w, ui.blur && w.is_mature());
             }
         });
     }
+
+    // Reads the library again and rebuilds the grid: at startup, on "refresh", when the test base is
+    // picked and when Settings changed what is shown. The wallpaper playing is selected, else the first.
+    let reload: Rc<dyn Fn()> = {
+        let (ui, flow, stack, empty, inspector, update_count) = (ui.clone(), flow.clone(), stack.clone(), empty.clone(), inspector.clone(), update_count.clone());
+        Rc::new(move || {
+            let content = settings::Content::load();
+            let all = if ui.borrow().test { wallora_library::scan_test() } else { wallora_library::scan() };
+            let (library, hidden) = visible(all, content.show_mature);
+            let blur = content.show_mature && content.blur_mature;
+            while let Some(c) = flow.first_child() {
+                flow.remove(&c);
+            }
+            for w in &library {
+                flow.append(&card(w, blur && w.is_mature()));
+            }
+            if library.is_empty() && hidden > 0 {
+                empty.set_title("Aucun fond à afficher");
+                empty.set_description(Some(HIDDEN_HINT));
+            } else {
+                empty.set_title(EMPTY_TITLE);
+                empty.set_description(Some(EMPTY_TEXT));
+            }
+            stack.set_visible_child_name(if library.is_empty() { "empty" } else { "grid" });
+            let start = launch::playing().and_then(|p| library.iter().position(|w| same_dir(&w.dir, &p))).unwrap_or(0);
+            {
+                let mut ui = ui.borrow_mut();
+                ui.library = library;
+                ui.hidden = hidden;
+                ui.blur = blur;
+                ui.selected = None;
+            }
+            update_count();
+            match flow.child_at_index(start as i32) {
+                Some(child) => flow.select_child(&child),
+                None => clear(&inspector),
+            }
+        })
+    };
     {
         let ui = ui.clone();
         let bar = bar.clone();
@@ -341,10 +391,18 @@ fn build(app: &adw::Application) {
     }
     {
         let bar = bar.clone();
+        let reload = reload.clone();
         prefs.connect_clicked(move |b| {
             let bar = bar.clone();
-            // New settings take effect by restarting the wallpaper playing now (with no gap).
-            settings::open(b, move || {
+            let reload = reload.clone();
+            settings::open(b, move |what| {
+                if what.library {
+                    reload();
+                }
+                if !what.playback {
+                    return;
+                }
+                // New playback settings take effect by restarting the wallpaper playing now (with no gap).
                 let Some(dir) = launch::playing() else { return };
                 bar.label.set_label("Réglages appliqués : relance du fond…");
                 let bar = bar.clone();
@@ -366,56 +424,29 @@ fn build(app: &adw::Application) {
             });
         });
     }
-    let ui_for_menu = ui.clone();
+    {
+        let reload = reload.clone();
+        refresh.connect_clicked(move |_| reload());
+    }
     {
         let ui = ui.clone();
-        let flow = flow.clone();
-        let stack = stack.clone();
-        let update_count = update_count.clone();
-        let reload = move || {
-            let library = if ui.borrow().test { wallora_library::scan_test() } else { wallora_library::scan() };
-            while let Some(c) = flow.first_child() {
-                flow.remove(&c);
-            }
-            for (i, w) in library.iter().enumerate() {
-                flow.append(&card(w, i));
-            }
-            stack.set_visible_child_name(if library.is_empty() { "empty" } else { "grid" });
-            let n = library.len();
-            let mut ui = ui.borrow_mut();
-            ui.library = library;
-            ui.selected = None;
-            drop(ui);
-            update_count(n);
-        };
-        let reload = Rc::new(reload);
-        {
-            let reload = reload.clone();
-            refresh.connect_clicked(move |_| reload());
-        }
-        {
-            let ui = ui_for_menu.clone();
-            which.connect_selected_notify(move |d| {
-                ui.borrow_mut().test = d.selected() == 1;
-                reload();
-            });
-        }
+        let reload = reload.clone();
+        which.connect_selected_notify(move |d| {
+            ui.borrow_mut().test = d.selected() == 1;
+            reload();
+        });
     }
 
-    // Initial state: what is playing, and that wallpaper selected.
+    // Initial state: the library, and what is playing (named even when the grid leaves it out).
+    reload();
     let playing = launch::playing();
-    let title_playing = playing
-        .as_ref()
-        .and_then(|p| ui.borrow().library.iter().find(|w| same_dir(&w.dir, p)).map(|w| w.title.clone()))
-        .or_else(|| playing.as_ref().map(|p| p.display().to_string()));
+    let title_playing = playing.as_ref().map(|p| {
+        let listed = ui.borrow().library.iter().find(|w| same_dir(&w.dir, p)).map(|w| w.title.clone());
+        listed
+            .or_else(|| wallora_library::read_wallpaper(p, Source::Local).map(|w| w.title))
+            .unwrap_or_else(|| p.display().to_string())
+    });
     set_playing(&bar, title_playing.as_deref());
-    let start = playing
-        .as_ref()
-        .and_then(|p| ui.borrow().library.iter().position(|w| same_dir(&w.dir, p)))
-        .unwrap_or(0);
-    if let Some(child) = flow.child_at_index(start as i32) {
-        flow.select_child(&child);
-    }
 
     window.present();
 }
@@ -448,7 +479,6 @@ fn source_label(s: Source) -> &'static str {
     }
 }
 
-/// Loads a preview off the main thread into `picture`.
 /// An animated preview's middle frame: many start with a fade from black (a black first frame).
 fn gif_middle(path: &Path) -> Option<gdk::Texture> {
     use image::AnimationDecoder;
@@ -463,20 +493,57 @@ fn gif_middle(path: &Path) -> Option<gdk::Texture> {
     Some(gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4).upcast())
 }
 
-fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>) {
+/// A blurred copy of a preview: shrunk to `BLUR_SIZE` pixels then smoothed, so that nothing of the
+/// picture can be made out once GTK stretches it back over the card. The sharp picture never
+/// reaches the screen.
+fn blurred(tex: &gdk::Texture) -> Option<gdk::Texture> {
+    let (w, h) = (u32::try_from(tex.width()).ok()?, u32::try_from(tex.height()).ok()?);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; w as usize * h as usize * 4];
+    tex.download(&mut data, w as usize * 4);
+    // Blue, green, red, alpha, colours already multiplied by alpha: the order of the channels does
+    // not matter to a blur, and the result goes back to GTK in the same format.
+    let sharp = image::RgbaImage::from_raw(w, h, data)?;
+    let (sw, sh) = if w >= h { (BLUR_SIZE, (BLUR_SIZE * h / w).max(1)) } else { ((BLUR_SIZE * w / h).max(1), BLUR_SIZE) };
+    let soft = image::imageops::blur(&image::imageops::thumbnail(&sharp, sw, sh), 3.5);
+    let bytes = glib::Bytes::from_owned(soft.into_raw());
+    Some(gdk::MemoryTexture::new(sw as i32, sh as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, sw as usize * 4).upcast())
+}
+
+/// Loads a preview off the main thread into `picture`; `blur`: a blurred copy of it (and nothing at
+/// all if that copy cannot be made).
+fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool) {
     picture.set_paintable(None::<&gdk::Paintable>);
     let Some(path) = path else { return };
     let picture = picture.downgrade();
     glib::spawn_future_local(async move {
         let p = path.clone();
-        let tex = gio::spawn_blocking(move || gif_middle(&p).or_else(|| gdk::Texture::from_filename(&p).ok())).await.ok().flatten();
+        let tex = gio::spawn_blocking(move || {
+            let tex = gif_middle(&p).or_else(|| gdk::Texture::from_filename(&p).ok())?;
+            if blur { blurred(&tex) } else { Some(tex) }
+        })
+        .await
+        .ok()
+        .flatten();
         if let (Some(picture), Some(tex)) = (picture.upgrade(), tex) {
             picture.set_paintable(Some(&tex));
         }
     });
 }
 
-fn card(w: &Wallpaper, _index: usize) -> gtk::Widget {
+/// The line under a title: kind, where it comes from, and its rating when it is not for everyone.
+fn meta_line(w: &Wallpaper) -> String {
+    let mut meta = format!("{} · {}", w.kind.label(), source_label(w.source));
+    if w.is_mature() {
+        meta.push_str(&format!(" · {}", w.rating.label()));
+    }
+    meta
+}
+
+/// A wallpaper's card in the grid; `blur`: with a blurred preview.
+fn card(w: &Wallpaper, blur: bool) -> gtk::Widget {
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Cover)
         .width_request(CARD_W)
@@ -484,7 +551,7 @@ fn card(w: &Wallpaper, _index: usize) -> gtk::Widget {
         .css_classes(["wallora-thumb"])
         .overflow(gtk::Overflow::Hidden)
         .build();
-    load_preview(&picture, w.preview.clone());
+    load_preview(&picture, w.preview.clone(), blur);
     let title = gtk::Label::builder()
         .label(&w.title)
         .xalign(0.0)
@@ -495,7 +562,7 @@ fn card(w: &Wallpaper, _index: usize) -> gtk::Widget {
         .tooltip_text(&w.title)
         .build();
     let meta = gtk::Label::builder()
-        .label(format!("{} · {}", w.kind.label(), source_label(w.source)))
+        .label(meta_line(w))
         .xalign(0.0)
         .css_classes(["dim-label", "caption"])
         .build();
@@ -561,14 +628,22 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
     b
 }
 
-fn show(i: &Inspector, w: &Wallpaper) {
-    load_preview(&i.picture, w.preview.clone());
-    i.title.set_label(&w.title);
-    let mut meta = format!("{} · {}", w.kind.label(), source_label(w.source));
-    if let Some(r) = &w.rating {
-        meta.push_str(&format!(" · {r}"));
+/// Empties the details panel (nothing is selected: the library is empty).
+fn clear(i: &Inspector) {
+    i.picture.set_paintable(None::<&gdk::Paintable>);
+    for label in [&i.title, &i.meta, &i.tags, &i.folder, &i.note] {
+        label.set_label("");
     }
-    i.meta.set_label(&meta);
+    i.apply.set_sensitive(false);
+    while let Some(c) = i.props.first_child() {
+        i.props.remove(&c);
+    }
+}
+
+fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
+    load_preview(&i.picture, w.preview.clone(), blur);
+    i.title.set_label(&w.title);
+    i.meta.set_label(&meta_line(w));
     i.tags.set_label(&w.tags.join(" · "));
     i.tags.set_visible(!w.tags.is_empty());
     i.folder.set_label(&w.dir.display().to_string());
@@ -578,4 +653,71 @@ fn show(i: &Inspector, w: &Wallpaper) {
     i.note.set_label(reason.unwrap_or(""));
     i.note.set_visible(reason.is_some());
     props::fill(&i.props, w);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wallora_library::{Kind, Rating};
+
+    fn wallpaper(id: &str, rating: Rating) -> Wallpaper {
+        Wallpaper { id: id.into(), dir: PathBuf::from(id), title: format!("Fond {id}"), kind: Kind::Scene, preview: None, tags: vec!["Anime".into()], rating, source: Source::Steam }
+    }
+
+    #[test]
+    fn mature_wallpapers_are_left_out_unless_asked_for() {
+        let all = || vec![wallpaper("1", Rating::Everyone), wallpaper("2", Rating::Questionable), wallpaper("3", Rating::Mature)];
+        let (shown, hidden) = visible(all(), false);
+        assert_eq!(shown.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["1"]);
+        assert_eq!(hidden, 2);
+        let (shown, hidden) = visible(all(), true);
+        assert_eq!((shown.len(), hidden), (3, 0));
+    }
+
+    #[test]
+    fn rating_is_named_only_when_not_for_everyone() {
+        assert_eq!(meta_line(&wallpaper("1", Rating::Everyone)), "Scène · Steam");
+        assert_eq!(meta_line(&wallpaper("3", Rating::Mature)), "Scène · Steam · Mature");
+    }
+
+    #[test]
+    fn search_matches_title_tag_and_id() {
+        let w = wallpaper("42", Rating::Everyone);
+        assert!(matches(&w, "") && matches(&w, "fond") && matches(&w, "anim") && matches(&w, "42"));
+        assert!(!matches(&w, "paysage"));
+    }
+
+    /// A sharp checkerboard (8-pixel black and white squares) comes back small and smooth.
+    #[test]
+    fn a_blurred_preview_keeps_no_detail() {
+        // 320 × 176 shrinks to exactly 40 × 22: one square per pixel, the hardest pattern to smooth.
+        let (w, h) = (320usize, 176usize);
+        let mut pixels = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x / 8 + y / 8) % 2 == 0 { 255 } else { 0 };
+                pixels.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let sharp: gdk::Texture = gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(pixels), w * 4).upcast();
+        let soft = blurred(&sharp).expect("blurred");
+        assert_eq!((soft.width(), soft.height()), (40, 22));
+        let mut out = vec![0u8; 40 * 22 * 4];
+        soft.download(&mut out, 40 * 4);
+        // Detail is a jump between neighbours: 255 in the shrunk checkerboard, a few levels once blurred.
+        let grey = |x: usize, y: usize| out[(y * 40 + x) * 4] as i32;
+        let mut jump = 0;
+        for y in 0..22 {
+            for x in 0..40 {
+                if x > 0 {
+                    jump = jump.max((grey(x, y) - grey(x - 1, y)).abs());
+                }
+                if y > 0 {
+                    jump = jump.max((grey(x, y) - grey(x, y - 1)).abs());
+                }
+            }
+        }
+        assert!(jump < 16, "detail left: neighbours differ by up to {jump}");
+        assert!(out.chunks(4).all(|p| p[3] == 255), "opaque");
+    }
 }
