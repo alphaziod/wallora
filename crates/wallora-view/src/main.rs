@@ -639,7 +639,7 @@ fn main() {
     let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
     let mut base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
-    wallora_render::scene3d::attach_model_materials(&mut base, &assets);
+    wallora_render::scene3d::attach_model_materials(&mut base, assets);
     let defaults = project.default_values();
     let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let user = with_saved_values(&defaults, &id);
