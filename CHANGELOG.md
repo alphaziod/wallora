@@ -8,6 +8,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 #### 2026-12-07
 
+- `GetState` reports what every live copy shows (its screen and the Wallora window's process), and the launcher checks after a wallpaper change that every screen really shows the new one, restarting the service once when a copy did not follow (GNOME extension, `wallora-app`, `wallora-desktop`).
 - `tools/check-all.sh` gates a build, the workspace tests, clippy, the privacy and docs checks, and the GPU-backed renderer tests as their own reported step.
 - `tools/check-privacy.sh` and `tools/check-docs.sh` (with `tools/privacy-allow.txt` and `tools/docs-banned-words.txt`), keeping personal information and banned wording out of the tree.
 - A GitHub Actions CI building in an Arch Linux container, with a cache for the prebuilt V8 static library.
@@ -20,6 +21,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 #### 2026-12-07
 
 - Wait a few seconds for the Wallora GNOME extension when GNOME Shell has just started: at login its bus name is not owned yet, and the wallpaper took the X11 fallback instead of the extension's native Wayland path (`wallora-app`).
+- In the extension mode too, give GNOME a still of the current wallpaper as its desktop picture: between two wallpapers, and everywhere a live copy fails to follow, the fallback was a still left by an earlier wallpaper (`wallora-view`).
+- Restart the wallpaper service when the renderer dies (a screen changing mid-frame killed one through a surface reconfiguration), instead of leaving GNOME's own picture up for the rest of the session (`wallora-app`).
 - Bound the format readers by the real input: hostile counts declared by a `.mdl` file and compressed-texture block dimensions can no longer drive gigabyte reservations (`wallora-formats`), and a declared LZ4 size is refused past a ratio the format cannot reach.
 - Keep a UTF-8 character split across two steamcmd reads whole instead of decoding it as two replacement characters (`wallora-library`).
 - Refuse uniform blocks over 64 KiB before anything is created: a Workshop shader's constant array compiled to a span driving a gigabyte allocation on every drawn frame (`wallora-render`).

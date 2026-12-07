@@ -108,6 +108,17 @@ class LiveCopy {
         this._clone = null;
     }
 
+    // The window the copy shows (null while Wallora is not started or between two windows),
+    // and the screen this background belongs to: GetState reports them, so Wallora can tell
+    // when a copy did not follow (the screen then keeps GNOME's own, older picture).
+    get sourceWindow() {
+        return this._sourceActor ? this._sourceActor.meta_window : null;
+    }
+
+    get monitor() {
+        return this._bg.monitor;
+    }
+
     destroy() {
         this._widget.destroy();
     }
@@ -233,7 +244,8 @@ export default class WalloraExtension extends Extension {
         this._reloadBackgrounds();
     }
 
-    // org.wallora.Shell.GetState: screens and the windows that could cover them.
+    // org.wallora.Shell.GetState: screens, the windows that could cover them, and what every
+    // live copy shows (the Wallora window's process, 0 when the copy waits for one).
     GetState() {
         const ws = global.workspace_manager.get_active_workspace();
         const focus = global.display.focus_window;
@@ -259,8 +271,11 @@ export default class WalloraExtension extends Extension {
                 app: w.get_gtk_application_id() ?? w.get_sandboxed_app_id?.() ?? '',
             });
         }
+        const clones = [];
+        for (const copy of this._copies)
+            clones.push({monitor: copy.monitor, pid: copy.sourceWindow?.get_pid() ?? 0});
         // relay: this version switches wallpapers without a gap (the launcher overlaps them).
-        return JSON.stringify({monitors, windows, overview: Main.overview.visible, relay: true});
+        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true});
     }
 
     _reloadBackgrounds() {

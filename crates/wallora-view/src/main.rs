@@ -376,10 +376,11 @@ impl App {
             println!("[{:.2} s] first frame on screen (that frame took {:.2} s)", since_start(), begin.elapsed().as_secs_f32());
         }
         l.drawn += 1;
-        // GNOME shows its own desktop picture where Wallora is not drawn: in the overview without
-        // the extension, and between two wallpapers with it. It gets a still of the wallpaper
-        // once it has settled, so it is never an old one (a still left by an earlier wallpaper).
-        if self.desktop && !self.gnome_ext && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
+        // GNOME shows its own desktop picture where Wallora is not drawn: in the overview
+        // without the extension, between two wallpapers with it, and everywhere if a copy
+        // failed to follow. It gets a still of the wallpaper once it has settled, so it is
+        // never an old one (a still left by an earlier wallpaper).
+        if self.desktop && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
             l.picture_set = true;
             let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?))).collect();
             if shots.len() == l.wins.len() {

@@ -63,7 +63,8 @@ fn parse(outputs: &Value, workspaces: &Value, windows: &Value, overview: &Value)
             names,
         });
     }
-    Some(ShellState { windows: out, overview: overview["is_open"].as_bool().unwrap_or(false) })
+    // niri has no Wallora extension: no live copies to report, and the screen count stays unknown.
+    Some(ShellState { windows: out, clones: Vec::new(), clones_reported: false, monitors: 0, overview: overview["is_open"].as_bool().unwrap_or(false) })
 }
 
 #[cfg(test)]

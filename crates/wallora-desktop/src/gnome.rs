@@ -150,12 +150,28 @@ pub struct ShellWindow {
     pub names: Vec<String>,
 }
 
-/// What the Wallora GNOME extension sees: the windows of the active workspace, and whether the
-/// overview is open (the wallpaper then shows behind every window).
+/// What the Wallora GNOME extension sees: the windows of the active workspace, the live copies
+/// of Wallora's windows it shows in the backgrounds, and whether the overview is open (the
+/// wallpaper then shows behind every window).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShellState {
     pub windows: Vec<ShellWindow>,
+    /// One entry per live copy: the screen it decorates (its index) and the process of the
+    /// Wallora window it shows (0 while the copy waits for a window). Extensions before the
+    /// report send no list at all (`clones_reported` false).
+    pub clones: Vec<ShellClone>,
+    /// The extension sent the copies list (empty means it shows no copy anywhere).
+    pub clones_reported: bool,
+    /// How many screens GNOME has.
+    pub monitors: usize,
     pub overview: bool,
+}
+
+/// A live copy of a Wallora window in a background.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShellClone {
+    pub monitor: u64,
+    pub pid: u32,
 }
 
 /// The windows on the active workspace, from the Wallora GNOME extension
@@ -194,7 +210,17 @@ fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<ShellState> {
             seen.push(w.connector.clone());
         }
     }
-    Some(ShellState { windows: out, overview: state["overview"].as_bool().unwrap_or(false) })
+    let clones = state["clones"].as_array().unwrap_or(&Vec::new()).iter().map(|c| ShellClone {
+        monitor: c["monitor"].as_u64().unwrap_or(0),
+        pid: c["pid"].as_u64().unwrap_or(0) as u32,
+    }).collect();
+    Some(ShellState {
+        windows: out,
+        clones,
+        clones_reported: state["clones"].is_array(),
+        monitors: state["monitors"].as_array().map(|m| m.len()).unwrap_or(0),
+        overview: state["overview"].as_bool().unwrap_or(false),
+    })
 }
 
 /// GNOME's pointer theme and size (`org.gnome.desktop.interface`).
@@ -343,11 +369,15 @@ mod tests {
         // What the extension's GetState gives.
         let state: Value = serde_json::from_str(
             r#"{"monitors":[{"index":0,"x":0,"y":360,"width":2048,"height":1152,"scale":1.25},{"index":1,"x":2048,"y":0,"width":1080,"height":1920,"scale":1}],
-               "windows":[{"monitor":1,"maximized":true,"fullscreen":false,"focused":true,"pid":42,"wmclass":"Steam","app":""}],"overview":false}"#,
+               "windows":[{"monitor":1,"maximized":true,"fullscreen":false,"focused":true,"pid":42,"wmclass":"Steam","app":""}],
+               "clones":[{"monitor":0,"pid":1234},{"monitor":1,"pid":1234},{"monitor":1,"pid":0}],"overview":false}"#,
         )
         .unwrap();
         let w = parse_shell_state(&state, &s).unwrap();
         assert_eq!(w.windows, [ShellWindow { connector: Some("DP-2".into()), maximized: true, focused: true, on_top: true, pid: 42, names: vec!["steam".into()], ..Default::default() }]);
+        // One copy per background: several may decorate the same screen, and a copy can wait.
+        assert_eq!(w.monitors, 2);
+        assert_eq!(w.clones, [ShellClone { monitor: 0, pid: 1234 }, ShellClone { monitor: 1, pid: 1234 }, ShellClone { monitor: 1, pid: 0 }]);
         assert!(!w.overview);
         // Bottom to top: the fullscreen game under a terminal is not on top; the overview is open.
         let state: Value = serde_json::from_str(

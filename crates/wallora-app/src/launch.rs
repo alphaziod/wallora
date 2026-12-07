@@ -75,7 +75,7 @@ pub fn playing() -> Option<PathBuf> {
 }
 
 enum Desktop {
-    Gnome { socket: PathBuf, relay: bool },
+    Gnome { socket: PathBuf, bus: String, relay: bool },
     GnomeX11 { display: String, auth: PathBuf },
     Wayland(String),
     X11(String),
@@ -92,7 +92,8 @@ impl Desktop {
                     && gnome::shell_windows(&bus, &[]).is_some()
                 {
                     let socket = gnome::wayland_socket().ok_or("GNOME tourne mais sa connexion Wayland est introuvable.")?;
-                    return Ok(Self::Gnome { socket, relay: gnome::extension_relays(&bus) });
+                    let relay = gnome::extension_relays(&bus);
+                    return Ok(Self::Gnome { socket, bus, relay });
                 }
                 if !wait_while_shell_starts(gnome::shell_age(), t0.elapsed()) {
                     break;
@@ -193,6 +194,27 @@ pub fn stop() {
     let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
 }
 
+/// Whether the extension reports a live copy of `pid`'s wallpaper on every screen. Extensions
+/// before the report send no copies list at all: nothing to check, they pass.
+fn clones_follow(state: &gnome::ShellState, pid: u32) -> bool {
+    !state.clones_reported
+        || (state.monitors > 0 && (0..state.monitors as u64).all(|m| state.clones.iter().any(|c| c.monitor == m && c.pid == pid)))
+}
+
+/// Waits for the copies to show `pid`'s window (the extension looks again every second).
+fn wait_for_clones(bus: &str, pid: u32) -> bool {
+    let t0 = Instant::now();
+    loop {
+        if gnome::shell_windows(bus, &[]).is_some_and(|s| clones_follow(&s, pid)) {
+            return true;
+        }
+        if t0.elapsed() >= Duration::from_secs(8) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// Whether a wallpaper folder is a scene (scenes need Wallpaper Engine's shaders).
 fn is_scene(dir: &Path) -> bool {
     std::fs::read(dir.join("project.json"))
@@ -221,49 +243,72 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         stop_units();
         old = None;
     }
-    let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
     let ulog = log_path().with_file_name(format!("{unit}.log"));
     let _ = std::fs::create_dir_all(ulog.parent().unwrap_or(&ulog));
-    let _ = std::fs::write(&ulog, b"");
 
     let (player, mode, env) = desktop.player();
-    let mut c = Command::new("systemd-run");
-    c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
-        .arg(format!("--property=StandardOutput=truncate:{}", ulog.display()))
-        .arg(format!("--property=StandardError=append:{}", ulog.display()));
-    for e in &env {
-        c.arg(format!("--setenv={e}"));
-    }
-    c.arg(&player).arg(&dir);
-    if let Some(a) = &assets {
-        c.arg("--assets").arg(a);
-    }
-    c.args(mode);
-    let started = c.status().map_err(|e| format!("systemd-run n'a pas pu être lancé ({e}) : Wallora a besoin de systemd."))?;
-    if !started.success() {
-        return Err(format!("Le service {unit} n'a pas pu démarrer."));
-    }
-
-    // Ready once the first frame is on screen (10 s at most).
-    let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(10) {
-        if std::fs::read_to_string(&ulog).is_ok_and(|l| l.contains("first frame on screen")) || !active(unit) {
-            break;
+    // Starts `unit` and waits until its first frame is on screen (10 s at most).
+    let start = |unit: &str| -> Result<(), String> {
+        let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
+        let _ = std::fs::write(&ulog, b"");
+        let mut c = Command::new("systemd-run");
+        c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
+            .arg(format!("--property=StandardOutput=truncate:{}", ulog.display()))
+            .arg(format!("--property=StandardError=append:{}", ulog.display()))
+            // A renderer crash (a screen change mid-frame killed one) must not leave the
+            // screens on GNOME's own picture for the rest of the session.
+            .arg("--property=Restart=on-failure")
+            .arg("--property=RestartSec=3s");
+        for e in &env {
+            c.arg(format!("--setenv={e}"));
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !active(unit) {
-        let text = std::fs::read_to_string(&ulog).unwrap_or_default();
-        let tail: Vec<&str> = text.lines().rev().take(5).collect();
-        return Err(format!("Le fond s'est arrêté au démarrage :\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
-    }
+        c.arg(&player).arg(&dir);
+        if let Some(a) = &assets {
+            c.arg("--assets").arg(a);
+        }
+        c.args(mode);
+        let started = c.status().map_err(|e| format!("systemd-run n'a pas pu être lancé ({e}) : Wallora a besoin de systemd."))?;
+        if !started.success() {
+            return Err(format!("Le service {unit} n'a pas pu démarrer."));
+        }
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(10) {
+            if std::fs::read_to_string(&ulog).is_ok_and(|l| l.contains("first frame on screen")) || !active(unit) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !active(unit) {
+            let text = std::fs::read_to_string(&ulog).unwrap_or_default();
+            let tail: Vec<&str> = text.lines().rev().take(5).collect();
+            return Err(format!("Le fond s'est arrêté au démarrage :\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+        }
+        Ok(())
+    };
+
+    start(unit)?;
     let link = log_path();
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(&ulog, &link);
     if let Some(o) = old {
         let _ = systemctl(&["stop", &format!("{o}.service")]).status();
     }
-    kill_players_except(main_pid(unit));
+    let mut pid = main_pid(unit);
+    kill_players_except(pid);
+
+    // The extension must show the new window in every background: otherwise the screen keeps
+    // GNOME's own, older picture. One clean restart usually makes a stuck copy follow.
+    if let (Desktop::Gnome { bus, relay: true, .. }, Some(p)) = (&desktop, pid)
+        && !wait_for_clones(bus, p)
+    {
+        stop_units();
+        start(unit)?;
+        pid = main_pid(unit);
+        kill_players_except(pid);
+        if pid.is_none_or(|p| !wait_for_clones(bus, p)) {
+            return Err("Le fond tourne mais l'extension Wallora ne l'affiche pas : l'écran garde l'image de GNOME. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige.".into());
+        }
+    }
     Ok(desktop.name().to_string())
 }
 
@@ -311,5 +356,27 @@ mod tests {
         assert!(!wait_while_shell_starts(Some(3600.0), Duration::ZERO));
         // Unknown shell age: nothing waits (the previous behaviour).
         assert!(!wait_while_shell_starts(None, Duration::ZERO));
+    }
+
+    #[test]
+    fn every_screen_must_show_the_new_wallpaper() {
+        use gnome::{ShellClone, ShellState};
+        let to_clones = |v: &[(u64, u32)]| v.iter().map(|&(monitor, pid)| ShellClone { monitor, pid }).collect();
+        let state = |monitors: usize, list: &[(u64, u32)]| ShellState {
+            monitors,
+            clones: to_clones(list),
+            clones_reported: true,
+            ..Default::default()
+        };
+        // Both screens show the process that just started.
+        assert!(clones_follow(&state(2, &[(0, 137), (1, 137)]), 137));
+        // A screen still waiting for a window (pid 0) or showing an older process: not done.
+        assert!(!clones_follow(&state(2, &[(0, 137), (1, 0)]), 137));
+        assert!(!clones_follow(&state(2, &[(0, 137), (1, 99)]), 137));
+        // A screen without any copy at all, and GNOME reporting no screens.
+        assert!(!clones_follow(&state(2, &[(0, 137)]), 137));
+        assert!(!clones_follow(&state(0, &[]), 137));
+        // Extensions before the report send no copies: nothing to check, they pass.
+        assert!(clones_follow(&ShellState { monitors: 2, ..Default::default() }, 137));
     }
 }
