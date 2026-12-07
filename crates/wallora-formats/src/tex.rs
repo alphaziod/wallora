@@ -149,9 +149,10 @@ impl<'a> Mip<'a> {
     pub fn data(&self) -> Result<Cow<'a, [u8]>> {
         if self.lz4 {
             // The declared size drives the decoder's reservation: refuse one the compressed
-            // input cannot plausibly produce (the LZ4 block format expands at most ~255×).
+            // input cannot plausibly produce (LZ4's block format measured at most 254×, the
+            // format's ceiling is ~255×, so 256× plus a small constant stays safe).
             let declared = self.decompressed_size as usize;
-            let plausible = self.raw.len().saturating_mul(1024).saturating_add(1 << 20);
+            let plausible = self.raw.len().saturating_mul(256).saturating_add(1 << 16);
             if declared > plausible {
                 return Err(Error::Invalid(format!(
                     "declared mip size {declared} is implausible for {} compressed bytes",

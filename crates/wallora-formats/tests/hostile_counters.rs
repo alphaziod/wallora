@@ -84,3 +84,28 @@ fn a_huge_block_mip_is_rejected_without_decoding_an_output_it_cannot_fill() {
     // 65 536 × 65 536 BC1 pixels need 2 GiB of blocks: the 8 declared bytes cannot cover them.
     assert!(mip.rgba(PixelFormat::Bc1).is_err());
 }
+
+/// The mesh count stays within the input-proportional bound but a Mesh is much larger than the
+/// 12 bytes the old bound credited it: with ~26 MiB of input the reservation reached 2 000 000
+/// × 176 bytes, 13.5× the file. The bound is the real allocation unit now, so the reservation
+/// stays within the file size.
+#[test]
+fn a_mesh_count_within_the_input_bound_cannot_reserve_past_the_file_size() {
+    let mut mdl = model();
+    mdl[17..21].copy_from_slice(&2_000_000_u32.to_le_bytes());
+    mdl.resize(mdl.len() + (26 << 20), 0);
+    assert!(Model::parse(&mdl).is_err());
+}
+
+/// 256 KiB of compressed data declaring 1024× its size (268 MB): the old plausibility bound
+/// (1024× + 1 MiB) let the decoder reserve the whole 268 MB. LZ4's block format measured at
+/// most 254×, so the bound is 256× plus a small constant.
+#[test]
+fn a_lz4_mip_size_within_the_old_ratio_bound_is_refused() {
+    let mut tex = texture(0, 2, &vec![0; 256 << 10]);
+    tex[75..79].copy_from_slice(&(268_435_456_u32).to_le_bytes());
+    let parsed = Texture::parse(&tex).unwrap();
+    let mip = &parsed.images[0][0];
+    assert!(mip.data().is_err());
+    assert!(mip.rgba(PixelFormat::Rgba8).is_err());
+}

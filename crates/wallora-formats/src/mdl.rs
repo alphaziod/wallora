@@ -209,7 +209,7 @@ impl Model {
         ensure(groups == 1 && count > 0, "unexpected mesh header")?;
         ensure(!puppet || count == 1, "unknown puppet profile")?;
 
-        let mut meshes = reserved(&r, count as usize, 12);
+        let mut meshes = reserved(&r, count as usize);
         for _ in 0..count {
             meshes.push(mesh(&mut r, version, puppet)?);
         }
@@ -291,11 +291,12 @@ fn ensure(cond: bool, msg: &str) -> Result<()> {
     if cond { Ok(()) } else { Err(Error::Invalid(msg.to_string())) }
 }
 
-/// A vector sized for `n` items of `item_bytes` bytes each, never reserving more than the
-/// remaining input could fill: `n` and the sizes it is derived from are declared by the file
-/// and can be anything, while every item is read from at least `item_bytes` real bytes.
-fn reserved<T>(r: &Reader, n: usize, item_bytes: usize) -> Vec<T> {
-    Vec::with_capacity(n.min(r.remaining() / item_bytes))
+/// A vector sized for `n` items, never reserving more than the remaining input holds: `n` and
+/// the sizes it is derived from are declared by the file and can be anything, so the count is
+/// bounded by the real allocation unit (`size_of::<T>()`), not by a declared stride that a
+/// larger struct can amplify.
+fn reserved<T>(r: &Reader, n: usize) -> Vec<T> {
+    Vec::with_capacity(n.min(r.remaining() / size_of::<T>()))
 }
 
 fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
@@ -314,7 +315,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     let size = r.u32()? as usize;
     ensure(size > 0 && size.is_multiple_of(format.stride()), "vertex block size does not match the stride")?;
     let count = size / format.stride();
-    let mut vertices = reserved(r, count, format.stride());
+    let mut vertices = reserved(r, count);
     for _ in 0..count {
         let mut v = Vertex { position: r.f32s()?, ..Default::default() };
         if format == VertexFormat::SkinnedMorph {
@@ -341,7 +342,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
 
     let size = r.u32()? as usize;
     ensure(size.is_multiple_of(6), "index block is not whole triangles")?;
-    let mut indices = reserved(r, size / 2, 2);
+    let mut indices = reserved(r, size / 2);
     for _ in 0..size / 2 {
         let i = r.u16()?;
         ensure((i as usize) < count, "vertex index out of range")?;
@@ -522,7 +523,7 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
         for _ in 0..tracks_n + target_count {
             r.u32()?;
             ensure(r.u32()? as usize == frame_count * 36, "bad track size")?;
-            let mut keys = reserved(r, frame_count, 36);
+            let mut keys = reserved(r, frame_count);
             for _ in 0..frame_count {
                 keys.push(r.f32s()?);
             }
@@ -545,7 +546,7 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
                     let channel = r.u16()?;
                     let size = r.u32()? as usize;
                     ensure(channel == i && size == frame_count * 4, "bad morph track")?;
-                    let mut values = reserved(r, frame_count, 4);
+                    let mut values = reserved(r, frame_count);
                     for _ in 0..frame_count {
                         values.push(r.f32()?);
                     }
@@ -571,7 +572,7 @@ fn float_tracks(r: &mut Reader, count: usize, frame_count: usize) -> Result<Vec<
         .map(|_| {
             r.u32()?;
             ensure(r.u32()? as usize == frame_count * 4, "bad float track size")?;
-            let mut values = reserved(r, frame_count, 4);
+            let mut values = reserved(r, frame_count);
             for _ in 0..frame_count {
                 values.push(r.f32()?);
             }
@@ -636,8 +637,11 @@ mod tests {
         assert!(reader.is_empty());
     }
 
-    /// A track declaring the largest frame count whose byte size still fits a u32, with no key
-    /// bytes behind it: the key vector must not be reserved from the declared count alone.
+    /// Regression guard for the track key path: a declared frame count with no key bytes behind
+    /// it must end as a clean error, with the vector reserved through `reserved()` only. Not a
+    /// red-green proof: the old `collect()` path did not pre-reserve from the size hint on
+    /// current rustc (the test passes on the unfixed baseline too). The red-green proofs for
+    /// reservation bounds live in tests/hostile_counters.rs, under a memory cap.
     #[test]
     fn animation_key_tracks_do_not_reserve_more_than_the_input_holds() {
         fn words(data: &mut Vec<u8>, values: &[u32]) {
