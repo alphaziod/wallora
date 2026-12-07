@@ -328,6 +328,22 @@ impl Material {
 mod tests {
     use super::*;
 
+    /// These tests need a real device: on a machine without one they may only
+    /// return `None` when the skip is asked for explicitly
+    /// (`WALLORA_ALLOW_GPU_SKIP=1`, as `tools/check-all.sh` does — it then
+    /// prints the skip as its own line). Without the flag a missing adapter is
+    /// a failure, so a green run can never hide an untested renderer.
+    fn gpu() -> Option<crate::Gpu> {
+        let Ok(gpu) = crate::Gpu::new() else {
+            if std::env::var_os("WALLORA_ALLOW_GPU_SKIP").as_deref() == Some(std::ffi::OsStr::new("1")) {
+                println!("GPU tests skipped (no adapter)");
+                return None;
+            }
+            panic!("no wgpu adapter: these GPU tests would pass without proving anything; set WALLORA_ALLOW_GPU_SKIP=1 to skip them explicitly");
+        };
+        Some(gpu)
+    }
+
     #[test]
     fn mvp_heuristic_observes_translated_real_shaders() {
         let assets = std::env::var_os("WALLORA_ASSETS").map(std::path::PathBuf::from)
@@ -341,8 +357,7 @@ mod tests {
         assert!(vertex.contains("#ifdef TRANSFORM"), "the test needs the real shader's inactive branch");
         let commented = vertex.replacen(active, &format!("gl_Position = vec4(a_Position, 1.0); // {active}"), 1);
         let included = vertex.replacen(active, "#include \"wallora-test-transform.h\"", 1);
-        let Ok(gpu) = crate::Gpu::new() else {
-            eprintln!("skipping shader MVP test: no wgpu adapter");
+        let Some(gpu) = gpu() else {
             return;
         };
         let check = |source: &str, transform: bool| {
@@ -367,8 +382,7 @@ mod tests {
     /// wallpapers measured at most 288 bytes over 484 corpus shader files.
     #[test]
     fn a_huge_uniform_block_is_refused_before_any_buffer_is_created() {
-        let Ok(gpu) = crate::Gpu::new() else {
-            eprintln!("skipping uniform block test: no wgpu adapter");
+        let Some(gpu) = gpu() else {
             return;
         };
         let assets = Assets::test_files(&[
