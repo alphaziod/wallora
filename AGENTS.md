@@ -2,7 +2,7 @@
 
 ## Checks
 
-Run these commands from the repository root. Cargo uses cached dependencies in offline mode. The first build downloads the prebuilt V8 static library (network required); later builds reuse the copy under `target/`.
+Run these commands from the repository root. Cargo uses cached dependencies in offline mode; a fresh clone has no cache yet, so run `cargo fetch` once before any `--offline` command. The first build downloads the prebuilt V8 static library (network required); later builds reuse the copy under `target/`.
 
 ```sh
 cargo build --offline --release
