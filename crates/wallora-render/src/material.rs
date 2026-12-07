@@ -21,6 +21,13 @@ pub struct Vertex {
 /// The layout of `Vertex`, the vertices of every quad and sprite.
 pub const QUAD_LAYOUT: &[VertexAttribute] = &[VertexAttribute::Position, VertexAttribute::Uv, VertexAttribute::Color];
 
+/// Uniform blocks larger than this are refused. The size comes from the shader: naga compiles
+/// constant arrays of any size (a 90-byte shader measured a 1.6 GB span), the bind group layout
+/// does not check it (`min_binding_size: None`), and the block's bytes are allocated for every
+/// drawn frame. Real wallpapers measured at most 288 bytes over 484 corpus shader files, so
+/// 64 KiB leaves a 200× margin while cutting every abusive span.
+pub const MAX_UNIFORM_BLOCK: u32 = 1 << 16;
+
 /// How triangles are rasterised: depth buffer (3D scenes) and face culling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Raster {
@@ -162,6 +169,11 @@ impl Material {
 
         let vertex_block = blocks(&program.vertex.module).into_iter().next();
         let fragment_block = blocks(&program.fragment.module).into_iter().next();
+        for b in [&vertex_block, &fragment_block].into_iter().flatten() {
+            if b.size > MAX_UNIFORM_BLOCK {
+                return Err(format!("{shader}: uniform block of {} bytes, over the {}-byte limit", b.size, MAX_UNIFORM_BLOCK));
+            }
+        }
         let mut e0 = Vec::new();
         for (b, vis) in [(&vertex_block, wgpu::ShaderStages::VERTEX), (&fragment_block, wgpu::ShaderStages::FRAGMENT)] {
             if let Some(b) = b {
@@ -289,7 +301,8 @@ impl Material {
     }
 
     /// Fills a uniform block: annotation defaults, then material values (by their material name, or label),
-    /// then engine values (by uniform name).
+    /// then engine values (by uniform name). Blocks are size-gated by `Material::new`
+    /// (`MAX_UNIFORM_BLOCK`): the size comes from the shader and drives the allocation here.
     pub fn fill(&self, block: &Block, material: &BTreeMap<String, Json>, engine: &HashMap<String, Vec<f32>>) -> Vec<u8> {
         let mut buf = vec![0u8; block.size.max(16) as usize];
         for m in &block.members {
@@ -346,5 +359,27 @@ mod tests {
         assert!(!check(&commented, true), "a comment containing the real source line must not count");
         assert!(check(&included, true), "the real source line in an active #include must count");
         assert!(!check(&included, false), "an #include inside a disabled branch must not count");
+    }
+
+    /// A hostile shader's constant array drives the uniform block's size: naga compiles arrays of
+    /// any size (a 90-byte shader measured a 1.6 GB span) and those bytes are allocated for every
+    /// drawn frame. The material must refuse the block before anything is created. Real
+    /// wallpapers measured at most 288 bytes over 484 corpus shader files.
+    #[test]
+    fn a_huge_uniform_block_is_refused_before_any_buffer_is_created() {
+        let Ok(gpu) = crate::Gpu::new() else {
+            eprintln!("skipping uniform block test: no wgpu adapter");
+            return;
+        };
+        let assets = Assets::test_files(&[
+            ("shaders/hostile.vert", "void main() { gl_Position = vec4(0.0); }"),
+            // 262144 floats × 16 bytes of std140 stride: a 4 MiB block declared by a 90-byte shader.
+            ("shaders/hostile.frag", "layout(std140, binding = 0) uniform U { float junk[262144]; } u;\nvoid main() { gl_FragColor = vec4(u.junk[0]); }"),
+        ], None);
+        let Err(err) = Material::new(gpu.device(), &assets, "hostile", &Default::default(), &[],
+            Blend::Normal, wgpu::TextureFormat::Rgba8Unorm, &[], Raster::default()) else {
+            panic!("the hostile uniform block was accepted");
+        };
+        assert!(err.contains("uniform block"), "{err}");
     }
 }
