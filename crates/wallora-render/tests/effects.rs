@@ -1,5 +1,5 @@
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
-use wallora_render::{Assets, Gpu, Layers, Renderer};
+use wallora_render::{Assets, Layers, Renderer};
 use wallora_scene::{Scene, UserValues};
 
 struct Scratch(PathBuf);
@@ -12,16 +12,12 @@ impl Drop for Scratch {
 
 #[test]
 fn unique_effect_target_survives_a_discarded_frame() {
-    // Same rule as the unit tests in `material.rs`: a missing adapter is only
-    // tolerated when the skip is asked for explicitly (`WALLORA_ALLOW_GPU_SKIP=1`,
-    // as `tools/check-all.sh` does — it then prints the skip as its own line).
-    let gpu = match Gpu::new() {
-        Ok(gpu) => gpu,
-        Err(_) if std::env::var_os("WALLORA_ALLOW_GPU_SKIP").as_deref() == Some(std::ffi::OsStr::new("1")) => {
-            println!("GPU tests skipped (no adapter)");
-            return;
-        }
-        Err(err) => panic!("no wgpu adapter ({err}): this GPU test would pass without proving anything; set WALLORA_ALLOW_GPU_SKIP=1 to skip it explicitly"),
+    // Same shared guard as the unit tests (`gpu_or_skip`): a missing adapter
+    // is only tolerated when the skip is asked for explicitly
+    // (`WALLORA_ALLOW_GPU_SKIP=1`, as `tools/check-all.sh` does — it then
+    // prints the skip as its own `GPU-tests` line).
+    let Some(gpu) = wallora_render::gpu_or_skip() else {
+        return;
     };
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let scratch = std::env::temp_dir().join(format!("wallora-effect-{}-{nonce}", std::process::id()));

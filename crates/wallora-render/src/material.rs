@@ -328,20 +328,14 @@ impl Material {
 mod tests {
     use super::*;
 
-    /// These tests need a real device: on a machine without one they may only
-    /// return `None` when the skip is asked for explicitly
+    /// The shared GPU guard (`crate::gpu_or_skip`): without a device these
+    /// tests return `None` only when the skip is asked for explicitly
     /// (`WALLORA_ALLOW_GPU_SKIP=1`, as `tools/check-all.sh` does — it then
-    /// prints the skip as its own line). Without the flag a missing adapter is
-    /// a failure, so a green run can never hide an untested renderer.
+    /// prints the skip as its own `GPU-tests` line). Without the flag a
+    /// missing adapter is a failure, so a green run can never hide an
+    /// untested renderer.
     fn gpu() -> Option<crate::Gpu> {
-        let Ok(gpu) = crate::Gpu::new() else {
-            if std::env::var_os("WALLORA_ALLOW_GPU_SKIP").as_deref() == Some(std::ffi::OsStr::new("1")) {
-                println!("GPU tests skipped (no adapter)");
-                return None;
-            }
-            panic!("no wgpu adapter: these GPU tests would pass without proving anything; set WALLORA_ALLOW_GPU_SKIP=1 to skip them explicitly");
-        };
-        Some(gpu)
+        crate::gpu_or_skip()
     }
 
     #[test]

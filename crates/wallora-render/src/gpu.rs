@@ -1489,6 +1489,26 @@ impl<'a> Renderer<'a> {
     }
 }
 
+/// The one guard every GPU-backed test goes through (unit tests in this
+/// crate, integration tests under `tests/`): a missing adapter is only
+/// tolerated when the skip is asked for explicitly (`WALLORA_ALLOW_GPU_SKIP=1`,
+/// as `tools/check-all.sh` sets — it then enumerates every test target that
+/// calls this function by grepping the sources, so a new GPU test file
+/// inherits the dedicated `GPU-tests` line without touching the script).
+/// Without the flag a missing adapter panics, so a green run can never hide
+/// an untested renderer.
+#[doc(hidden)]
+pub fn gpu_or_skip() -> Option<Gpu> {
+    match Gpu::new() {
+        Ok(gpu) => Some(gpu),
+        Err(_) if std::env::var_os("WALLORA_ALLOW_GPU_SKIP").as_deref() == Some(std::ffi::OsStr::new("1")) => {
+            println!("GPU tests skipped (no adapter)");
+            None
+        }
+        Err(err) => panic!("no wgpu adapter ({err}): this GPU test would pass without proving anything; set WALLORA_ALLOW_GPU_SKIP=1 to skip it explicitly"),
+    }
+}
+
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
@@ -1496,10 +1516,7 @@ mod presentation_tests {
 
     #[test]
     fn covered_layer_bounds_match_the_blitted_image() {
-        let Ok(gpu) = Gpu::new() else {
-            eprintln!("skipping cover presentation test: no wgpu adapter");
-            return;
-        };
+        let Some(gpu) = gpu_or_skip() else { return; };
         let assets = Assets::test_files(&[
             ("models/layer.json", r#"{"material":"materials/layer.json"}"#),
             ("materials/layer.json", r#"{"passes":[{"blending":"normal"}]}"#),
@@ -1534,10 +1551,7 @@ mod regression_tests {
 
     #[test]
     fn fullscreen_passthrough_and_compose_leave_the_background_rgb_untinted() {
-        let Ok(gpu) = Gpu::new() else {
-            eprintln!("skipping offscreen composition test: no wgpu adapter");
-            return;
-        };
+        let Some(gpu) = gpu_or_skip() else { return; };
         let assets = Assets::test_files(&[
             ("models/compose.json", r#"{"material":"materials/compose.json"}"#),
             ("materials/compose.json", r#"{"passes":[{"shader":"composelayer","blending":"normal","textures":["_rt_FullFrameBuffer"]}]}"#),
@@ -1564,10 +1578,7 @@ mod regression_tests {
 
     #[test]
     fn copy_effect_pass_fills_the_named_history_buffer() {
-        let Ok(gpu) = Gpu::new() else {
-            eprintln!("skipping offscreen effect copy test: no wgpu adapter");
-            return;
-        };
+        let Some(gpu) = gpu_or_skip() else { return; };
         let input = gpu.target(4, 4);
         let output = gpu.target(4, 4);
         let history = gpu.target(4, 4);
