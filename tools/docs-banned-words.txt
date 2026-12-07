@@ -1,0 +1,6 @@
+# Whole-word expressions. Escape explicit wording so this control file stays neutral.
+\x70orn(?:ography|ographie|ographique|ographic)?
+\x68entai
+\x78xx
+\x6eudity
+\x6eudité
