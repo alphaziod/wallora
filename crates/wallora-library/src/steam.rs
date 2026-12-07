@@ -88,7 +88,10 @@ impl WorkshopItem {
 pub fn parse_collection_title(line: &str) -> Option<String> {
     let rest = line.strip_prefix("collection ")?;
     let (id, title) = rest.split_once('\t').unwrap_or((rest, ""));
-    id.bytes().all(|b| b.is_ascii_digit()).then(|| if title.is_empty() { id.to_owned() } else { title.to_owned() })
+    // The helper always prints a numeric id: an empty one is broken output, not a wallpaper
+    // (`all` alone would accept the empty string).
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| if title.is_empty() { id.to_owned() } else { title.to_owned() })
 }
 
 /// The ids `wallora-steam subscribe` / `unsubscribe` reports done (`ok <id>`) and failed (`fail <id> <reason>`).
@@ -96,10 +99,16 @@ pub fn parse_changes(output: &str) -> (Vec<String>, Vec<(String, String)>) {
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for line in output.lines() {
         if let Some(id) = line.strip_prefix("ok ") {
-            done.push(id.trim().to_owned());
+            let id = id.trim();
+            // An id the helper left empty cannot be subscribed or shown: not a result.
+            if !id.is_empty() {
+                done.push(id.to_owned());
+            }
         } else if let Some(rest) = line.strip_prefix("fail ") {
             let (id, why) = rest.split_once(' ').unwrap_or((rest, ""));
-            failed.push((id.to_owned(), why.to_owned()));
+            if !id.is_empty() {
+                failed.push((id.to_owned(), why.to_owned()));
+            }
         }
     }
     (done, failed)

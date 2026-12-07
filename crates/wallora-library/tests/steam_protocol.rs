@@ -6,6 +6,23 @@ use wallora_library::steam::{
     parse_collection_title, parse_subscriptions, preview_address, workshop_id,
 };
 
+/// Found by the codex audit: an empty identifier must not stand for a result. The helper
+/// (`wallora-steam`) always prints `collection <id>\t<title>` and `ok|fail <id>` with a numeric
+/// id, so an empty one is broken output, not a wallpaper.
+#[test]
+fn an_empty_collection_id_does_not_yield_a_title() {
+    assert_eq!(parse_collection_title("collection \tTitle"), None);
+}
+
+#[test]
+fn empty_change_ids_are_ignored() {
+    assert!(parse_changes("ok \nfail ").0.is_empty());
+    assert!(parse_changes("ok \nfail ").1.is_empty());
+    // Real lines keep working, trailing spaces included.
+    assert_eq!(parse_changes("ok 42 \nfail 43 timed out\nok  56\n"),
+        (vec!["42".into(), "56".into()], vec![("43".into(), "timed out".into())]));
+}
+
 #[test]
 fn subscriptions_and_user_item_ids_accept_only_decimal_identifiers() {
     assert_eq!(parse_subscriptions("\"publishedfileid\" \"41\"\n\"publishedfileid\" \"x\"\n\"other\" \"7\"\n"), ["41"]);
