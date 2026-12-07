@@ -27,15 +27,44 @@ step Privacy tools/check-privacy.sh
 step Docs tools/check-docs.sh
 # The GPU-backed renderer tests: a real device runs them again on their own so
 # the skip can be seen in the output instead of passing unnoticed inside Tests.
-if cargo test --offline --release -p wallora-render --lib --test effects -j 24 -- --nocapture >"$gpu_log" 2>&1; then
-    if grep -q "GPU tests skipped (no adapter)" "$gpu_log"; then
-        printf '%s\n' 'GPU-tests SKIPPED (no adapter)'
-    else
-        printf '%s OK\n' 'GPU-tests'
-    fi
-else
+# The guarded targets are discovered from the sources — every file that calls
+# the shared guard `gpu_or_skip` maps to its crate's lib tests (`src/`) or
+# integration test (`tests/<name>.rs`) — so a new GPU test file is covered
+# without touching this script. An empty enumeration fails the step: a
+# renderer without any guarded GPU test would leave this line saying nothing.
+mapfile -t gpu_targets < <(
+    grep -rl --include='*.rs' 'gpu_or_skip' crates | sed -E \
+        -e 's|^crates/([^/]+)/src/.*|\1 lib|' \
+        -e 's|^crates/([^/]+)/tests/([^/]+)/main\.rs$|\1 \2|' \
+        -e 's|^crates/([^/]+)/tests/([^/]+)\.rs$|\1 \2|' |
+    sort -u
+)
+if [ "${#gpu_targets[@]}" -eq 0 ]; then
     printf '%s ECHEC\n' 'GPU-tests'
-    cat "$gpu_log" >&2
+    echo 'No test target uses the shared GPU guard (gpu_or_skip): nothing proves the renderer.' >&2
     failed=1
+else
+    gpu_args=()
+    previous=''
+    for entry in "${gpu_targets[@]}"; do
+        crate=${entry%% *}
+        tgt=${entry#* }
+        if [ "$crate" != "$previous" ]; then
+            gpu_args+=(-p "$crate")
+            previous=$crate
+        fi
+        if [ "$tgt" = lib ]; then gpu_args+=(--lib); else gpu_args+=(--test "$tgt"); fi
+    done
+    if cargo test --offline --release "${gpu_args[@]}" -j 24 -- --nocapture >"$gpu_log" 2>&1; then
+        if grep -q "GPU tests skipped (no adapter)" "$gpu_log"; then
+            printf '%s\n' 'GPU-tests SKIPPED (no adapter)'
+        else
+            printf '%s OK\n' 'GPU-tests'
+        fi
+    else
+        printf '%s ECHEC\n' 'GPU-tests'
+        cat "$gpu_log" >&2
+        failed=1
+    fi
 fi
 exit "$failed"
