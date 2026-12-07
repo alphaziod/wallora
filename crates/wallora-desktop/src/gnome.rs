@@ -16,6 +16,25 @@ pub fn shell_pid() -> Option<u32> {
     })
 }
 
+/// Seconds since GNOME Shell started (its `/proc/<pid>/stat` start time against the system
+/// clock), so the launcher can tell a shell that is still starting from one where the
+/// extension is simply absent.
+pub fn shell_age() -> Option<f64> {
+    let pid = shell_pid()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let uptime: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
+    age_from_stat(&stat, uptime)
+}
+
+/// Shell start age from a `/proc/<pid>/stat` line and the system uptime: field 22
+/// (`starttime`, in clock ticks since boot) sits after `comm`, which may contain spaces.
+fn age_from_stat(stat: &str, uptime: f64) -> Option<f64> {
+    const TICKS_PER_SECOND: f64 = 100.0; // USER_HZ, the value Linux reports for `sysconf(_SC_CLK_TCK)`.
+    let after_comm = stat.rsplit_once(')')?.1;
+    let start_ticks: f64 = after_comm.split_whitespace().nth(19)?.parse().ok()?;
+    Some(uptime - start_ticks / TICKS_PER_SECOND)
+}
+
 /// GNOME Shell's file system root: `/proc/<pid>/root` when it runs in a container, else `/`.
 pub fn shell_root() -> PathBuf {
     use std::os::unix::fs::MetadataExt;
@@ -290,6 +309,16 @@ pub fn native_size(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_start_age_from_stat() {
+        // A `comm` field with spaces must not shift the field index. `starttime` (field 22) = 1234
+        // ticks = 12.34 s after boot; uptime 1 min → the shell is 47.66 s old.
+        let stat = "26795 (gnome-shel[l]) S 1 26795 26795 0 -1 4194560 0 0 0 0 0 0 0 0 0 0 0 0 1234 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        assert_eq!(age_from_stat(stat, 60.0), Some(47.66));
+        // `starttime` missing: unknown age, never guessed.
+        assert_eq!(age_from_stat("1 (sh) S 1 1 1", 60.0), None);
+    }
 
     #[test]
     fn samsung_and_turned_predator() {

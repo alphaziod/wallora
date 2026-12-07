@@ -19,6 +19,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 #### 2026-12-07
 
+- Wait a few seconds for the Wallora GNOME extension when GNOME Shell has just started: at login its bus name is not owned yet, and the wallpaper took the X11 fallback instead of the extension's native Wayland path (`wallora-app`).
 - Bound the format readers by the real input: hostile counts declared by a `.mdl` file and compressed-texture block dimensions can no longer drive gigabyte reservations (`wallora-formats`), and a declared LZ4 size is refused past a ratio the format cannot reach.
 - Keep a UTF-8 character split across two steamcmd reads whole instead of decoding it as two replacement characters (`wallora-library`).
 - Refuse uniform blocks over 64 KiB before anything is created: a Workshop shader's constant array compiled to a span driving a gigabyte allocation on every drawn frame (`wallora-render`).

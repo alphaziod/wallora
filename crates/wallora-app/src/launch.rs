@@ -16,6 +16,19 @@ use wallora_desktop::gnome;
 
 const UNITS: [&str; 2] = ["wallora", "wallora-b"];
 
+/// The extension owns its bus name a few seconds after GNOME Shell starts: wait for it at most
+/// this long (checked every poll), and only while the shell itself is still starting. A shell
+/// that has been up for a while without the extension simply does not have it.
+const EXTENSION_GRACE_POLL: Duration = Duration::from_millis(500);
+const EXTENSION_GRACE_LIMIT: Duration = Duration::from_secs(12);
+const SHELL_START_GRACE: f64 = 30.0;
+
+/// Whether to keep waiting for the extension: only while the shell is young, and no longer
+/// than the grace limit. With an unknown shell age nothing waits (the previous behaviour).
+fn wait_while_shell_starts(shell_age: Option<f64>, waited: Duration) -> bool {
+    waited < EXTENSION_GRACE_LIMIT && shell_age.is_some_and(|a| a < SHELL_START_GRACE)
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
@@ -71,11 +84,20 @@ enum Desktop {
 impl Desktop {
     fn detect() -> Result<Self, String> {
         if gnome::shell_pid().is_some() {
-            if let Some(bus) = gnome::bus()
-                && gnome::shell_windows(&bus, &[]).is_some()
-            {
-                let socket = gnome::wayland_socket().ok_or("GNOME tourne mais sa connexion Wayland est introuvable.")?;
-                return Ok(Self::Gnome { socket, relay: gnome::extension_relays(&bus) });
+            // At login the extension owns its bus name a few seconds after the shell: without
+            // waiting, the wallpaper would take the X11 fallback instead of the extension's.
+            let t0 = Instant::now();
+            loop {
+                if let Some(bus) = gnome::bus()
+                    && gnome::shell_windows(&bus, &[]).is_some()
+                {
+                    let socket = gnome::wayland_socket().ok_or("GNOME tourne mais sa connexion Wayland est introuvable.")?;
+                    return Ok(Self::Gnome { socket, relay: gnome::extension_relays(&bus) });
+                }
+                if !wait_while_shell_starts(gnome::shell_age(), t0.elapsed()) {
+                    break;
+                }
+                std::thread::sleep(EXTENSION_GRACE_POLL);
             }
             let (display, auth) = gnome::xwayland().ok_or("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable.")?;
             return Ok(Self::GnomeX11 { display, auth });
@@ -271,5 +293,23 @@ pub fn command_line(args: &[String]) -> Option<i32> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_grace_only_while_the_shell_starts() {
+        // Shell just started: the extension may still be on its way, wait (within the limit).
+        assert!(wait_while_shell_starts(Some(3.0), Duration::ZERO));
+        assert!(wait_while_shell_starts(Some(3.0), EXTENSION_GRACE_LIMIT - Duration::from_millis(1)));
+        // Past the limit, stop waiting: the fallback applies.
+        assert!(!wait_while_shell_starts(Some(3.0), EXTENSION_GRACE_LIMIT));
+        // A shell that has been up for a while without the extension: it is absent, not late.
+        assert!(!wait_while_shell_starts(Some(3600.0), Duration::ZERO));
+        // Unknown shell age: nothing waits (the previous behaviour).
+        assert!(!wait_while_shell_starts(None, Duration::ZERO));
     }
 }
