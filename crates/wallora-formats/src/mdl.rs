@@ -209,7 +209,7 @@ impl Model {
         ensure(groups == 1 && count > 0, "unexpected mesh header")?;
         ensure(!puppet || count == 1, "unknown puppet profile")?;
 
-        let mut meshes = Vec::with_capacity(count as usize);
+        let mut meshes = reserved(&r, count as usize, 12);
         for _ in 0..count {
             meshes.push(mesh(&mut r, version, puppet)?);
         }
@@ -291,6 +291,13 @@ fn ensure(cond: bool, msg: &str) -> Result<()> {
     if cond { Ok(()) } else { Err(Error::Invalid(msg.to_string())) }
 }
 
+/// A vector sized for `n` items of `item_bytes` bytes each, never reserving more than the
+/// remaining input could fill: `n` and the sizes it is derived from are declared by the file
+/// and can be anything, while every item is read from at least `item_bytes` real bytes.
+fn reserved<T>(r: &Reader, n: usize, item_bytes: usize) -> Vec<T> {
+    Vec::with_capacity(n.min(r.remaining() / item_bytes))
+}
+
 fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     let material = r.cstr()?.to_string();
     ensure(!material.is_empty(), "empty material")?;
@@ -307,7 +314,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     let size = r.u32()? as usize;
     ensure(size > 0 && size.is_multiple_of(format.stride()), "vertex block size does not match the stride")?;
     let count = size / format.stride();
-    let mut vertices = Vec::with_capacity(count);
+    let mut vertices = reserved(r, count, format.stride());
     for _ in 0..count {
         let mut v = Vertex { position: r.f32s()?, ..Default::default() };
         if format == VertexFormat::SkinnedMorph {
@@ -334,7 +341,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
 
     let size = r.u32()? as usize;
     ensure(size.is_multiple_of(6), "index block is not whole triangles")?;
-    let mut indices = Vec::with_capacity(size / 2);
+    let mut indices = reserved(r, size / 2, 2);
     for _ in 0..size / 2 {
         let i = r.u16()?;
         ensure((i as usize) < count, "vertex index out of range")?;
@@ -515,7 +522,10 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
         for _ in 0..tracks_n + target_count {
             r.u32()?;
             ensure(r.u32()? as usize == frame_count * 36, "bad track size")?;
-            let keys: Vec<Key> = (0..frame_count).map(|_| r.f32s()).collect::<Result<_>>()?;
+            let mut keys = reserved(r, frame_count, 36);
+            for _ in 0..frame_count {
+                keys.push(r.f32s()?);
+            }
             tracks.push(keys);
         }
         if let Some(tail) = tail {
@@ -535,7 +545,11 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
                     let channel = r.u16()?;
                     let size = r.u32()? as usize;
                     ensure(channel == i && size == frame_count * 4, "bad morph track")?;
-                    channels.push((0..frame_count).map(|_| r.f32()).collect::<Result<_>>()?);
+                    let mut values = reserved(r, frame_count, 4);
+                    for _ in 0..frame_count {
+                        values.push(r.f32()?);
+                    }
+                    channels.push(values);
                 }
                 morph_groups.push(MorphGroup { scale, channels });
             }
@@ -557,7 +571,11 @@ fn float_tracks(r: &mut Reader, count: usize, frame_count: usize) -> Result<Vec<
         .map(|_| {
             r.u32()?;
             ensure(r.u32()? as usize == frame_count * 4, "bad float track size")?;
-            (0..frame_count).map(|_| r.f32()).collect()
+            let mut values = reserved(r, frame_count, 4);
+            for _ in 0..frame_count {
+                values.push(r.f32()?);
+            }
+            Ok(values)
         })
         .collect()
 }
@@ -616,5 +634,24 @@ mod tests {
             id: 9, texture: "masks/example".into(), sources: vec![7, 3], clipped: vec![9, 4, 2],
         }]);
         assert!(reader.is_empty());
+    }
+
+    /// A track declaring the largest frame count whose byte size still fits a u32, with no key
+    /// bytes behind it: the key vector must not be reserved from the declared count alone.
+    #[test]
+    fn animation_key_tracks_do_not_reserve_more_than_the_input_holds() {
+        fn words(data: &mut Vec<u8>, values: &[u32]) {
+            data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+        }
+        let frame_count: u32 = 119_304_647; // 4 294 967 292 bytes of keys = 4 GiB reserved
+        let mut data = Vec::new();
+        words(&mut data, &[1, 7, 0]); // one animation, its id, a reserved word
+        data.extend(b"a\0m\0"); // name, mode
+        data.extend(60.0_f32.to_le_bytes());
+        words(&mut data, &[frame_count - 1, 0, 1]); // intervals, a reserved word, one bone track
+        words(&mut data, &[0, frame_count * 36]); // track header: a reserved word, the byte size
+        // (the keys themselves are missing)
+        let mut reader = Reader::new(&data);
+        assert!(animations(&mut reader, 1, 0, None).is_err());
     }
 }

@@ -102,9 +102,12 @@ impl<'a> Mip<'a> {
     pub fn rgba(&self, format: PixelFormat) -> Result<Vec<u8>> {
         let data = self.data()?;
         let (w, h) = (self.width as usize, self.height as usize);
-        let px = w * h * self.depth.unwrap_or(1) as usize;
-        let need = |n: usize| {
-            if data.len() < n {
+        // Width, height and depth come from the file: saturating arithmetic keeps an absurd
+        // declaration on the "too short" error path instead of wrapping into a wrong slice or
+        // an output allocation the input cannot justify.
+        let px = (w as u64).saturating_mul(h as u64).saturating_mul(self.depth.unwrap_or(1) as u64);
+        let need = |n: u64| {
+            if (data.len() as u64) < n {
                 Err(Error::Invalid(format!("mip data too short: {} < {n}", data.len())))
             } else {
                 Ok(())
@@ -112,19 +115,24 @@ impl<'a> Mip<'a> {
         };
         match format {
             PixelFormat::Rgba8 => {
-                need(px * 4)?;
-                Ok(data[..px * 4].to_vec())
+                need(px.saturating_mul(4))?;
+                Ok(data[..px as usize * 4].to_vec())
             }
             PixelFormat::Rg8 => {
-                need(px * 2)?;
-                Ok(data[..px * 2].as_chunks::<2>().0.iter().flat_map(|&[r, g]| [r, g, 0, 255]).collect())
+                need(px.saturating_mul(2))?;
+                Ok(data[..px as usize * 2].as_chunks::<2>().0.iter().flat_map(|&[r, g]| [r, g, 0, 255]).collect())
             }
             PixelFormat::R8 => {
                 need(px)?;
-                Ok(data[..px].iter().flat_map(|&r| [r, r, r, 255]).collect())
+                Ok(data[..px as usize].iter().flat_map(|&r| [r, r, r, 255]).collect())
             }
             f => {
                 let decode = block_decoder(f).ok_or_else(|| Error::Unsupported { what: "pixel format", value: format!("{f:?}") })?;
+                // One block of 4×4 pixels is 8 bytes (BC1) or 16: check the compressed data can
+                // hold that many blocks before allocating the full-size output.
+                let blocks = (w.div_ceil(4) as u64).saturating_mul(h.div_ceil(4) as u64);
+                let block_bytes: u64 = if matches!(f, PixelFormat::Bc1) { 8 } else { 16 };
+                need(blocks.saturating_mul(block_bytes))?;
                 let mut out = vec![0u32; w * h];
                 decode(&data, w, h, &mut out).map_err(|e| Error::Invalid(e.to_string()))?;
                 // The decoder writes BGRA words.
@@ -140,7 +148,17 @@ impl<'a> Mip<'a> {
     /// Mip bytes, LZ4-decompressed when needed.
     pub fn data(&self) -> Result<Cow<'a, [u8]>> {
         if self.lz4 {
-            Ok(Cow::Owned(lz4_flex::block::decompress(self.raw, self.decompressed_size as usize)?))
+            // The declared size drives the decoder's reservation: refuse one the compressed
+            // input cannot plausibly produce (the LZ4 block format expands at most ~255×).
+            let declared = self.decompressed_size as usize;
+            let plausible = self.raw.len().saturating_mul(1024).saturating_add(1 << 20);
+            if declared > plausible {
+                return Err(Error::Invalid(format!(
+                    "declared mip size {declared} is implausible for {} compressed bytes",
+                    self.raw.len()
+                )));
+            }
+            Ok(Cow::Owned(lz4_flex::block::decompress(self.raw, declared)?))
         } else {
             Ok(Cow::Borrowed(self.raw))
         }
