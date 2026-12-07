@@ -259,8 +259,10 @@ pub enum SteamcmdEvent {
 /// a line break, so the text is looked at as it comes, not line by line.
 #[derive(Debug, Default)]
 pub struct SteamcmdReader {
-    /// The line being received, colour codes included.
-    pending: String,
+    /// The line being received, colour codes included. Kept as raw bytes: a UTF-8 character can be
+    /// split across two pieces of output, and a line break (an ASCII byte) never occurs inside a
+    /// multi-byte character, so the line is only decoded once it is complete.
+    pending: Vec<u8>,
     /// The prompt already reported for `pending`, so that it is reported once.
     prompted: bool,
 }
@@ -273,20 +275,20 @@ impl SteamcmdReader {
     /// Takes the next piece of output; returns what it means, in order.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<SteamcmdEvent> {
         let mut events = Vec::new();
-        for c in String::from_utf8_lossy(bytes).chars() {
-            if c == '\n' || c == '\r' {
-                let line = std::mem::take(&mut self.pending);
+        for &b in bytes {
+            if b == b'\n' || b == b'\r' {
+                let line = String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned();
                 if !self.prompted {
                     events.extend(Self::prompt(&line));
                 }
                 self.prompted = false;
                 events.extend(Self::line(&line));
             } else {
-                self.pending.push(c);
+                self.pending.push(b);
             }
         }
         if !self.prompted
-            && let Some(prompt) = Self::prompt(&self.pending)
+            && let Some(prompt) = Self::prompt(&String::from_utf8_lossy(&self.pending))
         {
             self.prompted = true;
             events.push(prompt);
