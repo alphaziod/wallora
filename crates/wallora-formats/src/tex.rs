@@ -225,6 +225,9 @@ impl<'a> Texture<'a> {
 
         let container_version = expect_version(&mut r, "TEXB", &[1, 2, 3, 4])?;
         let image_count = r.u32()?;
+        // Consumers read `images[0][0]` (the inspector, the renderer): a texture always has a
+        // first image, and that image a first mip.
+        ensure(image_count > 0, "texture without images")?;
         let mut encoding = Encoding::Raw;
         if container_version >= 3 {
             let fi = r.i32()?;
@@ -246,6 +249,7 @@ impl<'a> Texture<'a> {
                 condition = Some(r.cstr()?.to_string());
             }
             let mip_count = r.u32()?;
+            ensure(mip_count > 0, "texture image without mips")?;
             let mut mips = Vec::with_capacity(mip_count.min(32) as usize);
             for _ in 0..mip_count {
                 let width = r.u32()?;
@@ -325,4 +329,8 @@ fn expect_version(r: &mut Reader, prefix: &str, allowed: &[u32]) -> Result<u32> 
     } else {
         Err(Error::Unsupported { what: "version", value: format!("{prefix}{v:04}") })
     }
+}
+
+fn ensure(cond: bool, msg: &str) -> Result<()> {
+    if cond { Ok(()) } else { Err(Error::Invalid(msg.to_string())) }
 }

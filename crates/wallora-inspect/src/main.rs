@@ -54,3 +54,20 @@ fn main() -> ExitCode {
     }
     code
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The inspector reads `images[0][0]`: a texture with no images used to panic here. The
+    /// parser now refuses it (codex audit, « première image avec mip ») and the inspector
+    /// reports the error instead.
+    #[test]
+    fn a_texture_without_images_is_an_error_not_a_panic() {
+        let mut tex = b"TEXV0005\0TEXI0001\0".to_vec();
+        tex.extend([0_u32, 0, 1, 1, 1, 1, 0].iter().flat_map(|v| v.to_le_bytes()));
+        tex.extend(b"TEXB0001\0");
+        tex.extend(0_u32.to_le_bytes()); // no image at all
+        assert!(describe_texture("hostile.tex", &tex).is_err());
+    }
+}

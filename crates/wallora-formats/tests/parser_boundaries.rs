@@ -117,3 +117,21 @@ fn file_open_returns_io_or_format_errors_for_synthetic_entries() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(root).unwrap();
 }
+
+/// The inspector and the renderer read `images[0][0]`: a texture must always have a first image
+/// with a first mip, or the parser must refuse it (codex audit, « première image avec mip »).
+#[test]
+fn textures_without_images_or_mips_are_rejected() {
+    let words = |bytes: &mut Vec<u8>, values: &[u32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    let mut no_images = b"TEXV0005\0TEXI0001\0".to_vec();
+    words(&mut no_images, &[0, 0, 1, 1, 1, 1, 0]);
+    no_images.extend(b"TEXB0001\0");
+    words(&mut no_images, &[0]); // no image at all
+    rejects("texture", &no_images, |b| Texture::parse(b).is_err());
+
+    let mut no_mips = b"TEXV0005\0TEXI0001\0".to_vec();
+    words(&mut no_mips, &[0, 0, 1, 1, 1, 1, 0]);
+    no_mips.extend(b"TEXB0001\0");
+    words(&mut no_mips, &[1, 0]); // one image, no mip in it
+    rejects("texture", &no_mips, |b| Texture::parse(b).is_err());
+}
