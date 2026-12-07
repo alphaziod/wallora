@@ -4,6 +4,17 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Added
+
+#### 2026-12-07
+
+- `tools/check-all.sh` gates a build, the workspace tests, clippy, the privacy and docs checks, and the GPU-backed renderer tests as their own reported step.
+- `tools/check-privacy.sh` and `tools/check-docs.sh` (with `tools/privacy-allow.txt` and `tools/docs-banned-words.txt`), keeping personal information and banned wording out of the tree.
+- A GitHub Actions CI building in an Arch Linux container, with a cache for the prebuilt V8 static library.
+- Packaging: an AUR `PKGBUILD` (namcap-checked), an AppImage build script, and the GNOME extension pack script.
+- `WALLORA_ALLOW_GPU_SKIP`: a missing GPU adapter fails the GPU tests unless the skip is asked for explicitly, and the shared `gpu_or_skip` guard keeps every GPU test on the same rule; the `GPU-tests` step enumerates the guarded targets from the sources so new GPU test files are covered.
+- `tools/install-local.sh` and `tools/uninstall-local.sh` for a manifest-tracked user installation.
+
 ### Fixed
 
 #### 2026-12-07
