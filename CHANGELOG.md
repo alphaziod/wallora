@@ -20,6 +20,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 #### 2026-12-07
 
+- Stop the previous wallpaper only after the new one has become GNOME's own picture: during the live copies' handover the desktop picture was exposed, and it was still the older wallpaper for a second or two (`wallora-app`).
+- Render snapshots with the settings saved in the app, like the player does: a wallpaper with switched properties (background choices…) was snapshotted with the bare defaults (`wallora-report`).
 - Wait a few seconds for the Wallora GNOME extension when GNOME Shell has just started: at login its bus name is not owned yet, and the wallpaper took the X11 fallback instead of the extension's native Wayland path (`wallora-app`).
 - In the extension mode too, give GNOME a still of the current wallpaper as its desktop picture: between two wallpapers, and everywhere a live copy fails to follow, the fallback was a still left by an earlier wallpaper (`wallora-view`).
 - Restart the wallpaper service when the renderer dies (a screen changing mid-frame killed one through a surface reconfiguration), instead of leaving GNOME's own picture up for the rest of the session (`wallora-app`).

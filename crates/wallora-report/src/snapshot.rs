@@ -177,6 +177,14 @@ fn run(options: Args, reader: Reader) -> Result<Option<DiagnosticReport>, Box<dy
     let mut scene: Scene = from_slice(&scene_data)?;
     wallora_render::scene3d::attach_model_materials(&mut scene, &assets);
     let mut user = project.default_values();
+    // What the user saved in the app: the wallpaper as they see it, not the bare defaults (the
+    // player applies the same values; without this, a snapshot misses every switched property).
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for (key, value) in wallora_library::load_user_values(&id) {
+        if let Some(old) = user.get_mut(&key) {
+            *old = value;
+        }
+    }
     if report_only && let Some(source) = &source {
         user.extend(source.saved());
     }

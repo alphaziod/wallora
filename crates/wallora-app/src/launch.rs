@@ -215,6 +215,19 @@ fn wait_for_clones(bus: &str, pid: u32) -> bool {
     }
 }
 
+/// Waits until the view has made the wallpaper GNOME's own picture (logged when the picture is
+/// written). Best effort: gives up after the limit.
+fn wait_for_still(path: &Path, limit: Duration) -> bool {
+    let t0 = Instant::now();
+    while t0.elapsed() < limit {
+        if std::fs::read_to_string(path).is_ok_and(|l| l.contains("GNOME desktop picture")) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
 /// Whether a wallpaper folder is a scene (scenes need Wallpaper Engine's shaders).
 fn is_scene(dir: &Path) -> bool {
     std::fs::read(dir.join("project.json"))
@@ -290,6 +303,12 @@ pub fn apply(dir: &Path) -> Result<String, String> {
     let link = log_path();
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(&ulog, &link);
+    // While the copies hand over, GNOME's own picture is what shows. It was written a second or
+    // two after the first frame, so stopping the old wallpaper right away exposed the older
+    // still: wait for the new one first.
+    if matches!(desktop, Desktop::Gnome { relay: true, .. }) {
+        wait_for_still(&ulog, Duration::from_secs(10));
+    }
     if let Some(o) = old {
         let _ = systemctl(&["stop", &format!("{o}.service")]).status();
     }
