@@ -1,1 +1,4 @@
 /target
+
+# Private agent handoff (local paths, journal): never commit.
+/CLAUDE.md
