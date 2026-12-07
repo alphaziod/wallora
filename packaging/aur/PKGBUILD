@@ -1,0 +1,67 @@
+pkgbase=wallora-git
+pkgname=(wallora-git wallora-steam-git)
+pkgver=0.1.0.r118.g3a7728b
+pkgrel=1
+pkgdesc='Animated wallpapers for Linux'
+arch=('x86_64')
+url='https://github.com/alphaziod/wallora'
+license=('GPL-3.0-or-later')
+makedepends=('git' 'rust' 'pkgconf' 'gtk4' 'libadwaita' 'openssl' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-driver')
+source=("wallora::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd wallora
+    local version
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+    printf '%s.r%s.g%s\n' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd wallora
+    cargo fetch --locked
+}
+
+build() {
+    cd wallora
+    CARGO_TARGET_DIR=target cargo build --frozen --release --workspace --exclude wallora-steam
+    CARGO_TARGET_DIR=target cargo build --frozen --release -p wallora-steam
+}
+
+package_wallora-git() {
+    depends=('gtk4' 'libadwaita' 'openssl' 'wayland' 'libxkbcommon' 'libxkbcommon-x11'
+             'vulkan-icd-loader' 'vulkan-driver' 'systemd' 'gcc-libs' 'glibc')
+    optdepends=('wallora-steam-git: Workshop browsing and subscriptions'
+                'ffmpeg: video decoding'
+                'libpulse: audio capture'
+                'fontconfig: font lookup'
+                'gamemode: detect games'
+                'gnome-shell: native GNOME wallpaper extension')
+    provides=('wallora')
+    conflicts=('wallora')
+    cd wallora
+    local program file
+    for program in wallora-app wallora-view wallora-wayland wallora-inspect wallora-snapshot wallora-play wallora-report; do
+        install -Dm755 "target/release/$program" "$pkgdir/usr/bin/$program"
+    done
+    install -Dm755 packaging/wallora "$pkgdir/usr/bin/wallora"
+    for file in data/icons/hicolor/*/apps/io.github.wallora.Wallora.png; do
+        install -Dm644 "$file" "$pkgdir/usr/share/${file#data/}"
+    done
+    install -Dm644 data/io.github.wallora.Wallora.desktop "$pkgdir/usr/share/applications/io.github.wallora.Wallora.desktop"
+    install -Dm644 data/io.github.wallora.Wallora.metainfo.xml "$pkgdir/usr/share/metainfo/io.github.wallora.Wallora.metainfo.xml"
+    for file in gnome-extension/*/{metadata.json,extension.js}; do
+        install -Dm644 "$file" "$pkgdir/usr/share/gnome-shell/extensions/${file#gnome-extension/}"
+    done
+}
+
+package_wallora-steam-git() {
+    pkgdesc='Steamworks Workshop helper for Wallora, with Valve runtime'
+    license=('GPL-3.0-or-later' 'LicenseRef-Valve-Steamworks')
+    depends=('gcc-libs' 'glibc')
+    provides=('wallora-steam')
+    conflicts=('wallora-steam')
+    cd wallora
+    install -Dm755 target/release/wallora-steam "$pkgdir/usr/bin/wallora-steam"
+    install -Dm755 target/release/libsteam_api.so "$pkgdir/usr/lib/libsteam_api.so"
+}

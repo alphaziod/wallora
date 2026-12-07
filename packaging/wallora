@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# The desktop entry uses wallora. Cargo builds the interface as wallora-app.
+set -eu
+exec "$(dirname -- "$0")/wallora-app" "$@"
