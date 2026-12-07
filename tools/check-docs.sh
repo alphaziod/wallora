@@ -19,9 +19,11 @@ reference = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|(\S+))")
 html = re.compile(r"""<(?:a|img)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"']+)["']""", re.I)
 fence = re.compile(r"^\s{0,3}(\x60{3,}|~{3,})")
 inline_code = re.compile(r"(\x60+)[^\n]*?\1")
-# Only the shipped user guides are bilingual; developer and agent documents live
-# in English only, so the sibling rule does not apply to them.
-guides = {"user-guide", "install", "troubleshooting"}
+# Bilingual shipped documents: the root README, docs/diagnostic-report, and
+# the user guides once they land (none shipped yet) must exist in English and
+# French. Developer and agent documents live in English only, so the sibling
+# rule does not apply to them.
+bilingual = {"README", "user-guide", "install", "troubleshooting", "diagnostic-report"}
 root = Path.cwd()
 paths = [
     Path(os.fsdecode(path)) for path in subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"]).split(b"\0") if path
@@ -36,9 +38,9 @@ def fail(message):
     errors += 1
 
 for path in paths:
-    if path.parent == Path("docs"):
+    if path.parent == Path("docs") or (path.parent == Path(".") and path.name.startswith("README")):
         base = path.name.removesuffix(".md").removesuffix(".fr")
-        if base in guides:
+        if base in bilingual:
             sibling = path.with_name(base + (".md" if path.name.endswith(".fr.md") else ".fr.md"))
             if sibling not in known:
                 fail(f"{path}: missing guide {sibling}")
