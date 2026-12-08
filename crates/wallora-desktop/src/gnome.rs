@@ -8,12 +8,26 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// GNOME Shell's process.
+/// GNOME Shell's process. The session bus knows which process owns `org.gnome.Shell`, and that
+/// is exact; `/proc` only lists shells in an arbitrary order, where a test bench or a nested
+/// session can be picked instead of the session's own.
 pub fn shell_pid() -> Option<u32> {
+    if let Some(pid) = shell_pid_on_bus(std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref()) {
+        return Some(pid);
+    }
     std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
         let pid: u32 = e.file_name().to_str()?.parse().ok()?;
         (std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim() == "gnome-shell").then_some(pid)
     })
+}
+
+/// The process that owns `org.gnome.Shell` on a session bus.
+fn shell_pid_on_bus(bus: Option<&str>) -> Option<u32> {
+    let answer = busctl(
+        bus?,
+        &["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", "org.gnome.Shell"],
+    )?;
+    answer["data"].get(0)?.as_u64().and_then(|p| u32::try_from(p).ok())
 }
 
 /// Seconds since GNOME Shell started (its `/proc/<pid>/stat` start time against the system
@@ -463,6 +477,17 @@ mod tests {
         assert_eq!(age_from_stat(stat, 60.0), Some(47.66));
         // `starttime` missing: unknown age, never guessed.
         assert_eq!(age_from_stat("1 (sh) S 1 1 1", 60.0), None);
+    }
+
+    #[test]
+    fn the_bus_names_a_shell_or_nothing() {
+        // A bus with no shell on it (here: one that does not exist) names no process.
+        assert_eq!(shell_pid_on_bus(Some("unix:path=/nonexistent/wallora-test-bus")), None);
+        assert_eq!(shell_pid_on_bus(None), None);
+        // On a session with GNOME, the name it gives is a real shell.
+        let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else { return };
+        let Some(pid) = shell_pid_on_bus(Some(&bus)) else { return };
+        assert_eq!(std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim(), "gnome-shell");
     }
 
     #[test]
