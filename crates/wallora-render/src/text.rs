@@ -8,6 +8,36 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 
 pub const PIXELS_PER_POINT: f32 = 300.0 / 72.0;
 
+/// The largest font, in pixels: past it a glyph's outline is walked over an unbounded area.
+const MAX_TEXT_PX: f32 = 8192.0;
+/// The largest picture a text layer is drawn into, per side and in all. A pointsize or a size
+/// read from a wallpaper is not trusted: at 500 000 pixels a side the coverage alone asks for a
+/// terabyte, which the player then pages in.
+const MAX_TEXT_SIDE: usize = 8192;
+const MAX_TEXT_PIXELS: usize = 4096 * 4096;
+/// The largest blur radius of a shadow: past the picture's own size it changes nothing.
+const MAX_BLUR_RADIUS: usize = 4096;
+
+/// The font size in pixels for `points`, never under 1 nor past `MAX_TEXT_PX`. Not `clamp`:
+/// that keeps a NaN pointsize as NaN, where a font of no size at all is asked for.
+#[allow(clippy::manual_clamp)]
+fn font_px(points: f32) -> f32 {
+    (points * PIXELS_PER_POINT).max(1.0).min(MAX_TEXT_PX)
+}
+
+/// The picture's size in pixels for a box of `bw` x `bh` and its padding, kept within what a
+/// text layer can need; the text that no longer fits is cut, as text outside a box is.
+fn raster_size(bw: f32, bh: f32, padding: f32) -> (usize, usize) {
+    let side = |v: f32| (v + 2.0 * padding).ceil().max(1.0) as usize;
+    let (mut w, mut h) = (side(bw).min(MAX_TEXT_SIDE), side(bh).min(MAX_TEXT_SIDE));
+    if w * h > MAX_TEXT_PIXELS {
+        let k = (MAX_TEXT_PIXELS as f32 / (w as f32 * h as f32)).sqrt();
+        w = ((w as f32 * k) as usize).max(1);
+        h = ((h as f32 * k) as usize).max(1);
+    }
+    (w, h)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Align {
     Start,
@@ -168,7 +198,7 @@ pub fn load_font(bytes: Option<Vec<u8>>, name: &str) -> Option<FontVec> {
 
 /// RGBA picture of `(size + 2 × padding)` pixels: white text, coverage in alpha.
 pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
-    let px = (l.points * PIXELS_PER_POINT).max(1.0);
+    let px = font_px(l.points);
     let sf = font.as_scaled(PxScale::from(px));
     let line_h = sf.height() + sf.line_gap();
     let lines = wrap(&sf, l);
@@ -177,7 +207,7 @@ pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
     // The saved box fits the text the editor showed; a longer text (a clock, a date) grows it.
     let text_w = widths.iter().copied().fold(0.0, f32::max).ceil();
     let (bw, bh) = if l.fit { (text_w.max(1.0), block_h.ceil().max(1.0)) } else { (l.size[0].max(text_w), l.size[1].max(block_h.ceil())) };
-    let (w, h) = ((bw + 2.0 * l.padding).ceil().max(1.0) as usize, (bh + 2.0 * l.padding).ceil().max(1.0) as usize);
+    let (w, h) = raster_size(bw, bh, l.padding);
     let mut cover = vec![0.0f32; w * h];
     let top = l.padding + l.valign.offset(bh - block_h);
     for (i, line) in lines.iter().enumerate() {
@@ -206,7 +236,7 @@ pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
     }
     let mut rgba = vec![0u8; w * h * 4];
     if let Some(s) = &l.shadow {
-        let shadow = blur(&cover, w, h, s.size.round().max(0.0) as usize);
+        let shadow = blur(&cover, w, h, blur_radius(s.size));
         let (dx, dy) = (s.offset[0].round() as i64, s.offset[1].round() as i64);
         for y in 0..h {
             for x in 0..w {
@@ -228,26 +258,108 @@ pub fn render(font: &FontVec, l: &Layout) -> (u32, u32, Vec<u8>) {
     (w as u32, h as u32, rgba)
 }
 
-/// Box blur, three passes (close to a Gaussian).
+/// The blur radius of a shadow, kept within what a picture can hold: a radius read from a
+/// wallpaper (1e30 as usize is usize::MAX) would overflow the window bounds.
+fn blur_radius(size: f32) -> usize {
+    (size.round().max(0.0) as usize).min(MAX_BLUR_RADIUS)
+}
+
+/// Box blur, three passes (close to a Gaussian). Each pass walks a running sum along its rows,
+/// then along its columns: what a pass costs no longer depends on the radius, which a wallpaper
+/// could set to anything.
 fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    if r == 0 {
+    if r == 0 || w == 0 || h == 0 {
         return src.to_vec();
     }
     let mut a = src.to_vec();
     let mut b = vec![0.0; a.len()];
     for _ in 0..3 {
         for y in 0..h {
+            let row = &a[y * w..(y + 1) * w];
+            let mut sum: f32 = row[..=r.min(w - 1)].iter().sum();
             for x in 0..w {
                 let (x0, x1) = (x.saturating_sub(r), (x + r).min(w - 1));
-                b[y * w + x] = a[y * w + x0..=y * w + x1].iter().sum::<f32>() / (x1 - x0 + 1) as f32;
+                b[y * w + x] = sum / (x1 - x0 + 1) as f32;
+                // The next window: one pixel further on both sides, where there is one.
+                if x >= r {
+                    sum -= row[x - r];
+                }
+                if x1 + 1 < w {
+                    sum += row[x1 + 1];
+                }
             }
         }
-        for y in 0..h {
-            for x in 0..w {
+        for x in 0..w {
+            let mut sum: f32 = (0..=r.min(h - 1)).map(|yy| b[yy * w + x]).sum();
+            for y in 0..h {
                 let (y0, y1) = (y.saturating_sub(r), (y + r).min(h - 1));
-                a[y * w + x] = (y0..=y1).map(|yy| b[yy * w + x]).sum::<f32>() / (y1 - y0 + 1) as f32;
+                a[y * w + x] = sum / (y1 - y0 + 1) as f32;
+                if y >= r {
+                    sum -= b[(y - r) * w + x];
+                }
+                if y1 + 1 < h {
+                    sum += b[(y1 + 1) * w + x];
+                }
             }
         }
     }
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hostile_text_size_stays_a_picture() {
+        // 1e30 as usize is usize::MAX: a 500 000 px box asks for a terabyte of coverage, then
+        // fills it pixel by pixel.
+        assert_eq!(raster_size(1e30, 1e30, 0.0), (4096, 4096));
+        assert_eq!(raster_size(f32::INFINITY, 1.0, 0.0), (8192, 1));
+        assert_eq!(raster_size(f32::NAN, f32::NAN, 0.0), (1, 1));
+        assert_eq!(raster_size(10.4, 10.6, 0.0), (11, 11));
+        assert_eq!(raster_size(100.0, 50.0, 2.0), (104, 54));
+        // And the font itself: at 300 points a glyph is walked over an unbounded area.
+        assert_eq!(font_px(1e30), MAX_TEXT_PX);
+        assert_eq!(font_px(f32::NAN), 1.0);
+        assert_eq!(font_px(0.0), 1.0);
+        assert!((font_px(72.0) - 300.0).abs() < 0.01);
+        // A shadow's radius stays inside what a picture can hold.
+        assert_eq!(blur_radius(1e30), MAX_BLUR_RADIUS);
+        assert_eq!(blur_radius(f32::NAN), 0);
+        assert_eq!(blur_radius(-4.0), 0);
+        assert_eq!(blur_radius(3.4), 3);
+    }
+
+    #[test]
+    fn a_running_sum_blur_is_the_box_blur() {
+        let (w, h) = (17, 9);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 7) % 13) as f32).collect();
+        for r in [1usize, 2, 5, 40] {
+            let got = blur(&src, w, h, r);
+            // The plain mean of each window, three passes.
+            let mut want = src.clone();
+            let mut b = vec![0.0; w * h];
+            for _ in 0..3 {
+                for y in 0..h {
+                    for x in 0..w {
+                        let (x0, x1) = (x.saturating_sub(r), (x + r).min(w - 1));
+                        b[y * w + x] = want[y * w + x0..=y * w + x1].iter().sum::<f32>() / (x1 - x0 + 1) as f32;
+                    }
+                }
+                for y in 0..h {
+                    for x in 0..w {
+                        let (y0, y1) = (y.saturating_sub(r), (y + r).min(h - 1));
+                        want[y * w + x] = (y0..=y1).map(|yy| b[yy * w + x]).sum::<f32>() / (y1 - y0 + 1) as f32;
+                    }
+                }
+            }
+            for (i, (g, e)) in got.iter().zip(&want).enumerate() {
+                assert!((g - e).abs() < 1e-3, "r={r} i={i}: {g} against {e}");
+            }
+        }
+        // A radius of zero, or nothing to blur, gives the picture back.
+        assert_eq!(blur(&src, w, h, 0), src);
+        assert_eq!(blur(&[], 0, 0, 3), Vec::<f32>::new());
+    }
 }
