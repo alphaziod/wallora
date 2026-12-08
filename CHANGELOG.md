@@ -20,6 +20,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 #### 2026-12-07
 
+- Pin the player's `XDG_CONFIG_HOME` and `XDG_DATA_HOME` to the folders the app itself uses: a unit inherits the session's environment, and in an isolated session (own `XDG_CONFIG_HOME`/`DCONF_PROFILE`) the player watched an empty properties folder while the app saved to the real one — saved properties (background choices…) never reached it, neither at start-up nor live (`wallora-app`).
 - Stop the previous wallpaper only after the new one has become GNOME's own picture: during the live copies' handover the desktop picture was exposed, and it was still the older wallpaper for a second or two (`wallora-app`).
 - Render snapshots with the settings saved in the app, like the player does: a wallpaper with switched properties (background choices…) was snapshotted with the bare defaults (`wallora-report`).
 - Wait a few seconds for the Wallora GNOME extension when GNOME Shell has just started: at login its bus name is not owned yet, and the wallpaper took the X11 fallback instead of the extension's native Wayland path (`wallora-app`).

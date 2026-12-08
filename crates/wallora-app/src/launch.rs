@@ -33,6 +33,19 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
+/// `$XDG_CONFIG_HOME`, or `~/.config`: the config folder the app itself uses. The player must
+/// read the same settings and saved properties: a unit inherits the session's environment, and
+/// an isolated session (its own `XDG_CONFIG_HOME`/`DCONF_PROFILE`) would otherwise leave the
+/// player watching an empty folder while the app writes the real one.
+fn config_base() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".config"))
+}
+
+/// `$XDG_DATA_HOME`, or `~/.local/share`: same reasoning as `config_base`.
+fn data_base() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share"))
+}
+
 fn xdg(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(fallback)).join("wallora")
 }
@@ -275,6 +288,8 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         for e in &env {
             c.arg(format!("--setenv={e}"));
         }
+        c.arg(format!("--setenv=XDG_CONFIG_HOME={}", config_base().display()));
+        c.arg(format!("--setenv=XDG_DATA_HOME={}", data_base().display()));
         c.arg(&player).arg(&dir);
         if let Some(a) = &assets {
             c.arg("--assets").arg(a);
