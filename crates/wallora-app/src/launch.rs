@@ -220,6 +220,21 @@ fn stop_units() {
     kill_players();
 }
 
+/// Why `start` failed, if it did. `log` is what the player wrote so far. A unit that is up
+/// without having drawn a frame is not a started wallpaper: apply() then leaves the old one
+/// running instead of stopping it and exposing a bare desktop.
+fn start_failure(log: &str, active: bool) -> Option<String> {
+    let tail: Vec<&str> = log.lines().rev().take(5).collect();
+    let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+    if !active {
+        return Some(format!("Le fond s'est arrêté au démarrage :\n{tail}"));
+    }
+    if !log.contains("first frame on screen") {
+        return Some(format!("Le fond n'a pas affiché sa première image en 10 s :\n{tail}"));
+    }
+    None
+}
+
 /// Stops the wallpaper and gives GNOME back its own desktop picture.
 pub fn stop() {
     let _lock = lock();
@@ -338,12 +353,11 @@ pub fn apply(dir: &Path) -> Result<String, String> {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if !active(unit) {
-            let text = std::fs::read_to_string(&ulog).unwrap_or_default();
-            let tail: Vec<&str> = text.lines().rev().take(5).collect();
-            return Err(format!("Le fond s'est arrêté au démarrage :\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+        let text = std::fs::read_to_string(&ulog).unwrap_or_default();
+        match start_failure(&text, active(unit)) {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
-        Ok(())
     };
 
     start(unit)?;
@@ -422,6 +436,18 @@ mod tests {
         assert!(!wait_while_shell_starts(Some(3600.0), Duration::ZERO));
         // Unknown shell age: nothing waits (the previous behaviour).
         assert!(!wait_while_shell_starts(None, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_wallpaper_that_drew_nothing_is_not_a_started_wallpaper() {
+        // The unit is up and its first frame is on screen: started.
+        assert!(start_failure("[1.20 s] first frame on screen (that frame took 0.40 s)\n", true).is_none());
+        // Up, but nothing drawn within the limit: not started. apply() must then leave the old
+        // wallpaper running instead of stopping it and exposing a bare desktop.
+        assert!(start_failure("", true).is_some());
+        assert!(start_failure("[0.30 s] windows created\n", true).is_some());
+        // Stopped: the reason is the stop, with the end of the log.
+        assert!(start_failure("boom\n", false).is_some_and(|e| e.contains("boom")));
     }
 
     #[test]
