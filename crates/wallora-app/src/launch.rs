@@ -162,7 +162,24 @@ impl Desktop {
 /// One launch at a time: quick clicks in the app started several wallpapers.
 fn lock() -> Option<std::fs::File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let f = std::fs::File::create(dir.join("wallora-launch.lock")).ok()?;
+    lock_in(&dir)
+}
+
+/// The launch lock of `dir`. In a shared `/tmp` the file could be a link to anything: it is
+/// created exclusively (which never follows a link and never truncates), and one that is already
+/// there is opened as it is, unless it is a link.
+fn lock_in(dir: &Path) -> Option<std::fs::File> {
+    let path = dir.join("wallora-launch.lock");
+    let f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return None;
+            }
+            std::fs::OpenOptions::new().write(true).open(&path).ok()?
+        }
+        Err(_) => return None,
+    };
     f.lock().ok()?;
     Some(f)
 }
@@ -493,6 +510,23 @@ mod tests {
         assert!(still_is_ready("GNOME desktop picture: still of the wallpaper (overview)"));
         // The line printed when it failed starts with the same words.
         assert!(!still_is_ready("GNOME desktop picture not set"));
+    }
+
+    #[test]
+    fn the_launch_lock_never_goes_through_a_link() {
+        // A shared /tmp: the lock file could be made to point at a file that matters.
+        let dir = std::env::temp_dir().join(format!("wallora-lock-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        let link = dir.join("wallora-launch.lock");
+        let _ = std::os::unix::fs::symlink(&victim, &link);
+        assert!(lock_in(&dir).is_none(), "no lock through a link");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me", "the file it points at is untouched");
+        // A lock file of its own is taken.
+        let _ = std::fs::remove_file(&link);
+        assert!(lock_in(&dir).is_some(), "a lock of its own");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
