@@ -25,6 +25,10 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @lo
 @vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) c: vec4<f32>) -> VOut {
     var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; o.col = c; return o;
 }
+// 3D particle billboard, already projected to clip space on the CPU (depth-tested against the meshes).
+@vertex fn vs3d(@location(0) p: vec4<f32>, @location(1) uv: vec2<f32>, @location(2) c: vec4<f32>) -> VOut {
+    var o: VOut; o.pos = p; o.uv = uv; o.col = c; return o;
+}
 @group(0) @binding(0) var t: texture_2d<f32>;
 @group(0) @binding(1) var s: sampler;
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> { return textureSample(t, s, i.uv) * i.col; }
@@ -39,6 +43,15 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     return vec4<f32>(vec3<f32>(1.0) + c.a * c.rgb, 1.0);
 }
 "#;
+
+/// One corner of a 3D particle billboard: clip-space position, texture coordinates, colour.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Sprite3dVertex {
+    clip: [f32; 4],
+    uv: [f32; 2],
+    color: [f32; 4],
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -397,7 +410,10 @@ struct Frame<'a> {
     /// Model and script meshes on the GPU, by address of their shared vertices, with the last frame used.
     mesh_buffers: HashMap<usize, MeshBuffers>,
     simple_layout: wgpu::BindGroupLayout,
+    simple_pipeline_layout: wgpu::PipelineLayout,
     simple: [wgpu::RenderPipeline; 5],
+    /// 3D particle billboards (clip-space vertices), by target format (HDR scenes float).
+    sprite3d: HashMap<wgpu::TextureFormat, [wgpu::RenderPipeline; 3]>,
     report: Report,
     timing: Option<crate::timing::GpuTiming>,
 }
@@ -495,7 +511,9 @@ impl<'a> Frame<'a> {
                 pipeline(Blend::Refract),
                 pipeline(Blend::RefractAdditive),
             ],
+            sprite3d: HashMap::new(),
             simple_layout,
+            simple_pipeline_layout: layout,
             report: Report::default(),
             timing: None,
         }
@@ -956,6 +974,108 @@ impl<'a> Frame<'a> {
             }
         }
         self.submit(enc, query);
+        for batch in &s.sprites {
+            self.draw_sprites3d(batch, target, depth);
+        }
+    }
+
+    /// Draws the 3D particle billboards after the meshes: depth-tested, not written (translucent
+    /// particles never punch holes in each other or in the models behind them).
+    fn draw_sprites3d(&mut self, batch: &crate::scene3d::SpriteBatch, target: &Target, depth: &wgpu::TextureView) {
+        if batch.sprites.is_empty() {
+            return;
+        }
+        let index = match batch.blend {
+            Blend::Normal => 0,
+            Blend::Additive => 2,
+            _ => 1,
+        };
+        let pipeline = {
+            let list = self.sprite3d.entry(target.format).or_insert_with(|| {
+                let d = &self.gpu.device;
+                let layout = self.simple_pipeline_layout.clone();
+                let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sprite3d"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+                let pipeline = |blend: Blend| {
+                    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("sprite3d"),
+                        layout: Some(&layout),
+                        vertex: wgpu::VertexState {
+                            module: &module,
+                            entry_point: Some("vs3d"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(wgpu::VertexBufferLayout {
+                                array_stride: std::mem::size_of::<Sprite3dVertex>() as u64,
+                                step_mode: wgpu::VertexStepMode::Vertex,
+                                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4],
+                            })],
+                        },
+                        primitive: Default::default(),
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: DEPTH_FORMAT,
+                            depth_write_enabled: Some(false),
+                            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: &module,
+                            entry_point: Some("fs"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState { format: target.format, blend: blend_state(blend), write_mask: wgpu::ColorWrites::ALL })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                };
+                [pipeline(Blend::Normal), pipeline(Blend::Translucent), pipeline(Blend::Additive)]
+            });
+            list[index].clone()
+        };
+        let mut verts = Vec::with_capacity(batch.sprites.len() * 6);
+        for sp in &batch.sprites {
+            let [u0, v0, u1, v1] = sp.uv;
+            let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+            let v = |i: usize| Sprite3dVertex { clip: sp.corners[i], uv: uvs[i], color: sp.color };
+            verts.extend_from_slice(&[v(0), v(1), v(2), v(0), v(2), v(3)]);
+        }
+        let d = &self.gpu.device;
+        let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
+        let bound = &self.images[batch.image];
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.simple_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bound.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(bound)) },
+            ],
+        });
+        let (mut enc, query) = self.encoder();
+        {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_pipeline(&pipeline);
+            p.set_bind_group(0, &bg, &[]);
+            p.set_vertex_buffer(0, vb.slice(..));
+            p.draw(0..verts.len() as u32, 0..1);
+        }
+        self.submit(enc, query);
+        self.report.particle_sprites += batch.sprites.len();
     }
 
     /// One effect pass, with the reason if it could not be drawn.

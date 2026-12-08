@@ -26,11 +26,29 @@ pub struct Scene3d {
     pub skylight: [f32; 3],
     /// Model meshes in drawing order (opaque first, then blended ones).
     pub meshes: Vec<MeshDraw>,
+    /// Particle billboards, drawn after every mesh (translucent), depth-tested but not written.
+    pub sprites: Vec<SpriteBatch>,
     /// Colour the pass starts from.
     pub clear: [f32; 3],
     /// Drawn in floating point (`hdr`), then bloomed and brought back to the screen's range.
     pub hdr: bool,
     pub bloom: Option<Bloom>,
+}
+
+/// One particle system drawn in 3D: its picture, blend and the projected billboards.
+pub struct SpriteBatch {
+    /// Index into `Layers::images`.
+    pub image: usize,
+    pub blend: crate::layers::Blend,
+    /// Clip-space corners sorted far to near.
+    pub sprites: Vec<ClipSprite>,
+}
+
+/// A billboard projected to clip space (x, y, z, w; the depth test divides by `w`).
+pub struct ClipSprite {
+    pub corners: [[f32; 4]; 4],
+    pub uv: [f32; 4],
+    pub color: [f32; 4],
 }
 
 /// HDR bloom settings (`bloomhdr*` of the scene).
@@ -382,7 +400,187 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
             if blend == crate::layers::Blend::Normal { opaque.push(draw) } else { blended.push(draw) }
         }
     }
+    // Image layers of a 3D scene stand in the scene's space: a quad in the object's own plane,
+    // placed by origin, angles and scale (`o.size` × scale world units), tinted by colour, alpha
+    // and brightness. Their 2D quad (kept by `Layers::build` when an effect reads it) only feeds
+    // composites; effects of the layer itself are not drawn into the 3D picture.
+    for o in scene.objects.iter().filter(|o| o.kind() == ObjectKind::Image) {
+        let (matrix, visible) = world(o, &by_id, user);
+        if !visible {
+            continue;
+        }
+        let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else { continue };
+        let Some(pass) = model
+            .get("material")
+            .and_then(Json::as_str)
+            .and_then(|p| assets.json(p))
+            .and_then(|m| m.get("passes")?.get(0).cloned())
+        else {
+            continue;
+        };
+        if pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).is_some_and(|n| n.starts_with("_rt_")) {
+            continue;
+        }
+        let tex_name = crate::layers::pass_texture(&pass, 0, user)
+            .or_else(|| pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).map(str::to_string))
+            .unwrap_or_else(|| "\0white".into());
+        let Some(image) = load(cache, assets, &tex_name, time) else { continue };
+        let img = cache.image(image);
+        let def = [(img.uv[2] - img.uv[0]) * img.width as f32, (img.uv[3] - img.uv[1]) * img.height as f32, 0.0];
+        let size = o.size.as_ref().and_then(|l| wallora_scene::live::as_vec3(&l.resolve(user))).unwrap_or(def);
+        let (w, h) = (size[0] / 2.0, size[1] / 2.0);
+        // `alignment` puts the origin on an edge or corner instead of the centre.
+        let al = o.other.get("alignment").and_then(Json::as_str).unwrap_or("center");
+        let (dx, dy) = (
+            if al.contains("left") { w } else if al.contains("right") { -w } else { 0.0 },
+            if al.contains("top") { -h } else if al.contains("bottom") { h } else { 0.0 },
+        );
+        let uv = crate::layers::frame_at(&img.frames, time).unwrap_or(img.uv);
+        let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
+        let k = o.brightness.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
+        let a = o.alpha.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
+        let tint = [r * k, g * k, b * k, a];
+        // Corners bottom-left, bottom-right, top-right, top-left (local, unscaled: the world
+        // matrix carries origin, angles and scale); texture v grows downwards.
+        let pos = [[-w + dx, -h + dy, 0.0], [w + dx, -h + dy, 0.0], [w + dx, h + dy, 0.0], [-w + dx, h + dy, 0.0]];
+        let uvs = [[uv[0], uv[3]], [uv[2], uv[3]], [uv[2], uv[1]], [uv[0], uv[1]]];
+        let mut vertices = Vec::with_capacity(4 * 16);
+        for (p, t) in pos.iter().zip(uvs.iter()) {
+            vertices.extend_from_slice(&[p[0], p[1], p[2], 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, t[0], t[1], tint[0], tint[1], tint[2], tint[3]]);
+        }
+        let mut combos: BTreeMap<String, i64> = json_map(pass.get("combos")).into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
+        let f = cache.image(image).format;
+        if f != 0 {
+            combos.entry("TEX0FORMAT".into()).or_insert(f as i64);
+        }
+        if hdr && !std::env::var("WALLORA_3D_DEBUG").is_ok_and(|d| d.contains("nohdrcombo")) {
+            combos.insert("HDR".into(), 1);
+        }
+        let flag = |k: &str| pass.get(k).and_then(Json::as_str).is_none_or(|v| v != "disabled");
+        let mut textures = vec![(0u32, image)];
+        if let Some(list) = pass.get("textures").and_then(Json::as_array) {
+            for (slot, t) in list.iter().enumerate().skip(1) {
+                let chosen = crate::layers::pass_texture(&pass, slot, user);
+                if let Some(name) = chosen.as_deref().or(t.as_str()).filter(|n| !n.starts_with("_rt_"))
+                    && let Some(i) = load(cache, assets, name, time)
+                {
+                    textures.push((slot as u32, i));
+                    let f = cache.image(i).format;
+                    if f != 0 {
+                        combos.entry(format!("TEX{slot}FORMAT")).or_insert(f as i64);
+                    }
+                }
+            }
+        }
+        let draw = MeshDraw {
+            name: o.name.clone(),
+            shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
+            combos,
+            blend: blend_of(&pass),
+            textures,
+            targets: Vec::new(),
+            constants: json_map(pass.get("constantshadervalues")),
+            format: vec![VertexAttribute::Position, VertexAttribute::Normal, VertexAttribute::Tangent, VertexAttribute::Uv, VertexAttribute::Color],
+            vertices: Arc::new(vertices),
+            indices: Arc::new(vec![0u16, 1, 2, 0, 2, 3]),
+            model: matrix,
+            color: [1.0; 4],
+            raster: Raster {
+                depth: true,
+                depth_test: flag("depthtest"),
+                depth_write: flag("depthwrite"),
+                cull: match pass.get("cullmode").and_then(Json::as_str) {
+                    Some("nocull") => 0,
+                    _ => 1,
+                },
+            },
+        };
+        if draw.blend == crate::layers::Blend::Normal { opaque.push(draw) } else { blended.push(draw) }
+    }
     opaque.extend(blended);
+
+    // Particle systems: billboards in the object's world matrix, camera-facing (right/up of the
+    // view), drawn after every mesh, depth-tested but not written.
+    let mut sprite_batches: Vec<SpriteBatch> = Vec::new();
+    {
+        let (right, up) = (turn(&view, [1.0, 0.0, 0.0]), turn(&view, [0.0, 1.0, 0.0]));
+        for o in scene.objects.iter().filter(|o| o.kind() == ObjectKind::Particle) {
+            let (matrix, visible) = world(o, &by_id, user);
+            if !visible {
+                continue;
+            }
+            let Some(def) = o.particle.as_deref().and_then(|p| assets.json(p)) else { continue };
+            let overrides = o.instanceoverride.as_ref().and_then(Json::as_object).map(|m| {
+                Json::Object(
+                    m.iter()
+                        .map(|(k, v)| {
+                            let r = serde_json::from_value::<Live>(v.clone()).map(|l| l.resolve(user)).unwrap_or_else(|_| v.clone());
+                            (k.clone(), r)
+                        })
+                        .collect(),
+                )
+            });
+            // Child systems are drawn under their parent at the same place (as the 2D pass does).
+            let mut systems = Vec::new();
+            if let Some(root) = def.as_object() {
+                for c in root.get("children").and_then(Json::as_array).into_iter().flatten() {
+                    if let Some(cd) = c.get("name").and_then(Json::as_str).and_then(|n| assets.json(n)) {
+                        systems.push(cd);
+                    }
+                }
+            }
+            systems.push(def);
+            for (index, def) in systems.into_iter().enumerate() {
+                let system = crate::particles::System::new(def, overrides.as_ref());
+                let Ok(picture) = crate::layers::particle_picture(cache, assets, &system, time) else { continue };
+                let seed = (o.id as u64) << 8 ^ index as u64 ^ 0x5eed;
+                let run = cache.runs.entry((o.id, index)).or_insert_with(|| crate::particles::Run::new(&system, seed));
+                run.advance(&system, (system.starttime + time).max(0.0), 30.0);
+                // Uniform world scale of the object (snow of 蓮之空: 0.1).
+                let m = &matrix;
+                let det = (m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5])).abs();
+                let scale = det.sqrt();
+                let place = |p: [f32; 3]| {
+                    [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
+                };
+                let billboards = system.sprites3d(&run.alive, time, place, right, up, scale, &picture.frames, &picture.times);
+                let project = |p: [f32; 3]| -> [f32; 4] {
+                    [
+                        view_projection[0] * p[0] + view_projection[4] * p[1] + view_projection[8] * p[2] + view_projection[12],
+                        view_projection[1] * p[0] + view_projection[5] * p[1] + view_projection[9] * p[2] + view_projection[13],
+                        view_projection[2] * p[0] + view_projection[6] * p[1] + view_projection[10] * p[2] + view_projection[14],
+                        view_projection[3] * p[0] + view_projection[7] * p[1] + view_projection[11] * p[2] + view_projection[15],
+                    ]
+                };
+                let mut sprites: Vec<ClipSprite> = billboards
+                    .into_iter()
+                    .filter_map(|sp| {
+                        let clip: Vec<_> = sp.corners.iter().map(|c| project(*c)).collect();
+                        // Behind the camera (or clipped to nothing): dropped, the GPU cannot clip a
+                        // pre-projected triangle across w = 0.
+                        if clip.iter().any(|q| q[3] <= 1e-3) {
+                            return None;
+                        }
+                        Some(ClipSprite {
+                            corners: [clip[0], clip[1], clip[2], clip[3]],
+                            uv: sp.uv,
+                            color: [sp.color[0] * picture.overbright, sp.color[1] * picture.overbright, sp.color[2] * picture.overbright, sp.color[3]],
+                        })
+                    })
+                    .collect();
+                // Painter's algorithm inside the batch: far first (`w` is the view distance).
+                sprites.sort_by(|a, b| {
+                    let wa = a.corners.iter().map(|c| c[3]).sum::<f32>();
+                    let wb = b.corners.iter().map(|c| c[3]).sum::<f32>();
+                    wb.partial_cmp(&wa).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                if !sprites.is_empty() {
+                    sprite_batches.push(SpriteBatch { image: picture.image, blend: picture.blend, sprites });
+                }
+            }
+        }
+    }
+
     let color = |k: &str| general(k).and_then(|l| l.vec3(user)).unwrap_or([1.0; 3]);
     let bloom = (hdr && general("bloom").and_then(|l| l.bool(user)).unwrap_or(false)).then(|| Bloom {
         strength: gf("bloomhdrstrength", 2.0),
@@ -404,6 +602,7 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
         ambient: color("ambientcolor"),
         skylight: color("skylightcolor"),
         meshes: opaque,
+        sprites: sprite_batches,
         clear,
         hdr,
         bloom,
@@ -432,7 +631,7 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
         }
     }
     if !debug.is_empty() {
-        eprintln!("3D: eye {:?}, {} lights {:?}, {} meshes", out.eye, out.lights.len(), out.lights, out.meshes.len());
+        eprintln!("3D: eye {:?}, {} lights {:?}, {} meshes, {} sprite batches ({} sprites)", out.eye, out.lights.len(), out.lights, out.meshes.len(), out.sprites.len(), out.sprites.iter().map(|b| b.sprites.len()).sum::<usize>());
     }
     out
 }

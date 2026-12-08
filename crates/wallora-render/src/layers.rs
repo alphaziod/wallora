@@ -408,7 +408,7 @@ const USER_FILE: &str = "\0userfile:";
 
 /// The texture of `slot` in a material pass: the user's picture when the pass names a
 /// `scenetexture` property for it (`usertextures`) and that property holds an existing file.
-fn pass_texture(pass: &Json, slot: usize, user: &UserValues) -> Option<String> {
+pub(crate) fn pass_texture(pass: &Json, slot: usize, user: &UserValues) -> Option<String> {
     let property = pass.get("usertextures")?.get(slot)?.as_str()?;
     let path = user.get(property)?.as_str()?.trim();
     (!path.is_empty() && std::path::Path::new(path).is_file()).then(|| format!("{USER_FILE}{path}"))
@@ -419,7 +419,7 @@ const MAX_SIDE: u32 = 16_384;
 
 /// The sprite-sheet frame shown at `time` seconds (the animation loops); None for a still image,
 /// and for frames that last no time at all.
-fn frame_at(frames: &[([f32; 4], f32)], time: f32) -> Option<[f32; 4]> {
+pub(crate) fn frame_at(frames: &[([f32; 4], f32)], time: f32) -> Option<[f32; 4]> {
     let total: f32 = frames.iter().map(|f| f.1.max(0.0)).sum();
     if total <= 0.0 {
         return None;
@@ -553,26 +553,23 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
     })
 }
 
-/// A particle system as a layer of sprites, simulated up to `time`.
-#[allow(clippy::too_many_arguments)]
-fn particle_layer(
-    o: &Object,
-    index: usize,
-    def: Json,
-    overrides: Option<&Json>,
-    assets: &Assets,
-    cache: &mut Cache,
-    m: Affine,
-    time: f32,
-) -> Result<Quad, &'static str> {
-    let system = crate::particles::System::new(def, overrides);
+/// What drawing a particle system needs: its picture (frames included), blend and colour gain.
+pub(crate) struct ParticlePicture {
+    pub image: usize,
+    pub blend: Blend,
+    pub overbright: f32,
+    pub frames: Vec<[f32; 4]>,
+    pub times: Vec<f32>,
+}
+
+/// The picture, blend and overbright of a particle system's material.
+pub(crate) fn particle_picture(cache: &mut Cache, assets: &Assets, system: &crate::particles::System, time: f32) -> Result<ParticlePicture, &'static str> {
     let pass = assets
         .json(&system.material)
         .and_then(|m| m.get("passes")?.get(0).cloned())
         .ok_or("particle material missing")?;
     let blend = match pass.get("blending").and_then(Json::as_str) {
         Some("additive") => Blend::Additive,
-        Some("normal") | Some("disabled") => Blend::Translucent,
         _ => Blend::Translucent,
     };
     let refract = pass.get("combos").and_then(|c| c.get("REFRACT")).and_then(Json::as_i64).unwrap_or(0) != 0;
@@ -608,17 +605,34 @@ fn particle_layer(
     let img = cache.images[image].clone();
     let frames: Vec<[f32; 4]> = img.frames.iter().map(|f| f.0).collect();
     let times: Vec<f32> = img.frames.iter().map(|f| f.1).collect();
+    Ok(ParticlePicture { image, blend, overbright, frames, times })
+}
+
+/// A particle system as a layer of sprites, simulated up to `time`.
+#[allow(clippy::too_many_arguments)]
+fn particle_layer(
+    o: &Object,
+    index: usize,
+    def: Json,
+    overrides: Option<&Json>,
+    assets: &Assets,
+    cache: &mut Cache,
+    m: Affine,
+    time: f32,
+) -> Result<Quad, &'static str> {
+    let system = crate::particles::System::new(def, overrides);
+    let picture = particle_picture(cache, assets, &system, time)?;
     let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
     let seed = (o.id as u64) << 8 ^ index as u64 ^ 0x5eed;
     let run = cache.runs.entry((o.id, index)).or_insert_with(|| crate::particles::Run::new(&system, seed));
     run.advance(&system, (system.starttime + time).max(0.0), 30.0);
-    let mut sprites = system.sprites_of(&run.alive, time, &m, scale, &frames, &times);
+    let mut sprites = system.sprites_of(&run.alive, time, &m, scale, &picture.frames, &picture.times);
     for sp in &mut sprites {
         for c in &mut sp.color[..3] {
-            *c *= overbright;
+            *c *= picture.overbright;
         }
     }
-    let uv = if frames.is_empty() { img.uv } else { [0.0, 0.0, 1.0, 1.0] };
+    let uv = if picture.frames.is_empty() { cache.images[picture.image].uv } else { [0.0, 0.0, 1.0, 1.0] };
     Ok(Quad {
         name: o.name.clone(),
         id: o.id,
@@ -629,8 +643,8 @@ fn particle_layer(
         corners: [[0.0; 2]; 4],
         uv,
         color: [1.0; 4],
-        blend,
-        image,
+        blend: picture.blend,
+        image: picture.image,
         shader: String::new(),
         combos: BTreeMap::new(),
         textures: Vec::new(),
@@ -654,7 +668,7 @@ pub struct Cache {
     /// Live playback: videos are streamed instead of decoded at one time.
     pub live: bool,
     videos: HashMap<usize, crate::video::Stream>,
-    runs: HashMap<(i64, usize), crate::particles::Run>,
+    pub(crate) runs: HashMap<(i64, usize), crate::particles::Run>,
     texts: HashMap<String, usize>,
     models: HashMap<String, Option<Arc<wallora_formats::mdl::Model>>>,
     /// 3D models' meshes, flattened for the GPU, by model path.
@@ -1043,7 +1057,8 @@ impl Layers {
                 continue;
             }
             if o.kind() == ObjectKind::Particle {
-                if visible {
+                // 3D scenes draw their particles as billboards in the perspective pass instead.
+                if visible && !three_d {
                     let overrides = o.instanceoverride.as_ref().and_then(Json::as_object).map(|m| {
                         Json::Object(
                             m.iter()

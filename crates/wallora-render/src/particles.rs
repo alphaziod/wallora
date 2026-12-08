@@ -16,6 +16,15 @@ pub struct Sprite {
     pub color: [f32; 4],
 }
 
+/// One particle of a 3D scene: a billboard in world space, corners in the camera's right/up plane
+/// around the particle position (`map` put it there), spin applied in that plane.
+#[derive(Debug, Clone, Copy)]
+pub struct Sprite3d {
+    pub corners: [[f32; 3]; 4],
+    pub uv: [f32; 4],
+    pub color: [f32; 4],
+}
+
 type V3 = [f32; 3];
 
 fn num(j: Option<&Json>, d: f32) -> f32 {
@@ -76,7 +85,7 @@ enum Emitter {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Particle {
+pub struct Particle {
     pos: V3,
     vel: V3,
     rot: V3,
@@ -456,6 +465,72 @@ impl System {
                 [c[0] - ax + bx, c[1] - ay + by],
             ];
             out.push(Sprite { corners, uv, color: [color[0], color[1], color[2], alpha.clamp(0.0, 1.0)] });
+        }
+        out
+    }
+
+    /// Sprites of particles already simulated, as 3D billboards: each particle position goes
+    /// through `map` (the object's world matrix), then the four corners spread in the plane of the
+    /// camera's `right`/`up` unit axes by the particle's world size (`size × scale`). The particle's
+    /// spin turns the corners in that plane. Frame selection and life operators as `sprites_of`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprites3d(
+        &self,
+        particles: &[Particle],
+        time: f32,
+        map: impl Fn([f32; 3]) -> [f32; 3],
+        right: [f32; 3],
+        up: [f32; 3],
+        scale: f32,
+        frames: &[[f32; 4]],
+        frame_times: &[f32],
+    ) -> Vec<Sprite3d> {
+        let mode = self.def.get("animationmode").and_then(Json::as_str).unwrap_or("");
+        let mult = num(self.def.get("sequencemultiplier"), 1.0);
+        let total: f32 = frame_times.iter().sum::<f32>().max(1e-4);
+        let t_all = self.starttime + time;
+        let mut out = Vec::with_capacity(particles.len());
+        for p in particles {
+            let (size, color, alpha) = self.look(p, t_all);
+            if alpha <= 0.0 || size <= 0.0 {
+                continue;
+            }
+            let uv = if frames.is_empty() {
+                [0.0, 0.0, 1.0, 1.0]
+            } else {
+                let n = frames.len();
+                let life = (p.age / p.life.max(1e-4)).clamp(0.0, 0.9999);
+                let i = match mode {
+                    "randomframe" => (p.frame * n as f32) as usize,
+                    "sequence" => (life * n as f32 * mult) as usize,
+                    _ => {
+                        let mut x = (p.age * mult) % total;
+                        let mut i = 0;
+                        while i + 1 < n && x > frame_times[i] {
+                            x -= frame_times[i];
+                            i += 1;
+                        }
+                        i
+                    }
+                };
+                frames[i % n]
+            };
+            let sway = self.sway(p, t_all);
+            let world = map([p.pos[0] + sway[0], p.pos[1] + sway[1], p.pos[2]]);
+            let h = size * scale / 2.0;
+            // Spin around the view axis: two perpendicular half-diagonals in the right/up plane.
+            let (sin, cos) = p.rot[2].sin_cos();
+            let (ax, ay, az) = (right[0] * cos + up[0] * sin, right[1] * cos + up[1] * sin, right[2] * cos + up[2] * sin);
+            let (bx, by) = (up[0] * cos - right[0] * sin, up[1] * cos - right[1] * sin);
+            let bz = up[2] * cos - right[2] * sin;
+            let corner = |sa: f32, sb: f32| {
+                [world[0] + ax * h * sa + bx * h * sb, world[1] + ay * h * sa + by * h * sb, world[2] + az * h * sa + bz * h * sb]
+            };
+            out.push(Sprite3d {
+                corners: [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+                uv,
+                color: [color[0], color[1], color[2], alpha.clamp(0.0, 1.0)],
+            });
         }
         out
     }
