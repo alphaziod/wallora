@@ -29,6 +29,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 - Give the engine's shaders the layer's tint in the 3D pass (`g_Color4`, `g_Color`, `g_Alpha`): the engine's image shaders multiply their texture by it, so an image layer of a 3D scene, and a `perspective: true` one, drew nothing at all (`wallora-render`).
 - The AppImage build script fetches the crates before building offline, so a fresh clone no longer fails on its first dependency (`packaging/appimage`).
+- Placing and minimising a Wallora window no longer throws into GNOME Shell's own handlers: a failure (a screen unplugged between two reads) is reported and the extension goes on (GNOME extension).
 
 #### 2026-12-07
 

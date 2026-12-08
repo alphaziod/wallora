@@ -20,6 +20,10 @@ import {loadExtension} from './harness.mjs';
 
 const {Extension, GLib, Gio, Meta, Shell, Main, Actor, byName} = await loadExtension();
 const {BackgroundManager} = byName['background.js'];
+// What the extension reports when something fails inside a shell handler: nothing but the
+// two cases the end of this file sets up.
+const errors = [];
+globalThis.logError = (e, why) => errors.push(`${why}: ${e}`);
 
 // The shell around the extension: two screens, one active workspace, and whatever window actors
 // the test puts in `window_actors` — bottom of the stack first, as the shell lists them.
@@ -166,6 +170,27 @@ assert.ok(winHdmi.minimized, 'the new window is minimised');
 GLib.runDue();
 assert.deepEqual(state().clones, [{monitor: 0, pid: 4242}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4242}], 'the copy that waited took the new window');
 assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [], 'no copy waits any more');
+
+assert.deepEqual(errors, [], 'nothing failed so far');
+
+// A screen unplugged between two reads makes placing throw. The extension reports it and the
+// shell's handler goes on: the window is still managed, and nothing reaches the shell.
+const winUnplugged = fakeWindow({title: '@wallora@DP-1', pid: 7373});
+add(winUnplugged);
+const geometry = global.display.get_monitor_geometry;
+global.display.get_monitor_geometry = () => { throw new Error('no such screen'); };
+ext._manage(winUnplugged);
+global.display.get_monitor_geometry = geometry;
+// Keeping a window minimised runs in a shell signal handler too.
+const winStuck = fakeWindow({title: '@wallora@DP-1', pid: 7474, minimize() { throw new Error('cannot minimise'); }});
+add(winStuck);
+ext._manage(winStuck);
+winStuck.emit('notify::minimized');
+assert.deepEqual(errors.map(e => e.replace('Wallora: ', '')), [
+    'placing a window failed: Error: no such screen',
+    'placing a window failed: Error: cannot minimise',
+    'keeping a window minimised failed: Error: cannot minimise',
+], `the failures are reported, none reaches the shell: ${JSON.stringify(errors)}`);
 
 // disable(): every source is removed, every copy destroyed, and the windows it minimised are
 // given back.

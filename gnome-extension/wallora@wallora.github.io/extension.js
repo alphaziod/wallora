@@ -262,13 +262,14 @@ export default class WalloraExtension extends Extension {
         });
     }
 
-    // The relay is an extra over the extension's own work (the copies, the windows): whatever
-    // fails in it is reported and goes no further.
-    _relay(what) {
+    // Whatever fails inside a shell handler is reported and goes no further: the relay (an
+    // extra over the extension's own work) and the windows it places must never break the
+    // shell's own handling.
+    _relay(what, why = 'Wallora: the pointer relay failed') {
         try {
             what();
         } catch (e) {
-            logError(e, 'Wallora: the pointer relay failed');
+            logError(e, why);
         }
     }
 
@@ -354,7 +355,9 @@ export default class WalloraExtension extends Extension {
     _manage(w) {
         if (this._windowSignals.has(w))
             return;
-        const place = () => {
+        // Placing and minimising a Wallora window runs in the shell's own handlers (a screen
+        // unplugged between two reads makes it fail): reported, never thrown at the shell.
+        const place = () => this._relay(() => {
             const m = monitorForConnector(w.title.slice(PREFIX.length));
             if (m === null)
                 return;
@@ -366,12 +369,12 @@ export default class WalloraExtension extends Extension {
                 w.move_resize_frame(false, r.x, r.y, r.width, r.height);
             if (!w.minimized)
                 w.minimize();
-        };
+        }, 'Wallora: placing a window failed');
         const ids = [
-            w.connect('notify::minimized', () => {
+            w.connect('notify::minimized', () => this._relay(() => {
                 if (!w.minimized)
                     w.minimize();
-            }),
+            }, 'Wallora: keeping a window minimised failed')),
             w.connect('position-changed', place),
             w.connect('unmanaged', () => {
                 this._windowSignals.delete(w);
