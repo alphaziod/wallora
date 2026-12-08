@@ -1,6 +1,6 @@
 pkgbase = wallora-git
 	pkgdesc = Animated wallpapers for Linux
-	pkgver = 0.1.0.r173.gcc01103
+	pkgver = 0.1.0.r176.g6902751
 	pkgrel = 1
 	url = https://github.com/alphaziod/wallora
 	arch = x86_64
