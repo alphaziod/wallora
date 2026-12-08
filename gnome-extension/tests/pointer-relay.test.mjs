@@ -1,7 +1,7 @@
 // Wallora — pointer relay of the GNOME extension, without GNOME Shell.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Runs the real extension.js in Node with stand-ins for the GNOME APIs it calls (stubs/), and
+// Runs the real extension.js in Node with stand-ins for the GNOME APIs it calls (harness.mjs, stubs/), and
 // drives its pointer relay: the player's mouse parallax and click effects depend on it, and the
 // shell keeps an extension loaded until the next login, so a logic error here costs a session
 // to find. This proves the extension's logic only — which signals it sends, when, and what it
@@ -13,36 +13,9 @@
 // Not part of tools/check-all.sh: it needs Node, which building Wallora does not.
 
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
-const here = new URL('.', import.meta.url).href;
-// What each shell module stub provides (the hook that builds them must stay synchronous).
-const UI = {'background.js': ['BackgroundManager'], 'main.js': ['overview', 'layoutManager', 'overviewBackgrounds'], 'workspace.js': ['Workspace'], 'workspaceThumbnail.js': ['WorkspaceThumbnail']};
-registerHooks({
-    resolve(spec, _ctx, next) {
-        if (spec.startsWith('gi://')) return {url: `${here}stubs/${spec.slice(5).toLowerCase()}.mjs`, shortCircuit: true};
-        if (spec.startsWith('resource:///org/gnome/shell/')) {
-            const file = spec.split('/').pop();
-            return {url: `${here}stubs/${file === 'extension.js' ? 'extension.mjs' : 'shell-ui.mjs'}?for=${file}`, shortCircuit: true};
-        }
-        return next(spec);
-    },
-    load(url, ctx, next) {
-        if (url.includes('shell-ui.mjs')) {
-            const file = new URL(url).searchParams.get('for');
-            const names = UI[file];
-            if (!names)
-                return next(url, ctx);
-            return {format: 'module', shortCircuit: true,
-                source: `import {byName} from ${JSON.stringify(`${here}stubs/shell-ui.mjs`)};\nconst m = byName[${JSON.stringify(file)}];\n${names.map(n => `export const ${n} = m.${n};`).join('\n')}\n`};
-        }
-        return next(url, ctx);
-    },
-});
-const byName = (await import(`${here}stubs/shell-ui.mjs`)).byName;
-const Clutter = (await import('gi://Clutter')).default;
-const GLib = await import('gi://GLib');   // namespace: the helpers `timersAlive`/`runDue` are the harness's clock
-const Gio = await import('gi://Gio');   // namespace: state()/taken() read what the stub received
-const {Actor} = Clutter;
+import {loadExtension} from './harness.mjs';
+
+const {Extension, Clutter, GLib, Gio, Main, Actor} = await loadExtension();
 
 // The shell around the extension.
 const laters = [];
@@ -67,14 +40,12 @@ const stageCapture = e => { let r = false; for (const [s, f] of [...stageHandler
 const pressOn = (target, b = Clutter.BUTTON_PRIMARY) => { const e = button(Clutter.EventType.BUTTON_PRESS, b); stageCapture(e); target.emit('button-press-event', e); };
 const releaseOn = (target, b = Clutter.BUTTON_PRIMARY) => { const e = button(Clutter.EventType.BUTTON_RELEASE, b); stageCapture(e); target.emit('button-release-event', e); };
 
-const Main = byName['main.js'];
 // GNOME has drawn its backgrounds since `enable` asked for a reload.
 const drawn = () => laters.splice(0).forEach(fn => fn());
 // What the extension reports when its relay fails: it must never be anything.
 const relayErrors = [];
 globalThis.logError = (e, why) => relayErrors.push(`${why}: ${e}`);
 
-const Extension = (await import(new URL('../wallora@wallora.github.io/extension.js', import.meta.url).href)).default;
 const ext = new Extension();
 ext.enable();
 const tick = () => GLib.runDue();
