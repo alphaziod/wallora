@@ -358,7 +358,7 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
             for _ in 0..r.u32()? {
                 let size = r.u32()? as usize;
                 ensure(size == 12 * count, "unexpected auxiliary position block size")?;
-                let mut block = Vec::with_capacity(count);
+                let mut block = reserved(r, count);
                 for _ in 0..count {
                     block.push(r.f32s()?);
                 }
