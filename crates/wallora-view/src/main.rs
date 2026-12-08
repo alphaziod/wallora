@@ -114,11 +114,13 @@ impl App {
             return vec![base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))];
         }
         if self.gnome_ext {
-            // Sized to the screen; the extension places them, keeps them minimized and shows
-            // their content as the background.
-            // The size comes from GNOME itself (winit's monitor sizes are wrong under GNOME): a
-            // window created too small and enlarged later, while minimized, kept its old size in
-            // the extension's copy, which then showed the wallpaper zoomed in.
+            // Fullscreen on its screen; the extension keeps them minimized and shows their
+            // content as the background. Fullscreen pins each window to its screen's exact
+            // geometry: a plain window is first clamped to the work area (GNOME's panel takes
+            // 32 logical pixels: a 2048×1152 screen gave a 2048×1120 window, 2560×1400 real
+            // pixels on a 2560×1440 screen) and the extension's later resize of a window that
+            // stays on the same screen does not take effect, so the copy then showed bars.
+            // The size comes from GNOME itself (winit's monitor sizes are wrong under GNOME).
             let gnome_screens = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default();
             return el
                 .available_monitors()
@@ -130,7 +132,14 @@ impl App {
                         .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
                         .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
                     // This window provides a background texture, so it must not compete with fullscreen apps.
-                    Some(base.clone().with_title(format!("@wallora@{name}")).with_decorations(false).with_inner_size(size).with_active(false))
+                    Some(
+                        base.clone()
+                            .with_title(format!("@wallora@{name}"))
+                            .with_decorations(false)
+                            .with_inner_size(size)
+                            .with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))))
+                            .with_active(false),
+                    )
                 })
                 .collect();
         }
@@ -333,7 +342,8 @@ impl App {
             w.renderer.set_pointer(pointer);
             // Render at a size that covers the screen with the scene's proportions, in the
             // screen's true pixels; `present` stretches it to the window.
-            let (ww, wh) = w.native.map_or((w.config.width as f32, w.config.height as f32), |(a, b)| (a as f32, b as f32));
+            let true_pixels = w.gnome.as_ref().map(|s| s.native).or(w.native).unwrap_or((w.config.width, w.config.height));
+            let (ww, wh) = (true_pixels.0 as f32, true_pixels.1 as f32);
             // At most the screen's own resolution (`renderscale` can only lower it).
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
@@ -516,12 +526,18 @@ impl ApplicationHandler for App {
                 _ => {}
             },
             WindowEvent::Resized(size) => {
+                let gnome_ext = self.gnome_ext;
                 if let Some(w) = l.wins.iter_mut().find(|w| w.window.id() == id) {
                     if (w.config.width, w.config.height) != (size.width.max(1), size.height.max(1)) {
                         println!("window resized to {}×{}", size.width, size.height);
                     }
                     w.config.width = size.width.max(1);
                     w.config.height = size.height.max(1);
+                    // The screen may have moved, turned or changed scale: reread its true size
+                    // so the scene is rendered for the right pixels.
+                    if gnome_ext && let Some(connector) = w.connector.clone() {
+                        w.gnome = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).and_then(|screens| screens.into_iter().find(|s| s.connector == connector));
+                    }
                     w.surface.configure(l.gpu.device(), &w.config);
                     w.stale = true;
                     w.window.request_redraw();
