@@ -156,4 +156,5 @@ fn point_and_spot_light_falloff_and_cones() {
     let (near_sp, far_sp) = (pixel(&spot, 480, 270), pixel(&spot, 731, 270));
     eprintln!("SPOT LIGHT: near {near_sp} far {far_sp}");
     assert!(near_sp > far_sp + 20, "spot cone lights the centre only: near {near_sp} far {far_sp}");
+
 }
