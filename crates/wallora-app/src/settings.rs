@@ -8,7 +8,7 @@
 use adw::prelude::*;
 use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Presets as the engine knows them: key, label, frames per second (0: the screen's own rate).
@@ -59,9 +59,42 @@ pub fn load() -> Map<String, Value> {
 pub fn save(m: &Map<String, Value>) {
     let Some(p) = path() else { return };
     let text = serde_json::to_string_pretty(&Value::Object(m.clone())).unwrap_or_default();
-    if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(&p)).and_then(|_| std::fs::write(&p, text)) {
+    if let Err(e) = write_atomic(&p, text.as_bytes()) {
         eprintln!("settings not saved ({}): {e}", p.display());
     }
+}
+
+/// Writes `path` in one step: a config.json cut short by a crash or a full disk is read as no
+/// settings at all, and both sides then fall back to their preset, forgetting what was chosen.
+/// The file holds the Steam account name, so it is created for the user only, and its temporary
+/// file is created exclusively: a link left there by someone else is never written through.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "settings have no file name"))?;
+    std::fs::create_dir_all(parent)?;
+    let (temporary, mut file) = loop {
+        let mut temporary = std::ffi::OsString::from(".");
+        temporary.push(name);
+        temporary.push(format!(".{}-{}.tmp", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
+        let temporary = parent.join(temporary);
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary) {
+            Ok(file) => break (temporary, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    // rename replaces a link at `path` instead of writing through it.
+    let done = written.and_then(|_| std::fs::rename(&temporary, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    done
 }
 
 /// What the library shows of the wallpapers rated questionable or mature.
@@ -261,6 +294,34 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_are_written_in_one_step_and_for_the_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wallora-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        write_atomic(&path, b"{\"a\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}");
+        // The file holds the Steam account name: nobody else needs to read it.
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        // Overwriting keeps one file, and leaves no temporary behind.
+        write_atomic(&path, b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.iter().filter(|n| n.ends_with(".tmp")).count(), 0, "{names:?}");
+        // A link where the settings file is must not be written through.
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me", "the file a link pointed at is untouched");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn mature_content_is_hidden_by_default() {
