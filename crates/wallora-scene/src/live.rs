@@ -209,12 +209,15 @@ fn json_text(v: &Json) -> String {
 }
 
 pub fn as_f32(v: &Json) -> Option<f32> {
-    match v {
-        Json::Number(n) => n.as_f64().map(|x| x as f32),
-        Json::String(s) => s.trim().parse().ok(),
-        Json::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-        _ => None,
-    }
+    let x = match v {
+        Json::Number(n) => n.as_f64().map(|x| x as f32)?,
+        Json::String(s) => s.trim().parse().ok()?,
+        Json::Bool(b) => if *b { 1.0 } else { 0.0 },
+        _ => return None,
+    };
+    // "NaN" and "inf" parse, and 1e300 overflows to infinity: a wallpaper's numbers have to
+    // stay numbers, or every matrix they feed turns NaN and the layer is never drawn.
+    x.is_finite().then_some(x)
 }
 
 pub fn as_bool(v: &Json) -> Option<bool> {
@@ -231,17 +234,41 @@ pub fn as_bool(v: &Json) -> Option<bool> {
 }
 
 pub fn as_vec3(v: &Json) -> Option<[f32; 3]> {
-    match v {
+    let out = match v {
         Json::String(s) => {
             let p: Vec<f32> = s.split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
             match p.as_slice() {
-                [x] => Some([*x; 3]),
-                [x, y] => Some([*x, *y, 0.0]),
-                [x, y, z, ..] => Some([*x, *y, *z]),
-                _ => None,
+                [x] => [*x; 3],
+                [x, y] => [*x, *y, 0.0],
+                [x, y, z, ..] => [*x, *y, *z],
+                _ => return None,
             }
         }
-        other => as_f32(other).map(|x| [x; 3]),
+        other => as_f32(other).map(|x| [x; 3])?,
+    };
+    out.iter().all(|x| x.is_finite()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_that_is_not_a_number_is_not_a_value() {
+        // "NaN" and "inf" parse as f32, and a JSON number too big for one overflows.
+        assert_eq!(as_f32(&serde_json::json!("NaN")), None);
+        assert_eq!(as_f32(&serde_json::json!("inf")), None);
+        assert_eq!(as_f32(&serde_json::json!("-inf")), None);
+        assert_eq!(as_f32(&serde_json::json!(1e300)), None);
+        assert_eq!(as_vec3(&serde_json::json!("NaN 0 0")), None);
+        assert_eq!(as_vec3(&serde_json::json!("1 2 inf")), None);
+        // What a wallpaper really writes still comes through.
+        assert_eq!(as_f32(&serde_json::json!("1.5")), Some(1.5));
+        assert_eq!(as_f32(&serde_json::json!(2)), Some(2.0));
+        assert_eq!(as_f32(&serde_json::json!(true)), Some(1.0));
+        assert_eq!(as_vec3(&serde_json::json!("1 2 3")), Some([1.0, 2.0, 3.0]));
+        assert_eq!(as_vec3(&serde_json::json!("4")), Some([4.0; 3]));
+        assert_eq!(as_vec3(&serde_json::json!("1 2")), Some([1.0, 2.0, 0.0]));
     }
 }
 

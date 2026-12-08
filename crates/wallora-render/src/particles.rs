@@ -28,17 +28,20 @@ pub struct Sprite3d {
 type V3 = [f32; 3];
 
 fn num(j: Option<&Json>, d: f32) -> f32 {
-    match j {
+    let x = match j {
         Some(Json::Number(n)) => n.as_f64().unwrap_or(d as f64) as f32,
         Some(Json::String(s)) => s.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(d),
         Some(Json::Bool(b)) => *b as u8 as f32,
         _ => d,
-    }
+    };
+    // "NaN" and "inf" parse, and 1e300 overflows to infinity: a rate or a distance that is not
+    // a number would only poison the simulation it feeds.
+    if x.is_finite() { x } else { d }
 }
 
 /// A vector value: "x y z", or one number (applied to x, y and z unless `scalar_z`).
 fn vec3(j: Option<&Json>, d: V3) -> V3 {
-    match j {
+    let out = match j {
         Some(Json::String(s)) => {
             let p: Vec<f32> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
             match p.len() {
@@ -50,7 +53,8 @@ fn vec3(j: Option<&Json>, d: V3) -> V3 {
         }
         Some(Json::Number(n)) => [n.as_f64().unwrap_or(0.0) as f32; 3],
         _ => d,
-    }
+    };
+    if out.iter().all(|x| x.is_finite()) { out } else { d }
 }
 
 /// Deterministic xorshift generator.
@@ -655,6 +659,17 @@ fn curl(x: f32, y: f32, t: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_number_that_is_not_a_number_falls_back() {
+        assert_eq!(num(Some(&json!("NaN")), 5.0), 5.0);
+        assert_eq!(num(Some(&json!("inf")), 5.0), 5.0);
+        assert_eq!(num(Some(&json!(1e300)), 5.0), 5.0);
+        assert_eq!(num(Some(&json!("2.5")), 5.0), 2.5);
+        assert_eq!(num(Some(&json!(3)), 5.0), 3.0);
+        assert_eq!(vec3(Some(&json!("NaN 0 0")), [1.0; 3]), [1.0; 3]);
+        assert_eq!(vec3(Some(&json!("1 2 3")), [0.0; 3]), [1.0, 2.0, 3.0]);
+    }
 
     #[test]
     fn a_hostile_count_cannot_spin_the_simulation() {
