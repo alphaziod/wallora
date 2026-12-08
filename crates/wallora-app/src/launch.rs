@@ -228,12 +228,18 @@ fn wait_for_clones(bus: &str, pid: u32) -> bool {
     }
 }
 
+/// Whether the player's log says GNOME's own picture is now the wallpaper's still. The line
+/// printed when it could not be set starts with the same words: only the real one counts.
+fn still_is_ready(log: &str) -> bool {
+    log.contains("GNOME desktop picture: still")
+}
+
 /// Waits until the view has made the wallpaper GNOME's own picture (logged when the picture is
 /// written). Best effort: gives up after the limit.
 fn wait_for_still(path: &Path, limit: Duration) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < limit {
-        if std::fs::read_to_string(path).is_ok_and(|l| l.contains("GNOME desktop picture")) {
+        if std::fs::read_to_string(path).is_ok_and(|l| still_is_ready(&l)) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -396,6 +402,13 @@ mod tests {
         assert!(!wait_while_shell_starts(Some(3600.0), Duration::ZERO));
         // Unknown shell age: nothing waits (the previous behaviour).
         assert!(!wait_while_shell_starts(None, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_still_that_could_not_be_set_is_not_taken_for_the_wallpaper() {
+        assert!(still_is_ready("GNOME desktop picture: still of the wallpaper (overview)"));
+        // The line printed when it failed starts with the same words.
+        assert!(!still_is_ready("GNOME desktop picture not set"));
     }
 
     #[test]
