@@ -217,9 +217,20 @@ fn dir_of(cmdline: &[u8]) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Whether a command line is a Wallora player running as a wallpaper: the viewer in GNOME or
+/// desktop mode, or the Wayland player with a wallpaper folder. One-off calls
+/// (`--restore-background`, `--has-gnome-extension`) are not wallpapers.
+fn is_player(exe: &Path, args: &[&[u8]]) -> bool {
+    // The name is what counts, not the path: another installation's player (a package next to
+    // a local build, the dev copy next to the installed one) is still a wallpaper to stop.
+    let name = exe.file_name().and_then(|n| n.to_str());
+    let viewer = name == Some("wallora-view") && args.iter().any(|a| *a == b"--gnome" || *a == b"--desktop");
+    let wayland = name == Some("wallora-wayland") && args.len() > 1;
+    viewer || wayland
+}
+
 /// Wallora players running as wallpapers (not one-off calls like `--has-gnome-extension`).
 fn players() -> Vec<u32> {
-    let (view, wayland) = (bin("wallora-view"), bin("wallora-wayland"));
     let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
     entries
         .flatten()
@@ -228,8 +239,7 @@ fn players() -> Vec<u32> {
             let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
             let args: Vec<&[u8]> = cmd.split(|&b| b == 0).collect();
             let exe = Path::new(std::str::from_utf8(args.first()?).ok()?);
-            let wallpaper = (exe == view && args.iter().any(|a| *a == b"--gnome" || *a == b"--desktop")) || (exe == wayland && args.len() > 1);
-            wallpaper.then_some(pid)
+            is_player(exe, &args).then_some(pid)
         })
         .collect()
 }
@@ -549,6 +559,23 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         assert!(lock_in(&dir).is_some(), "a lock of its own");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_player_of_another_installation_is_a_wallpaper_too() {
+        // A package install next to a local build (or the dev copy next to the installed one):
+        // the player of the other installation is still a wallpaper that must be stopped, or two
+        // wallpapers stack on the same screen and the extension picks one of them at random.
+        let other: Vec<&[u8]> = vec![b"/usr/bin/wallora-view", b"/home/x/fond", b"--gnome"];
+        assert!(is_player(Path::new("/usr/bin/wallora-view"), &other), "the other installation's viewer");
+        let other: Vec<&[u8]> = vec![b"/usr/bin/wallora-wayland", b"/home/x/fond"];
+        assert!(is_player(Path::new("/usr/bin/wallora-wayland"), &other), "the other installation's Wayland player");
+        // This installation's own player still counts, and one-off calls still do not.
+        let own: Vec<&[u8]> = vec![b"wallora-view", b"/home/x/fond", b"--gnome"];
+        assert!(is_player(&bin("wallora-view"), &own));
+        assert!(!is_player(&bin("wallora-view"), &[b"wallora-view", b"--restore-background"]));
+        assert!(!is_player(&bin("wallora-wayland"), &[b"wallora-wayland"]));
+        assert!(!is_player(Path::new("/usr/bin/other"), &[b"/usr/bin/other", b"--gnome"]));
     }
 
     #[test]
