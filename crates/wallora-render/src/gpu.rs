@@ -943,6 +943,15 @@ impl<'a> Frame<'a> {
         base.insert("g_LightSkylightColor".into(), s.skylight.to_vec());
         base.insert("g_LDirectional_Color".into(), s.lights.iter().flat_map(|(_, c)| [c[0], c[1], c[2], 1.0]).collect());
         base.insert("g_LDirectional_Direction".into(), s.lights.iter().flat_map(|(d, _)| [d[0], d[1], d[2], 0.0]).collect());
+        // Point lights: colour rgb + exponent in w, origin xyz + radius in w (see lighting_v1).
+        base.insert("g_LPoint_Color".into(), s.point.iter().flat_map(|(_, c, _, e)| [c[0], c[1], c[2], *e]).collect());
+        base.insert("g_LPoint_Origin".into(), s.point.iter().flat_map(|(o, _, r, _)| [o[0], o[1], o[2], *r]).collect());
+        // Spot lights: colour rgb + radius in w, origin xyz + inner cone cosine in w, direction
+        // xyz + outer cone cosine in w, then (radius, exponent) again in their own array.
+        base.insert("g_LSpot_Color".into(), s.spot.iter().flat_map(|l| [l.color[0], l.color[1], l.color[2], l.radius]).collect());
+        base.insert("g_LSpot_Origin".into(), s.spot.iter().flat_map(|l| [l.origin[0], l.origin[1], l.origin[2], l.inner]).collect());
+        base.insert("g_LSpot_Direction".into(), s.spot.iter().flat_map(|l| [l.direction[0], l.direction[1], l.direction[2], l.outer]).collect());
+        base.insert("g_LSpot_Param".into(), s.spot.iter().flat_map(|l| [l.radius, l.exponent, 0.0, 0.0]).collect());
         let (mut enc, query) = self.encoder();
         for mesh in &s.meshes {
             let stride: usize = mesh.format.iter().map(|a| a.floats()).sum();
@@ -968,6 +977,8 @@ impl<'a> Frame<'a> {
             }
             let mut combos = mesh.combos.clone();
             combos.insert("WALLORA_DIRECTIONAL".into(), s.lights.len() as i64);
+            combos.insert("WALLORA_POINT".into(), s.point.len() as i64);
+            combos.insert("WALLORA_SPOT".into(), s.spot.len() as i64);
             let geometry = Geometry::Mesh { vertices: &mesh.vertices, count: count * stride, indices: &mesh.indices, layout: &mesh.format, raster: mesh.raster, depth: Some(depth) };
             if self.material_geometry(&mut enc, &target.view, false, &mesh.shader, &combos, mesh.blend, &mesh.constants, &textures, engine, geometry, target.format, None) {
                 self.report.material_draws += 1;

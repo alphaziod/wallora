@@ -22,6 +22,11 @@ pub struct Scene3d {
     pub eye: [f32; 3],
     /// Directional lights: direction towards the light (unit), colour × intensity.
     pub lights: Vec<([f32; 3], [f32; 3])>,
+    /// Point lights: world origin, radiance colour (colour × intensity²), radius, exponent.
+    pub point: Vec<([f32; 3], [f32; 3], f32, f32)>,
+    /// Spot lights: world origin, radiance colour, shining direction (unit), inner and outer cone
+    /// half-angle cosines, radius, exponent.
+    pub spot: Vec<Spot>,
     pub ambient: [f32; 3],
     pub skylight: [f32; 3],
     /// Model meshes in drawing order (opaque first, then blended ones).
@@ -33,6 +38,18 @@ pub struct Scene3d {
     /// Drawn in floating point (`hdr`), then bloomed and brought back to the screen's range.
     pub hdr: bool,
     pub bloom: Option<Bloom>,
+}
+
+/// A spot light of the scene (see `Scene3d::spot`).
+pub struct Spot {
+    pub origin: [f32; 3],
+    pub color: [f32; 3],
+    pub direction: [f32; 3],
+    /// Half-angle cosines of the inner (full light) and outer (fading to nothing) cones.
+    pub inner: f32,
+    pub outer: f32,
+    pub radius: f32,
+    pub exponent: f32,
 }
 
 /// One particle system drawn in 3D: its picture, blend and the projected billboards.
@@ -278,7 +295,8 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
     let (near, far) = (gf("nearz", 0.01).max(1e-4), gf("farz", 10000.0));
     let view_projection = mul(&perspective(fov, aspect, near, far), &view);
 
-    // Directional lights: they shine along their local −Z (`WALLORA_LIGHT_AXIS` to check others).
+    // Lights: directional ones shine along their local −Z (`WALLORA_LIGHT_AXIS` to check others);
+    // point and spot lights sit at their world origin with the engine's radius/exponent falloff.
     let axis = match std::env::var("WALLORA_LIGHT_AXIS").as_deref() {
         Ok("+z") => [0.0, 0.0, 1.0],
         Ok("-y") => [0.0, -1.0, 0.0],
@@ -288,18 +306,47 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
         _ => [0.0, 0.0, -1.0],
     };
     let mut lights = Vec::new();
+    let mut point = Vec::new();
+    let mut spot = Vec::new();
     for o in scene.objects.iter().filter(|o| o.kind() == ObjectKind::Light) {
-        if !o.light.as_deref().is_some_and(|l| l.contains("directional")) {
+        let Some(kind) = o.light.as_deref() else { continue };
+        let is_point = kind.contains("pointlight");
+        let is_spot = kind.contains("spotlight");
+        if !kind.contains("directional") && !is_point && !is_spot {
             continue;
         }
         let (m, visible) = world(o, &by_id, user);
         if !visible {
             continue;
         }
-        let shine = normalize(turn(&m, axis));
         let color = vec3(&o.color, user, [1.0; 3]);
         let intensity = other_floats(o, "intensity").and_then(|v| v.first().copied()).unwrap_or(1.0);
-        lights.push(([-shine[0], -shine[1], -shine[2]], color.map(|c| c * intensity)));
+        if kind.contains("directional") {
+            let shine = normalize(turn(&m, axis));
+            lights.push(([-shine[0], -shine[1], -shine[2]], color.map(|c| c * intensity)));
+        }
+        if is_point || is_spot {
+            // The shader contract multiplies the radiance by the intensity twice (`.w * .w` of the
+            // engine's packing); we fold it here. Radius/exponent: the editor's falloff settings,
+            // key names as exported by the editor (`radius`, `exponent`) — 🟡 no real fund with a
+            // point light is in the corpus to check them against.
+            let f = |keys: &[&str], d: f32| {
+                keys.iter().find_map(|k| other_floats(o, k).and_then(|v| v.first().copied())).unwrap_or(d)
+            };
+            let radiance = color.map(|c| c * intensity * intensity);
+            let origin = [m[12], m[13], m[14]];
+            let radius = f(&["radius"], 1000.0).max(1e-3);
+            let exponent = f(&["exponent"], 1.0).max(1e-3);
+            if is_spot {
+                let dir = normalize(turn(&m, axis));
+                let cos = |deg: f32| deg.to_radians().cos();
+                let inner = cos(f(&["innerangle", "inner"], 30.0));
+                let outer = cos(f(&["outerangle", "outer"], 45.0));
+                spot.push(Spot { origin, color: radiance, direction: dir, inner, outer, radius, exponent });
+            } else {
+                point.push((origin, radiance, radius, exponent));
+            }
+        }
     }
 
     let hdr = general("hdr").and_then(|l| l.bool(user)).unwrap_or(false);
@@ -599,6 +646,8 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
         view_projection,
         eye,
         lights,
+        point,
+        spot,
         ambient: color("ambientcolor"),
         skylight: color("skylightcolor"),
         meshes: opaque,
