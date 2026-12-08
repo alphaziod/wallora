@@ -36,8 +36,10 @@ static QUOTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
     r#"(?i)"(?:file://(?:localhost)?/|(?:[A-Z]:)?[/\\])[^"]*"|'(?:file://(?:localhost)?/|(?:[A-Z]:)?[/\\])[^']*'"#,
 ).unwrap()
 });
+// Any variable name, however short: `TZ=Europe/Paris` used to pass (a name took three
+// characters to be masked) and told where the reporter lives.
 static ENVIRONMENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\b[A-Z][A-Z0-9_]{2,}=(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap());
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
     r#"(?i)(^|[\s"'(<=>:\x60])(?:file://(?:localhost)?/|(?:[A-Z]:)?[/\\])[^\s"'()\[\]<>\x60,;]*"#,

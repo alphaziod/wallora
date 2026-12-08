@@ -658,7 +658,7 @@ mod tests {
             json!({
                 "schema": 1,
                 "machine": {"private-box": "private-user [2001:0db8::1]:443 fe80::1%wlan0"},
-                "wallora": {"settings": {"preset": "private-box PATH=/random/dir"}},
+                "wallora": {"settings": {"preset": "private-box PATH=/random/dir TZ=Europe/Paris"}},
                 "wallpaper": {"title": "Café private-user private-box 203.0.113.5 AA:BB:CC:DD:EE:FF",
                     "properties": {"private-user": [76561198000000000_u64, "private-account", "steam account: hidden_account"]}},
                 "anchors": {"objects": [{"name": "PRIVATE-USER", "effect": "C:\\Users\\private-user\\stuff"}]},
@@ -686,6 +686,7 @@ mod tests {
                 "STEAM_0:1:74200",
                 "/opt/elsewhere",
                 "/random/dir",
+                "Europe/Paris",
             ] {
                 assert!(!output.contains(forbidden), "{forbidden} in {output}");
             }

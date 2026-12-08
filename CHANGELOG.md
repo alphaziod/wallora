@@ -33,6 +33,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - Read GNOME's screens again when the extension reports a monitor the player does not know (a screen plugged in, a resolution changed since the player started): until then every window of that screen was taken for a window of no screen, and a fullscreen one paused nothing (`wallora-desktop`).
 - A screen whose scale is not a positive number is left out of the screens read from GNOME: a scale of 0 made its logical size infinite, and such a screen held every pointer position and every window (`wallora-desktop`).
 - Size-gate every uniform block of a shader's stages, not only the first one: a second, huge block used to pass the gate and reach the driver's compiler (`wallora-render`).
+- Mask any environment assignment in a report, however short its variable name: `TZ=Europe/Paris` used to pass and told where the reporter lives (`wallora-report`).
 
 #### 2026-12-07
 
