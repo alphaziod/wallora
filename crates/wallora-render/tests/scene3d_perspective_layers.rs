@@ -374,6 +374,31 @@ fn perspective_layers_stand_among_the_flat_ones_in_the_scene_order() {
 }
 
 #[test]
+fn a_far_perspective_layer_drawn_later_stays_behind_a_near_one() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let root = scratch("slices");
+    // Two perspective layers cut into two slices by a flat layer between them: the near red one
+    // is drawn first, the far blue one after the flat layer. Each slice used to start from a
+    // cleared depth buffer, so the far one drew over the near one.
+    let red_near = layer(1, "8 8 4", 8, r#","perspective":true"#);
+    let blue_flat = r#"{"id":2,"image":"models/blue.json","origin":"8 8 0","size":"2 2"}"#;
+    let blue_far = r#"{"id":3,"image":"models/blue.json","origin":"2 14 -8","size":"4 4","perspective":true}"#;
+    let scene = wallpaper(&root.0, "slices", &format!("{red_near},{blue_flat},{blue_far}"), "");
+    let f = frame(&gpu, &root.0, "slices", &scene);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            // The near red layer covers the canvas; only the flat blue layer, drawn over it in
+            // the flat pass, shows.
+            let on_flat = (7..9).contains(&x) && (7..9).contains(&y);
+            let expected = if on_flat { BLUE } else { RED };
+            assert_eq!(px(&f, x, y), expected, "far layer over the near one, pixel ({x},{y})");
+        }
+    }
+}
+
+#[test]
 fn a_translucent_perspective_layer_keeps_its_place_too() {
     let Some(gpu) = gpu_or_skip() else {
         return;

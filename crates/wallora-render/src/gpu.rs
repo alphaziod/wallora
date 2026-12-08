@@ -1071,7 +1071,7 @@ impl<'a> Frame<'a> {
 
     /// The 3D pass: models with depth, lit by the scene's directional lights. An orthogonal scene
     /// with `perspective: true` layers keeps what the flat pass painted (`no_clear`).
-    fn draw_scene3d(&mut self, s: &crate::scene3d::Scene3d, meshes: &[crate::layers::MeshDraw], target: &Target, depth: &wgpu::TextureView) {
+    fn draw_scene3d(&mut self, s: &crate::scene3d::Scene3d, meshes: &[crate::layers::MeshDraw], target: &Target, depth: &wgpu::TextureView, clear_depth: bool) {
         {
             let (mut enc, query) = self.encoder();
             let load = if s.no_clear { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color { r: s.clear[0] as f64, g: s.clear[1] as f64, b: s.clear[2] as f64, a: 1.0 }) };
@@ -1085,7 +1085,10 @@ impl<'a> Frame<'a> {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    // The slices of an orthogonal scene's perspective layers share one depth
+                    // buffer, cleared once per frame: clearing it at each slice let a far layer
+                    // drawn later cover a near one drawn before it.
+                    depth_ops: Some(wgpu::Operations { load: if clear_depth { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -1760,13 +1763,17 @@ impl<'a> Renderer<'a> {
         // right before the first flat layer the scene lists after it.
         let among = layers.scene3d.as_ref().filter(|s| s.no_clear);
         let mut pending = among.map_or(&[][..], |s| s.meshes.as_slice());
+        // The depth buffer is cleared by the first perspective slice of the frame, and read back
+        // by the next ones (the flat layers in between do not touch it).
+        let mut depth_cleared = false;
         for q in &layers.quads {
             let split = pending.partition_point(|m| m.order < q.object_index);
             if split > 0 {
                 let (now, rest) = pending.split_at(split);
                 pending = rest;
                 let depth = Self::depth_view(&mut self.depth, gpu, target.size);
-                self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), now, target, &depth);
+                self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), now, target, &depth, !depth_cleared);
+                depth_cleared = true;
             }
             let t = std::time::Instant::now();
             self.frame.draw_layer(q, target);
@@ -1778,7 +1785,7 @@ impl<'a> Renderer<'a> {
         }
         if !pending.is_empty() {
             let depth = Self::depth_view(&mut self.depth, gpu, target.size);
-            self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), pending, target, &depth);
+            self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), pending, target, &depth, !depth_cleared);
         }
         if let Some(s) = layers.scene3d.as_ref().filter(|s| !s.no_clear) {
             let size = target.size;
@@ -1796,10 +1803,10 @@ impl<'a> Renderer<'a> {
                     self.hdr = Some((scene, list));
                 }
                 let (scene, levels) = self.hdr.as_ref().expect("hdr targets");
-                self.frame.draw_scene3d(s, &s.meshes, scene, &depth);
+                self.frame.draw_scene3d(s, &s.meshes, scene, &depth, true);
                 self.frame.bloom_and_combine(s, scene, levels, target);
             } else {
-                self.frame.draw_scene3d(s, &s.meshes, target, &depth);
+                self.frame.draw_scene3d(s, &s.meshes, target, &depth, true);
             }
         }
         if let Some(timing) = &mut self.frame.timing {

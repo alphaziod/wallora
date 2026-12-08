@@ -443,11 +443,12 @@ pub fn image_quad_mesh(o: &Object, matrix: Mat4, assets: &Assets, cache: &mut Ca
             }
         }
     }
+    let blend = blend_of(&pass);
     Some(MeshDraw {
         name: o.name.clone(),
         shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
         combos,
-        blend: blend_of(&pass),
+        blend,
         textures,
         targets: Vec::new(),
         constants: json_map(pass.get("constantshadervalues")),
@@ -462,7 +463,9 @@ pub fn image_quad_mesh(o: &Object, matrix: Mat4, assets: &Assets, cache: &mut Ca
         raster: Raster {
             depth: true,
             depth_test: flag("depthtest"),
-            depth_write: flag("depthwrite"),
+            // A blended surface must not write depth: whatever is drawn after it, behind it,
+            // would disappear instead of showing through.
+            depth_write: blend == crate::layers::Blend::Normal && flag("depthwrite"),
             cull: match pass.get("cullmode").and_then(Json::as_str) {
                 Some("nocull") => 0,
                 _ => 1,
@@ -624,7 +627,9 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
             let raster = Raster {
                 depth: true,
                 depth_test: flag("depthtest"),
-                depth_write: flag("depthwrite"),
+                // A blended surface must not write depth: whatever is drawn after it, behind it,
+                // would disappear instead of showing through.
+                depth_write: blend == crate::layers::Blend::Normal && flag("depthwrite"),
                 cull: match pass.get("cullmode").and_then(Json::as_str) {
                     Some("nocull") => 0,
                     _ => match std::env::var("WALLORA_CULL").as_deref() {
