@@ -100,14 +100,11 @@ fn wallpaper(dir: &Path, extra: &[&str]) {
 /// The engine shaders (`shaders/generic4.*`) come from the Wallpaper Engine assets; without them
 /// the whole engine-material path is unavailable and this test proves nothing.
 fn we_assets() -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("WALLORA_ASSETS").map(std::path::PathBuf::from).or_else(|| {
-        std::env::home_dir().map(|h| h.join(".local/share/wallora/assets"))
-    });
-    path.filter(|p| p.join("shaders/generic4.vert").is_file())
+    wallora_render::we_assets_or_skip("shaders/generic4.vert")
 }
 
-fn render(dir: &Path, gpu: &wallora_render::Gpu) -> Vec<u8> {
-    let assets = Assets::open(dir, we_assets()).unwrap();
+fn render(dir: &Path, gpu: &wallora_render::Gpu, shared: &Path) -> Vec<u8> {
+    let assets = Assets::open(dir, Some(shared.to_path_buf())).unwrap();
     let scene: Scene = serde_json::from_slice(&assets.get("scene.json").unwrap()).unwrap();
     let layers = Layers::build(&scene, &assets, &UserValues::new(), 0.0);
     let mut renderer = Renderer::new(gpu, Some(&assets));
@@ -125,10 +122,7 @@ const SPOT: &str = r#"{"id":ID,"light":"spotlight","origin":"0 300 0","angles":"
 #[test]
 fn point_and_spot_light_falloff_and_cones() {
     let Some(gpu) = gpu_or_skip() else { return };
-    if we_assets().is_none() {
-        eprintln!("skipping: Wallpaper Engine assets are unavailable (need shaders/generic4.*)");
-        return;
-    }
+    let Some(shared) = we_assets() else { return };
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("wallora-3d-lights-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
@@ -136,14 +130,14 @@ fn point_and_spot_light_falloff_and_cones() {
     // Directional only: the two floor samples get the same light (no distance falloff).
     let a = Scratch(root.join("a"));
     wallpaper(&a.0, &[]);
-    let directional = render(&a.0, &gpu);
+    let directional = render(&a.0, &gpu, &shared);
     let (near_dir, far_dir) = (pixel(&directional, 480, 270), pixel(&directional, 731, 270));
     assert!(near_dir.abs_diff(far_dir) <= 6, "directional light is uniform: near {near_dir} far {far_dir}");
 
     // Point light 150 units above the centre: the centre is clearly brighter than 400 units away.
     let b = Scratch(root.join("b"));
     wallpaper(&b.0, &[POINT]);
-    let point = render(&b.0, &gpu);
+    let point = render(&b.0, &gpu, &shared);
     let (near_pt, far_pt) = (pixel(&point, 480, 270), pixel(&point, 731, 270));
     eprintln!("POINT LIGHT: near {near_pt} far {far_pt} (directional-only {near_dir})");
     assert!(near_pt > far_pt + 20, "point light attenuates: near {near_pt} far {far_pt}");
@@ -152,7 +146,7 @@ fn point_and_spot_light_falloff_and_cones() {
     // Spot aimed down: the centre (on axis) is lit, the 69°-off-axis sample is not.
     let c = Scratch(root.join("c"));
     wallpaper(&c.0, &[SPOT]);
-    let spot = render(&c.0, &gpu);
+    let spot = render(&c.0, &gpu, &shared);
     let (near_sp, far_sp) = (pixel(&spot, 480, 270), pixel(&spot, 731, 270));
     eprintln!("SPOT LIGHT: near {near_sp} far {far_sp}");
     assert!(near_sp > far_sp + 20, "spot cone lights the centre only: near {near_sp} far {far_sp}");

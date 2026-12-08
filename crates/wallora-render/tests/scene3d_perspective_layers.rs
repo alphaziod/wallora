@@ -229,8 +229,7 @@ fn red_rows(f: &[u8]) -> (usize, usize) {
 
 /// The engine shaders (`shaders/genericimage4.*`) come from the Wallpaper Engine assets.
 fn we_assets() -> Option<PathBuf> {
-    let path = std::env::var_os("WALLORA_ASSETS").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".local/share/wallora/assets")));
-    path.filter(|p| p.join("shaders/genericimage4.vert").is_file())
+    wallora_render::we_assets_or_skip("shaders/genericimage4.vert")
 }
 
 /// The material every `perspective: true` image layer of the corpus uses: the engine's own
@@ -256,10 +255,7 @@ fn the_engines_own_image_material_draws_a_perspective_layer() {
     let Some(gpu) = gpu_or_skip() else {
         return;
     };
-    let Some(shared) = we_assets() else {
-        eprintln!("skipping: Wallpaper Engine assets are unavailable (need shaders/genericimage4.*)");
-        return;
-    };
+    let Some(shared) = we_assets() else { return };
     let root = scratch("engine");
     // The engine's image shader takes the layer's tint from `g_Color4`: the 3D pass used not
     // to give it, and a layer it drew with this material was transparent.
@@ -277,10 +273,7 @@ fn an_image_layer_of_a_3d_scene_is_drawn_with_the_engines_image_material() {
     let Some(gpu) = gpu_or_skip() else {
         return;
     };
-    let Some(shared) = we_assets() else {
-        eprintln!("skipping: Wallpaper Engine assets are unavailable (need shaders/genericimage4.*)");
-        return;
-    };
+    let Some(shared) = we_assets() else { return };
     let root = scratch("engine3d");
     // A 3D scene (no orthogonal projection): a camera 8 units in front of the canvas centre
     // at 90° sees 16 units of the canvas plane in height, so the 8×8 layer on it covers the

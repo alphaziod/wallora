@@ -1854,6 +1854,24 @@ pub fn gpu_or_skip() -> Option<Gpu> {
     }
 }
 
+/// The guard every test that needs Wallpaper Engine's own shaders goes through: the assets
+/// folder (`WALLORA_ASSETS`, or `~/.local/share/wallora/assets`) must hold `need`, or the skip
+/// must be asked for explicitly (`WALLORA_ALLOW_ASSET_SKIP=1`, as `tools/check-all.sh` sets — its
+/// `GPU-tests` step then reports the skip as its own line). Without the flag a missing assets
+/// folder panics, so a green run can never hide an untested engine-material path.
+#[doc(hidden)]
+pub fn we_assets_or_skip(need: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("WALLORA_ASSETS").map(std::path::PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".local/share/wallora/assets")));
+    match path.filter(|p| p.join(need).exists()) {
+        Some(p) => Some(p),
+        None if std::env::var_os("WALLORA_ALLOW_ASSET_SKIP").as_deref() == Some(std::ffi::OsStr::new("1")) => {
+            println!("Wallpaper Engine assets tests skipped (no assets)");
+            None
+        }
+        None => panic!("no Wallpaper Engine assets ({need} missing): this test would pass without proving anything; set WALLORA_ALLOW_ASSET_SKIP=1 to skip it explicitly"),
+    }
+}
+
 #[cfg(test)]
 mod presentation_tests {
     use super::*;

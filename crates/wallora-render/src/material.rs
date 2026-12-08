@@ -372,12 +372,7 @@ mod tests {
 
     #[test]
     fn mvp_heuristic_observes_translated_real_shaders() {
-        let assets = std::env::var_os("WALLORA_ASSETS").map(std::path::PathBuf::from)
-            .or_else(|| Some(std::env::home_dir()?.join(".local/share/wallora/assets")));
-        let Some(root) = assets.filter(|path| path.join("shaders").is_dir()) else {
-            eprintln!("skipping shader MVP test: Wallpaper Engine assets are unavailable");
-            return;
-        };
+        let Some(root) = crate::we_assets_or_skip("shaders") else { return };
         let vertex = std::fs::read_to_string(root.join("shaders/passthrough.vert")).unwrap();
         let active = vertex.lines().find(|line| line.contains("gl_Position") && line.contains("g_ModelViewProjectionMatrix")).unwrap();
         assert!(vertex.contains("#ifdef TRANSFORM"), "the test needs the real shader's inactive branch");

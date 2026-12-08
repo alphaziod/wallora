@@ -5,6 +5,10 @@ cd "$(git rev-parse --show-toplevel)"
 # explicitly; this flag makes it legal and the GPU-tests step below reports the
 # actual state as its own line, so a green run never hides an untested renderer.
 export WALLORA_ALLOW_GPU_SKIP=1
+# The same rule for the tests that need Wallpaper Engine's own shaders: without
+# the assets they refuse to pass silently, and the GPU-tests step below reports
+# the skip instead of an OK.
+export WALLORA_ALLOW_ASSET_SKIP=1
 log=$(mktemp)
 gpu_log=$(mktemp)
 trap 'rm -f -- "$log" -- "$gpu_log"' EXIT
@@ -58,6 +62,8 @@ else
     if cargo test --offline --release "${gpu_args[@]}" -j 24 -- --nocapture >"$gpu_log" 2>&1; then
         if grep -q "GPU tests skipped (no adapter)" "$gpu_log"; then
             printf '%s\n' 'GPU-tests SKIPPED (no adapter)'
+        elif grep -q "Wallpaper Engine assets tests skipped (no assets)" "$gpu_log"; then
+            printf '%s\n' 'GPU-tests SKIPPED (no Wallpaper Engine assets)'
         else
             printf '%s OK\n' 'GPU-tests'
         fi

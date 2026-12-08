@@ -70,8 +70,7 @@ fn quad_mdl(corners: [[f32; 3]; 4]) -> Vec<u8> {
 
 /// The engine shaders come from the Wallpaper Engine assets; without them nothing to prove.
 fn we_assets() -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("WALLORA_ASSETS").map(std::path::PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".local/share/wallora/assets")));
-    path.filter(|p| p.join("shaders/generic4.vert").is_file())
+    wallora_render::we_assets_or_skip("shaders/generic4.vert")
 }
 
 fn wallpaper(dir: &Path, light: &str) {
@@ -99,8 +98,8 @@ fn wallpaper(dir: &Path, light: &str) {
     fs::write(dir.join("materials/grid.tex"), tex([255, 255, 255, 255])).unwrap();
 }
 
-fn render(dir: &Path, gpu: &wallora_render::Gpu) -> Vec<u8> {
-    let assets = Assets::open(dir, we_assets()).unwrap();
+fn render(dir: &Path, gpu: &wallora_render::Gpu, shared: &Path) -> Vec<u8> {
+    let assets = Assets::open(dir, Some(shared.to_path_buf())).unwrap();
     let scene: Scene = serde_json::from_slice(&assets.get("scene.json").unwrap()).unwrap();
     let layers = Layers::build(&scene, &assets, &UserValues::new(), 0.0);
     let mut renderer = Renderer::new(gpu, Some(&assets));
@@ -117,10 +116,7 @@ const ANGLES: &str = r#""angles":"-1.1519 -2.3562 0","color":"1 1 1","intensity"
 #[test]
 fn a_shadow_light_casts_and_a_plain_light_does_not() {
     let Some(gpu) = gpu_or_skip() else { return };
-    if we_assets().is_none() {
-        eprintln!("skipping: Wallpaper Engine assets are unavailable (need shaders/generic4.*)");
-        return;
-    }
+    let Some(shared) = we_assets() else { return };
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("wallora-3d-shadow-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
@@ -128,7 +124,7 @@ fn a_shadow_light_casts_and_a_plain_light_does_not() {
     // The shadow-casting kind: the floor behind the wall is darker than in front of it.
     let a = Scratch(root.join("a"));
     wallpaper(&a.0, &format!(r#"{{"id":3,"light":"directionallightshadow",{ANGLES}}}"#));
-    let shadowed = render(&a.0, &gpu);
+    let shadowed = render(&a.0, &gpu, &shared);
     let (lit, dark) = (pixel(&shadowed, 579, 334), pixel(&shadowed, 488, 275));
     eprintln!("SHADOW LIGHT: lit {lit} dark {dark}");
     assert!(lit > dark + 15, "the wall casts a shadow: lit {lit} dark {dark}");
@@ -136,7 +132,7 @@ fn a_shadow_light_casts_and_a_plain_light_does_not() {
     // The plain kind at the same angles lights both sides evenly (no map, no shadow).
     let b = Scratch(root.join("b"));
     wallpaper(&b.0, &format!(r#"{{"id":3,"light":"directionallight",{ANGLES}}}"#));
-    let plain = render(&b.0, &gpu);
+    let plain = render(&b.0, &gpu, &shared);
     let (lit_p, dark_p) = (pixel(&plain, 579, 334), pixel(&plain, 488, 275));
     eprintln!("PLAIN LIGHT: lit {lit_p} dark {dark_p} (shadowed was {lit}/{dark})");
     assert!(lit_p.abs_diff(dark_p) <= 6, "a plain directional casts no shadow: {lit_p} vs {dark_p}");
