@@ -1,0 +1,184 @@
+// Wallora — what the GNOME extension reports (GetState) and what its live copies show, without
+// GNOME Shell.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Runs the real extension.js in Node against stand-ins for the GNOME APIs it calls (harness.mjs,
+// stubs/), and drives the two things Wallora's player reads from the shell: the screens and
+// windows org.wallora.Shell.GetState answers with — how the player knows to pause under a
+// maximized or fullscreen window — and the live copies of the wallpaper, whose source window
+// GetState reports. The shell keeps a loaded extension until the next login, so a mistake here
+// costs a session to find. This proves the extension's logic only — what it reports and what
+// its copies follow — not the GNOME APIs themselves: those were read from the shell's own
+// introspection data, and the real session is the final judge.
+//
+//   node gnome-extension/tests/get-state.test.mjs      (Node 22.15 or later)
+//
+// Not part of tools/check-all.sh: it needs Node, which building Wallora does not.
+
+import assert from 'node:assert/strict';
+import {loadExtension} from './harness.mjs';
+
+const {Extension, GLib, Gio, Meta, Shell, Main, Actor, byName} = await loadExtension();
+const {BackgroundManager} = byName['background.js'];
+
+// The shell around the extension: two screens, one active workspace, and whatever window actors
+// the test puts in `window_actors` — bottom of the stack first, as the shell lists them.
+const ACTIVE = {index: 0}, OTHER = {index: 1};
+const SCREENS = [
+    {connector: 'DP-1', x: 0, y: 0, width: 2048, height: 1152, scale: 1.25},
+    {connector: 'HDMI-1', x: 2048, y: 0, width: 1080, height: 1920, scale: 1},
+];
+const laters = [];
+globalThis.global = Object.assign(new Shell.Global(), {
+    stage: {connect() { return 1; }, disconnect() {}},
+    pointer: [0, 0], get_pointer() { return this.pointer; },
+    backend: {get_monitor_manager: () => ({get_monitor_for_connector: c => SCREENS.findIndex(s => s.connector === c)})},
+    display: {
+        get_n_monitors: () => SCREENS.length,
+        get_monitor_geometry: i => SCREENS[i],
+        get_monitor_scale: i => SCREENS[i].scale,
+        focus_window: null,
+    },
+    workspace_manager: {get_active_workspace: () => ACTIVE},
+    window_manager: {connect_after() { return 1; }, disconnect() {}},
+    compositor: {get_laters: () => ({add: (_t, fn) => laters.push(fn)})},
+    window_actors: [],
+});
+
+// A window as the extension reads it; `legacy` windows drop the accessors a newer shell added.
+const fakeWindow = (o = {}) => Object.assign({
+    title: '', minimized: false, monitor: 0, maximized: false, fullscreen: false, pid: 0,
+    wmclass: '', app: null, sandboxed: null, type: Meta.WindowType.NORMAL, workspace: ACTIVE,
+    _h: new Map(), _n: 1,
+    connect(s, f) { const id = this._n++; this._h.set(id, [s, f]); return id; },
+    disconnect(id) { this._h.delete(id); },
+    emit(s, ...a) { for (const [sig, f] of [...this._h.values()]) if (sig === s) f(...a); },
+    get_monitor() { return this.monitor; },
+    move_to_monitor(m) { this.monitor = m; },
+    get_frame_rect: () => ({x: 0, y: 0, width: 2048, height: 1152}),
+    move_resize_frame() {},
+    minimize() { this.minimized = true; },
+    unminimize() { this.minimized = false; },
+    get_pid() { return this.pid; },
+    is_maximized() { return this.maximized; },
+    is_fullscreen() { return this.fullscreen; },
+    located_on_workspace(ws) { return this.workspace === ws; },
+    get_window_type() { return this.type; },
+    get_wm_class() { return this.wmclass; },
+    get_gtk_application_id() { return this.app; },
+    get_sandboxed_app_id() { return this.sandboxed; },
+}, o);
+const add = win => {
+    const actor = Object.assign(new Actor(), {meta_window: win});
+    global.window_actors.push(actor);
+    return actor;
+};
+
+// The wallpaper is changing on the first screen: the old window is still there next to the new
+// one. Then the windows that can cover a screen, and the ones that must never be reported.
+const winOld = fakeWindow({title: '@wallora@DP-1', pid: 4242});
+const winNew = fakeWindow({title: '@wallora@DP-1', pid: 4343});
+const actorOld = add(winOld), actorNew = add(winNew);
+// A Wallora window on a screen the shell cannot name: the extension cannot place it, so it
+// stays up — and must still never be reported as a window that covers a screen.
+const winUnknown = fakeWindow({title: '@wallora@UNKNOWN-1', pid: 6464});
+add(winUnknown);
+add(fakeWindow({title: 'Firefox', pid: 1111, wmclass: 'firefox', app: 'org.mozilla.firefox', maximized: true}));
+add(fakeWindow({title: 'mpv', pid: 2222, wmclass: 'mpv', monitor: 1, fullscreen: true}));
+const winFocus = fakeWindow({title: 'Code', pid: 3333, wmclass: 'code', app: 'com.visualstudio.code'});
+add(winFocus);
+add(fakeWindow({title: 'Hidden', pid: 4444, minimized: true}));
+add(fakeWindow({title: 'Elsewhere', pid: 5555, workspace: OTHER}));
+add(fakeWindow({title: 'Dialog', pid: 6666, type: Meta.WindowType.DIALOG}));
+const winLegacy = fakeWindow({title: 'Legacy', pid: 7777, wmclass: null, fullscreen: true});
+delete winLegacy.is_maximized;
+delete winLegacy.is_fullscreen;
+winLegacy.get_maximized = () => Meta.MaximizeFlags.BOTH;
+add(winLegacy);
+const winVertical = fakeWindow({title: 'Vertical', pid: 8888, wmclass: 'vert'});
+delete winVertical.is_maximized;
+winVertical.get_maximized = () => Meta.MaximizeFlags.VERTICAL;
+add(winVertical);
+add(fakeWindow({title: 'Flatpak', pid: 9999, wmclass: 'sand', sandboxed: 'org.example.App'}));
+const winNoSandbox = fakeWindow({title: 'No sandbox', pid: 1212, wmclass: 'nosand'});
+delete winNoSandbox.get_sandboxed_app_id;
+add(winNoSandbox);
+global.display.focus_window = winFocus;
+
+// The extension starts with every window already there: it places and minimises Wallora's.
+const ext = new Extension();
+ext.enable();
+assert.ok(winOld.minimized && winNew.minimized, 'the Wallora windows are minimised');
+assert.ok(!winUnknown.minimized, 'the one it cannot place stays up');
+// Wallora's windows stay out of the shell's own list, while the extension keeps the unfiltered
+// one its copies are made from.
+assert.equal(global.get_window_actors().length, global.window_actors.length - 3, 'the shell lists no Wallora window');
+assert.equal(ext._allActors().length, global.window_actors.length, 'the extension still sees every window actor');
+
+// GNOME draws a background on each screen, and the overview draws its own (with a vignette).
+new BackgroundManager({monitor: 0});
+new BackgroundManager({monitor: 1});
+new BackgroundManager({monitor: 0, vignette: true});
+const copies = [...ext._copies];
+assert.equal(copies.length, 3, 'one live copy per background');
+assert.deepEqual(copies.map(c => c._widget.reactive), [true, true, false], 'the desktop copies take presses, the overview ones do not');
+
+const state = () => JSON.parse(ext.GetState());
+const MONITORS = [
+    {index: 0, x: 0, y: 0, width: 2048, height: 1152, scale: 1.25},
+    {index: 1, x: 2048, y: 0, width: 1080, height: 1920, scale: 1},
+];
+const WINDOWS = [
+    {monitor: 0, maximized: true, fullscreen: false, focused: false, pid: 1111, wmclass: 'firefox', app: 'org.mozilla.firefox'},
+    {monitor: 1, maximized: false, fullscreen: true, focused: false, pid: 2222, wmclass: 'mpv', app: ''},
+    {monitor: 0, maximized: false, fullscreen: false, focused: true, pid: 3333, wmclass: 'code', app: 'com.visualstudio.code'},
+    {monitor: 0, maximized: true, fullscreen: true, focused: false, pid: 7777, wmclass: '', app: ''},
+    {monitor: 0, maximized: false, fullscreen: false, focused: false, pid: 8888, wmclass: 'vert', app: ''},
+    {monitor: 0, maximized: false, fullscreen: false, focused: false, pid: 9999, wmclass: 'sand', app: 'org.example.App'},
+    {monitor: 0, maximized: false, fullscreen: false, focused: false, pid: 1212, wmclass: 'nosand', app: ''},
+];
+const CLONES = [{monitor: 0, pid: 4343}, {monitor: 1, pid: 0}, {monitor: 0, pid: 4343}];
+assert.deepEqual(state().monitors, MONITORS, 'every screen, with its geometry and scale');
+assert.deepEqual(state().windows, WINDOWS, 'the windows that can cover a screen, and only those');
+assert.deepEqual(state().clones, CLONES, 'each copy shows the newest Wallora window of its screen; the screen without one waits');
+assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [1000], 'the copy with no Wallora window on its screen looks again every second');
+assert.deepEqual(Object.keys(state()).sort(), ['clones', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
+assert.equal(state().relay, true, 'this version switches wallpapers without a gap');
+assert.equal(state().pointer, true, 'this version reports the pointer');
+assert.equal(state().overview, false, 'the overview is closed');
+Main.overview.visible = true;
+assert.equal(state().overview, true, 'the overview is open');
+Main.overview.visible = false;
+
+// The new wallpaper's window is closed while the old one is still there. A dying actor is still
+// listed while it goes: the copies must move to the remaining window, never back to it.
+winNew.emit('unmanaged');
+actorNew.destroy();
+assert.ok(!global.window_actors.includes(actorNew), 'a destroyed window actor leaves the shell list');
+assert.deepEqual(state().clones, [{monitor: 0, pid: 4242}, {monitor: 1, pid: 0}, {monitor: 0, pid: 4242}], 'the copies moved to the remaining window');
+assert.deepEqual(state().windows, WINDOWS, 'the windows that can cover a screen did not change');
+
+// Wallora starts on the second screen: the copy that waited takes its window.
+const winHdmi = fakeWindow({title: '@wallora@HDMI-1', pid: 5151, monitor: 1});
+const actorHdmi = add(winHdmi);
+ext._manage(winHdmi);
+assert.ok(winHdmi.minimized, 'the new window is minimised');
+GLib.runDue();
+assert.deepEqual(state().clones, [{monitor: 0, pid: 4242}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4242}], 'the copy that waited took the new window');
+assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [], 'no copy waits any more');
+
+// disable(): every source is removed, every copy destroyed, and the windows it minimised are
+// given back.
+ext.disable();
+assert.deepEqual(GLib.timersAlive(), [], 'every source removed');
+assert.equal(ext._copies.size, 0, 'every copy destroyed');
+assert.equal(Gio.state().exported, null, 'the D-Bus object is unexported');
+assert.equal(winOld.minimized, false, 'the window it minimised is given back');
+assert.equal(winHdmi.minimized, false, 'and the one it minimised last');
+// A destroyed copy no longer follows its source: closing the window must not start it again.
+actorOld.destroy();
+actorHdmi.destroy();
+assert.deepEqual(GLib.timersAlive(), [], 'a destroyed copy does not look for a window any more');
+for (const c of copies)
+    assert.equal(c._clone, null, 'no copy came back');
+console.log('GetState and live copies: all assertions passed');

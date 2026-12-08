@@ -10,7 +10,16 @@ export class Actor {
     emit(sig, ...args) { for (const fn of [...(this._h.get(sig)?.values() ?? [])]) fn(this, ...args); }
     add_child(c) { c.parent = this; this.children.push(c); }
     get_parent() { return this.parent; }
-    destroy() { this.emit('destroy'); }
+    // GNOME drops a destroyed window actor from the window list, but only once it is gone: it
+    // is still listed while its handlers run, which is what the extension's `gone` argument
+    // is for.
+    destroy() {
+        this.emit('destroy');
+        const actors = globalThis.global?.window_actors;
+        const i = actors ? actors.indexOf(this) : -1;
+        if (i >= 0)
+            actors.splice(i, 1);
+    }
 }
 export class BinLayout {}
 export class Clone extends Actor {}

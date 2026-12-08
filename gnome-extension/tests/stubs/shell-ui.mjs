@@ -4,10 +4,11 @@ import {Actor} from './clutter.mjs';
 class BackgroundManager {
     constructor(params = {}) {
         this._vignette = params.vignette ?? false;
+        this._monitor = params.monitor ?? 0;
         this.backgroundActor = this._createBackgroundActor();
     }
     _createBackgroundActor() {
-        return new Actor({monitor: 0});
+        return new Actor({monitor: this._monitor});
     }
 }
 
