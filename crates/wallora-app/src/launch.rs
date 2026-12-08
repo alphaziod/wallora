@@ -102,7 +102,7 @@ impl Desktop {
             let t0 = Instant::now();
             loop {
                 if let Some(bus) = gnome::bus()
-                    && gnome::shell_windows(&bus, &[]).is_some()
+                    && gnome::shell_windows(&bus, &mut Vec::new()).is_some()
                 {
                     let socket = gnome::wayland_socket().ok_or("GNOME tourne mais sa connexion Wayland est introuvable.")?;
                     let relay = gnome::extension_relays(&bus);
@@ -253,7 +253,7 @@ fn clones_follow(state: &gnome::ShellState, pid: u32) -> bool {
 fn wait_for_clones(bus: &str, pid: u32) -> bool {
     let t0 = Instant::now();
     loop {
-        if gnome::shell_windows(bus, &[]).is_some_and(|s| clones_follow(&s, pid)) {
+        if gnome::shell_windows(bus, &mut Vec::new()).is_some_and(|s| clones_follow(&s, pid)) {
             return true;
         }
         if t0.elapsed() >= Duration::from_secs(8) {

@@ -372,7 +372,7 @@ impl Playback {
             let mut tick = 0u32;
             let bus = if niri_socket.is_some() { None } else { gnome::bus() };
             // Where games of unknown screen are: the user's choice, else GNOME's main screen.
-            let gnome_screens = bus.as_deref().and_then(gnome::screens).unwrap_or_default();
+            let mut gnome_screens = bus.as_deref().and_then(gnome::screens).unwrap_or_default();
             let game_screen = settings.game_screen.filter(|&i| i < n).or_else(|| {
                 if !connectors.is_empty() {
                     let main = gnome_screens.iter().find(|s| s.primary)?;
@@ -392,7 +392,7 @@ impl Playback {
                 let shell = match &niri_socket {
                     _ if connectors.is_empty() => None,
                     Some(socket) => niri::state(socket),
-                    None => bus.as_deref().and_then(|b| gnome::shell_windows(b, &gnome_screens)),
+                    None => bus.as_deref().and_then(|b| gnome::shell_windows(b, &mut gnome_screens)),
                 };
                 // GameMode only says a game runs, not whether it shows: used only when the windows
                 // themselves cannot be seen. With the extension, a game minimized or left with

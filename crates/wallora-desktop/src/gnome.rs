@@ -178,6 +178,9 @@ pub struct ShellState {
     pub clones_reported: bool,
     /// How many screens GNOME has.
     pub monitors: usize,
+    /// The extension reports a monitor the screens given do not know: they were read before
+    /// a change (a screen plugged in, a resolution changed).
+    pub unmapped: bool,
     pub overview: bool,
 }
 
@@ -189,11 +192,13 @@ pub struct ShellClone {
 }
 
 /// The windows on the active workspace, from the Wallora GNOME extension
-/// (`org.wallora.Shell.GetState`). None when the extension is not running.
-pub fn shell_windows(bus: &str, screens: &[Screen]) -> Option<ShellState> {
+/// (`org.wallora.Shell.GetState`). None when the extension is not running. `known` are the
+/// screens to read it against; they are read again when the extension reports a monitor
+/// they do not know.
+pub fn shell_windows(bus: &str, known: &mut Vec<Screen>) -> Option<ShellState> {
     let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
     let state: Value = serde_json::from_str(v["data"].get(0)?.as_str()?).ok()?;
-    parse_shell_state(&state, screens)
+    parse_shell_state_with(&state, known, || screens(bus))
 }
 
 fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<ShellState> {
@@ -228,13 +233,33 @@ fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<ShellState> {
         monitor: c["monitor"].as_u64().unwrap_or(0),
         pid: c["pid"].as_u64().unwrap_or(0) as u32,
     }).collect();
+    let unmapped = state["monitors"].as_array().is_some_and(|ms| ms.iter().any(|m| m["index"].as_u64().and_then(connector_of).is_none()));
     Some(ShellState {
         windows: out,
         clones,
         clones_reported: state["clones"].is_array(),
         monitors: state["monitors"].as_array().map(|m| m.len()).unwrap_or(0),
+        unmapped,
         overview: state["overview"].as_bool().unwrap_or(false),
     })
+}
+
+/// The extension's answer, read against `known`; they are replaced by `fresh` when the
+/// extension reports a monitor they do not know (a screen plugged in, a resolution changed
+/// since they were read): its windows would otherwise be taken for windows of no screen at
+/// all, and a fullscreen one would pause nothing.
+fn parse_shell_state_with(state: &Value, known: &mut Vec<Screen>, fresh: impl FnOnce() -> Option<Vec<Screen>>) -> Option<ShellState> {
+    let parsed = parse_shell_state(state, known)?;
+    if !parsed.unmapped {
+        return Some(parsed);
+    }
+    match fresh().filter(|f| f.as_slice() != known.as_slice()) {
+        Some(f) => {
+            *known = f;
+            parse_shell_state(state, known)
+        }
+        None => Some(parsed),
+    }
 }
 
 /// GNOME's pointer theme and size (`org.gnome.desktop.interface`).
@@ -582,6 +607,43 @@ mod tests {
         let w = parse_shell_state(&state, &s).unwrap();
         assert_eq!(w.windows.iter().map(|w| w.on_top).collect::<Vec<_>>(), [false, true]);
         assert!(w.overview);
+    }
+
+    #[test]
+    fn the_screens_are_read_again_when_they_changed() {
+        // The screens were read before a change (one plugged in, a resolution changed): the
+        // extension then reports a monitor they do not know, and its windows would be taken for
+        // windows of no screen at all — a fullscreen one would pause nothing.
+        let known = parse_state(&serde_json::from_str(
+            r#"[1,
+            [[["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
+            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}]],
+            {"layout-mode":{"type":"u","data":1}}]"#,
+        ).unwrap()).unwrap();
+        // One screen now, 3840×2160 at 100 %: nothing read at start-up matches it.
+        let state: Value = serde_json::from_str(
+            r#"{"monitors":[{"index":0,"x":0,"y":0,"width":3840,"height":2160,"scale":1}],
+               "windows":[{"monitor":0,"fullscreen":true,"wmclass":"mpv"}],"overview":false}"#,
+        ).unwrap();
+        let before = parse_shell_state(&state, &known).unwrap();
+        assert_eq!(before.windows[0].connector, None);
+        assert!(before.unmapped, "the state says the screens must be read again");
+        // Read again: the same answer now names the screen.
+        let now = vec![Screen { logical: [0.0, 0.0, 3840.0, 2160.0], native: (3840, 2160), scale: 1.0, transform: 0, refresh_hz: None, primary: true, connector: "DP-3".into() }];
+        let mut screens = known.clone();
+        let mut reads = 0;
+        let after = parse_shell_state_with(&state, &mut screens, || { reads += 1; Some(now.clone()) }).unwrap();
+        assert_eq!(reads, 1);
+        assert_eq!(after.windows[0].connector, Some("DP-3".into()));
+        assert!(!after.unmapped);
+        assert_eq!(screens, now, "the screens read again are kept");
+        // Screens that did not change are read once, and never replace what is known.
+        let mut screens = known.clone();
+        let mut reads = 0;
+        let same = parse_shell_state_with(&state, &mut screens, || { reads += 1; Some(known.clone()) }).unwrap();
+        assert_eq!(reads, 1);
+        assert_eq!(same.windows[0].connector, None);
+        assert_eq!(screens, known);
     }
 
     #[test]

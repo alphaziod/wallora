@@ -773,7 +773,7 @@ fn main() {
     T0.get_or_init(Instant::now);
     // For launchers: exit status 0 when the Wallora GNOME extension answers.
     if std::env::args().any(|a| a == "--has-gnome-extension") {
-        let ok = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::shell_windows(&b, &[])).is_some();
+        let ok = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::shell_windows(&b, &mut Vec::new())).is_some();
         std::process::exit(if ok { 0 } else { 1 });
     }
     if std::env::args().any(|a| a == "--restore-background") {
