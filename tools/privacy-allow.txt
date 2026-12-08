@@ -8,3 +8,4 @@ home-path	crates/wallora-report/src/lib.rs	ec50b1b69a155b0bf9d5051f134fbfce6fac7
 mac-address	crates/wallora-report/src/lib.rs	3743e6f6fb9c8fecfd101475abf1c8b94f9a499cac512ae82b3c854ccadb525d	Redaction test fixture (fake MAC)
 steam-id	crates/wallora-report/src/lib.rs	a763d4e31583f6b1a62596fcc8b00a4aec10fed18cd307b2c4a40482ffad452d	Redaction test fixture (fake Steam id)
 email	gnome-extension/wallora%40wallora.github.io/metadata.json	86f95917dda80d743d0488874fa2e922219e69478cab77f672d3afc73997e891	GNOME extension UUID
+email	gnome-extension/tests/pointer-relay.test.mjs	9794031bd9214b4fb4e89856d30d59e0a41be2f09d239a6ee490d6c21cc57299	GNOME extension UUID (path of the extension the test loads)
