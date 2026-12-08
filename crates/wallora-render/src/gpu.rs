@@ -924,39 +924,12 @@ impl<'a> Frame<'a> {
         self.submit(enc, query);
     }
 
-    /// Renders the scene's opaque meshes into the shadow map of the shadow-casting directional
-    /// light (linear depth, seen through the light's clip matrix), and returns the bound to sample.
-    fn render_shadow(&mut self, s: &crate::scene3d::Scene3d, matrix: &crate::scene3d::Mat4) -> Bound {
-        const SHADOW_SIZE: u32 = 1024;
+    /// The shadow pipeline for a vertex stride in bytes (mesh layouts vary) and its bind group
+    /// layout.
+    fn shadow_pipeline(&mut self, stride: u64) -> &(wgpu::RenderPipeline, wgpu::BindGroupLayout) {
         const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
         let gpu = self.gpu;
-        let target = self.shadow.as_ref().filter(|(t, _)| t.size == (SHADOW_SIZE, SHADOW_SIZE));
-        let target = match target {
-            Some((t, _)) => t.clone(),
-            None => {
-                let texture = gpu.target_as(SHADOW_SIZE, SHADOW_SIZE, SHADOW_FORMAT);
-                let depth = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("shadow depth"),
-                    size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: DEPTH_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let depth_view = depth.create_view(&Default::default());
-                self.shadow = Some((texture.clone(), depth_view));
-                texture
-            }
-        };
-        let stride = {
-            let mesh = s.meshes.iter().find(|m| m.blend == crate::layers::Blend::Normal).expect("a shadow with meshes");
-            let floats: usize = mesh.format.iter().map(|a| a.floats()).sum();
-            (floats * 4) as u64
-        };
-        let (pipeline, layout) = {
-            let entry = self.shadow_pipelines.entry(stride).or_insert_with(|| {
+        self.shadow_pipelines.entry(stride).or_insert_with(|| {
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
             let bind = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: None,
@@ -995,26 +968,39 @@ impl<'a> Frame<'a> {
                 multiview_mask: None,
                 cache: None,
             });
-                (pipeline.clone(), bind)
-            });
-            (entry.0.clone(), entry.1.clone())
+            (pipeline, bind)
+        })
+    }
+
+    /// Renders the scene's opaque meshes into the shadow map of the shadow-casting directional
+    /// light (linear depth, seen through the light's clip matrix), and returns the bound to sample.
+    fn render_shadow(&mut self, s: &crate::scene3d::Scene3d, matrix: &crate::scene3d::Mat4) -> Bound {
+        const SHADOW_SIZE: u32 = 1024;
+        const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+        let gpu = self.gpu;
+        let target = self.shadow.as_ref().filter(|(t, _)| t.size == (SHADOW_SIZE, SHADOW_SIZE));
+        let target = match target {
+            Some((t, _)) => t.clone(),
+            None => {
+                let texture = gpu.target_as(SHADOW_SIZE, SHADOW_SIZE, SHADOW_FORMAT);
+                let depth = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("shadow depth"),
+                    size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let depth_view = depth.create_view(&Default::default());
+                self.shadow = Some((texture.clone(), depth_view));
+                texture
+            }
         };
         let (depth, _) = self.shadow.as_ref().map(|(_, d)| (d.clone(), ())).expect("shadow target");
-        // The light matrix is shared, the model matrix per mesh: one small buffer per draw. The
-        // shadow WGSL multiplies `mx.light * mx.model * v`: column-major as written, no transpose
-        // (unlike the engine shaders' row-vector `mul(v, M)`).
-        let mut light_buf = matrix.to_vec();
-        light_buf.extend_from_slice(&[0.0f32; 16]);
-        let shared = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&light_buf),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let shared_bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: shared.as_entire_binding() }],
-        });
+        // The shadow WGSL multiplies `mx.light * mx.model * v`: column-major as written, no
+        // transpose (unlike the engine shaders' row-vector `mul(v, M)`).
         let (mut enc, query) = self.encoder();
         {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1034,8 +1020,6 @@ impl<'a> Frame<'a> {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            p.set_pipeline(&pipeline);
-            p.set_bind_group(0, &shared_bind, &[]);
             for mesh in &s.meshes {
                 if mesh.blend != crate::layers::Blend::Normal || !mesh.raster.depth_write {
                     continue;
@@ -1045,6 +1029,12 @@ impl<'a> Frame<'a> {
                 if count == 0 || mesh.indices.iter().any(|&i| i as usize >= count) {
                     continue;
                 }
+                // One pipeline per vertex stride: a mesh drawn with another one's layout reads its
+                // neighbours' floats as positions — silently, with no wgpu error, and the map is
+                // then wrong.
+                let (pipeline, layout) = self.shadow_pipeline((floats * 4) as u64);
+                p.set_pipeline(pipeline);
+                // The light matrix is shared, the model matrix per mesh: one small buffer per draw.
                 let mut both = matrix.to_vec();
                 both.extend_from_slice(&mesh.model);
                 let buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1054,7 +1044,7 @@ impl<'a> Frame<'a> {
                 });
                 let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
-                    layout: &layout,
+                    layout,
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
                 });
                 p.set_bind_group(0, &bind, &[]);
@@ -1890,6 +1880,117 @@ mod presentation_tests {
                 assert_eq!(red > 127, x < 10 && (7..13).contains(&y), "pixel {x},{y}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+    use crate::layers::{Blend, MeshDraw};
+    use crate::material::Raster;
+    use crate::scene3d::{Scene3d, IDENTITY, MODEL_LAYOUT};
+    use std::sync::Arc;
+    use wallora_scene::VertexAttribute;
+
+    /// An image layer's vertex layout: 16 floats a vertex, against a model's 12.
+    const IMAGE_LAYOUT: [VertexAttribute; 5] = [VertexAttribute::Position, VertexAttribute::Normal, VertexAttribute::Tangent, VertexAttribute::Uv, VertexAttribute::Color];
+
+    /// A quad in the plane z = 0 from (x0, y0) to (x1, y1), with `layout` floats a vertex.
+    fn quad(name: &str, layout: &[VertexAttribute], x0: f32, y0: f32, x1: f32, y1: f32) -> MeshDraw {
+        let floats: usize = layout.iter().map(|a| a.floats()).sum();
+        let mut vertices = Vec::new();
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+            let mut v = vec![x, y, 0.0];
+            v.resize(floats, 0.5);
+            vertices.extend_from_slice(&v);
+        }
+        MeshDraw {
+            name: name.into(),
+            shader: String::new(),
+            combos: BTreeMap::new(),
+            blend: Blend::Normal,
+            textures: Vec::new(),
+            targets: Vec::new(),
+            constants: BTreeMap::new(),
+            format: layout.to_vec(),
+            vertices: Arc::new(vertices),
+            indices: Arc::new(vec![0, 1, 2, 0, 2, 3]),
+            model: IDENTITY,
+            color: [1.0; 4],
+            raster: Raster { depth: true, depth_test: true, depth_write: true, cull: 0 },
+            order: usize::MAX,
+        }
+    }
+
+    fn scene(meshes: Vec<MeshDraw>) -> Scene3d {
+        Scene3d {
+            view_projection: IDENTITY,
+            eye: [0.0; 3],
+            lights: Vec::new(),
+            point: Vec::new(),
+            spot: Vec::new(),
+            shadow: None,
+            ambient: [0.0; 3],
+            skylight: [0.0; 3],
+            meshes,
+            sprites: Vec::new(),
+            clear: [0.0; 3],
+            no_clear: false,
+            hdr: false,
+            bloom: None,
+        }
+    }
+
+    /// The light's clip matrix: x and y in [-2, 2] fill the map, depth 0..1 over z in [-1, 1].
+    fn light() -> crate::scene3d::Mat4 {
+        let mut m = [0.0; 16];
+        m[0] = 0.5;
+        m[5] = 0.5;
+        m[10] = 0.5;
+        m[14] = 0.5;
+        m[15] = 1.0;
+        m
+    }
+
+    /// Whether anything was drawn at (x, y) of the 1024² map: the clear is 1.0, which is 0x3C00 as
+    /// a half float.
+    fn drawn(map: &[u8], x: usize, y: usize) -> bool {
+        let at = 8 * (y * 1024 + x);
+        u16::from_le_bytes([map[at], map[at + 1]]) != 0x3C00
+    }
+
+    #[test]
+    fn every_mesh_is_drawn_with_its_own_vertex_stride() {
+        let Some(gpu) = gpu_or_skip() else { return };
+        let mut frame = Frame::new(&gpu, None);
+        // A model's mesh (12 floats a vertex) on the left, an image layer's (16) on the right. The
+        // pass used to draw both with the first one's stride: the second read garbage positions.
+        let meshes = vec![
+            quad("model", &MODEL_LAYOUT, -2.0, -1.0, -1.0, 1.0),
+            quad("image", &IMAGE_LAYOUT, 1.0, -1.0, 2.0, 1.0),
+        ];
+        frame.render_shadow(&scene(meshes), &light());
+        let map = gpu.read(&frame.shadow.as_ref().expect("shadow map").0);
+        // Both quads span y in [-1, 1] (rows 256..768): the model covers the columns 0..256 and the
+        // image layer 768..1024.
+        let covered = |x0: usize, x1: usize| (256..768).all(|y| (x0..x1).all(|x| drawn(&map, x, y)));
+        assert!(covered(0, 256), "the model's quad is missing from the map");
+        assert!(covered(768, 1024), "the image layer's quad is missing from the map");
+        // Nothing anywhere else: a mesh drawn with the wrong stride scatters over the map.
+        let in_quads = |x: usize, y: usize| (256..768).contains(&y) && !(256..768).contains(&x);
+        assert!((0..1024).all(|y| (0..1024).all(|x| !drawn(&map, x, y) || in_quads(x, y))), "something was drawn outside the two quads");
+    }
+
+    #[test]
+    fn a_shadow_light_with_nothing_opaque_to_cast_draws_an_empty_map() {
+        let Some(gpu) = gpu_or_skip() else { return };
+        let mut frame = Frame::new(&gpu, None);
+        // Only a translucent mesh: nothing to cast. The pass used to panic ("a shadow with meshes").
+        let mut mesh = quad("translucent", &MODEL_LAYOUT, -1.0, -1.0, 1.0, 1.0);
+        mesh.blend = Blend::Translucent;
+        frame.render_shadow(&scene(vec![mesh]), &light());
+        let map = gpu.read(&frame.shadow.as_ref().expect("shadow map").0);
+        assert!((0..1024).all(|y| (0..1024).all(|x| !drawn(&map, x, y))), "a translucent mesh casts no shadow");
     }
 }
 
