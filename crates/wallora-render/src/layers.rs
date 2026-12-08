@@ -131,6 +131,9 @@ pub struct MeshDraw {
     pub color: [f32; 4],
     /// Depth buffer and culling (models of 3D scenes).
     pub raster: crate::material::Raster,
+    /// A `perspective: true` layer of an orthogonal scene: its place in the scene, where the
+    /// player draws it among the flat layers. `usize::MAX` for every other mesh.
+    pub order: usize,
 }
 
 pub struct Layers {
@@ -886,6 +889,7 @@ fn script_meshes(sl: &wallora_scene::ScriptLayer, assets: &Assets, cache: &mut C
             model,
             color: [sl.color[0], sl.color[1], sl.color[2], sl.alpha],
             raster: Default::default(),
+            order: usize::MAX,
         });
     }
     out
@@ -991,6 +995,14 @@ impl Layers {
                 o.other.get("dependencies").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_i64)
             }))
             .collect();
+        // A flat scene's `perspective: true` image layers that left the canvas plane: the fitted
+        // perspective camera draws them, each at its place among the flat layers. Only the ones
+        // it takes leave the flat pass.
+        let (perspective, in_perspective) = if three_d {
+            (Vec::new(), HashSet::new())
+        } else {
+            crate::scene3d::ortho_layer_meshes(scene, assets, user, cache, time, &read_by_others)
+        };
         let parallax = cache.parallax(scene, user, (width, height), time);
         // Layers attached to a puppet's attachment point (`attachment`): that point's frame, in
         // the parent layer's pixels, for this frame of the parent's animation.
@@ -1114,6 +1126,11 @@ impl Layers {
                 continue;
             }
             if !visible && !read_by_others.contains(&o.id) {
+                continue;
+            }
+            // A `perspective: true` layer that left the canvas plane is drawn by the perspective
+            // pass, at its place among the flat ones.
+            if in_perspective.contains(&o.id) {
                 continue;
             }
             let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else {
@@ -1254,6 +1271,8 @@ impl Layers {
                 q.offscreen = true;
             }
             out.scene3d = Some(crate::scene3d::build(scene, assets, user, cache, (width, height), time));
+        } else if !perspective.is_empty() {
+            out.scene3d = Some(crate::scene3d::build_ortho_perspective(scene, user, (width, height), perspective));
         }
         out.quads.sort_by_key(|q| !(q.offscreen && !q.passthrough));
         out.images = cache.images.clone();

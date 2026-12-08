@@ -1079,18 +1079,19 @@ impl<'a> Frame<'a> {
         Bound { view: target.view.clone(), size: target.size, image: target.size, clamp: true }
     }
 
-    /// The 3D pass: models with depth, lit by the scene's directional lights.
-    fn draw_scene3d(&mut self, s: &crate::scene3d::Scene3d, target: &Target, depth: &wgpu::TextureView) {
+    /// The 3D pass: models with depth, lit by the scene's directional lights. An orthogonal scene
+    /// with `perspective: true` layers keeps what the flat pass painted (`no_clear`).
+    fn draw_scene3d(&mut self, s: &crate::scene3d::Scene3d, meshes: &[crate::layers::MeshDraw], target: &Target, depth: &wgpu::TextureView) {
         {
             let (mut enc, query) = self.encoder();
-            let [r, g, b] = s.clear.map(f64::from);
+            let load = if s.no_clear { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color { r: s.clear[0] as f64, g: s.clear[1] as f64, b: s.clear[2] as f64, a: 1.0 }) };
             drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &target.view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
@@ -1124,7 +1125,7 @@ impl<'a> Frame<'a> {
             self.render_shadow(s, clip)
         });
         let (mut enc, query) = self.encoder();
-        for mesh in &s.meshes {
+        for mesh in meshes {
             let stride: usize = mesh.format.iter().map(|a| a.floats()).sum();
             let count = mesh.vertices.len().checked_div(stride).unwrap_or(0);
             if count == 0 || mesh.indices.iter().any(|&i| i as usize >= count) {
@@ -1134,6 +1135,12 @@ impl<'a> Frame<'a> {
             let mut engine = base.clone();
             engine.insert("g_ModelMatrix".into(), transpose(&mesh.model).to_vec());
             engine.insert("g_ModelViewProjectionMatrix".into(), transpose(&mat_mul(&s.view_projection, &mesh.model)).to_vec());
+            // The layer's tint, as the flat pass gives it: the engine's image shaders multiply
+            // their texture by `g_Color4` (the vertex colour is theirs only with VERTEXCOLOR),
+            // and without it an image layer of a 3D scene drew nothing at all.
+            engine.insert("g_Color4".into(), mesh.color.to_vec());
+            engine.insert("g_Color".into(), mesh.color[..3].to_vec());
+            engine.insert("g_Alpha".into(), vec![mesh.color[3]]);
             // Row-vector shaders: the normal matrix transposed.
             let n = crate::scene3d::normal_matrix(&mesh.model);
             engine.insert("g_NormalModelMatrix".into(), vec![n[0], n[3], n[6], n[1], n[4], n[7], n[2], n[5], n[8]]);
@@ -1759,7 +1766,18 @@ impl<'a> Renderer<'a> {
         let (mut enc, query) = self.frame.encoder();
         drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
         self.frame.submit(enc, query);
+        // `perspective: true` layers of a flat scene stand among its flat layers: each is drawn
+        // right before the first flat layer the scene lists after it.
+        let among = layers.scene3d.as_ref().filter(|s| s.no_clear);
+        let mut pending = among.map_or(&[][..], |s| s.meshes.as_slice());
         for q in &layers.quads {
+            let split = pending.partition_point(|m| m.order < q.object_index);
+            if split > 0 {
+                let (now, rest) = pending.split_at(split);
+                pending = rest;
+                let depth = Self::depth_view(&mut self.depth, gpu, target.size);
+                self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), now, target, &depth);
+            }
             let t = std::time::Instant::now();
             self.frame.draw_layer(q, target);
             if self.profile {
@@ -1768,22 +1786,13 @@ impl<'a> Renderer<'a> {
                 self.frame.report.layer_ms.push((q.name.clone(), cpu, t.elapsed().as_secs_f64() * 1000.0));
             }
         }
-        if let Some(s) = &layers.scene3d {
+        if !pending.is_empty() {
+            let depth = Self::depth_view(&mut self.depth, gpu, target.size);
+            self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), pending, target, &depth);
+        }
+        if let Some(s) = layers.scene3d.as_ref().filter(|s| !s.no_clear) {
             let size = target.size;
-            if self.depth.as_ref().is_none_or(|d| d.1 != size) {
-                let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("depth"),
-                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: DEPTH_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                self.depth = Some((texture.create_view(&Default::default()), size));
-            }
-            let depth = &self.depth.as_ref().expect("depth").0;
+            let depth = Self::depth_view(&mut self.depth, gpu, size);
             if s.hdr {
                 let levels = s.bloom.map_or(0, |b| b.iterations) as usize;
                 if self.hdr.as_ref().is_none_or(|(t, l)| t.size != size || l.len() != levels) {
@@ -1797,16 +1806,34 @@ impl<'a> Renderer<'a> {
                     self.hdr = Some((scene, list));
                 }
                 let (scene, levels) = self.hdr.as_ref().expect("hdr targets");
-                self.frame.draw_scene3d(s, scene, depth);
+                self.frame.draw_scene3d(s, &s.meshes, scene, &depth);
                 self.frame.bloom_and_combine(s, scene, levels, target);
             } else {
-                self.frame.draw_scene3d(s, target, depth);
+                self.frame.draw_scene3d(s, &s.meshes, target, &depth);
             }
         }
         if let Some(timing) = &mut self.frame.timing {
             timing.finish_frame(gpu.device(), gpu.queue());
         }
         (&target.view, &self.frame.report)
+    }
+
+    /// The depth buffer of the 3D passes, the size of the target (made again when it changes).
+    fn depth_view(depth: &mut Option<(wgpu::TextureView, (u32, u32))>, gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
+        if depth.as_ref().is_none_or(|d| d.1 != size) {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("depth"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            *depth = Some((texture.create_view(&Default::default()), size));
+        }
+        depth.as_ref().expect("depth").0.clone()
     }
 }
 

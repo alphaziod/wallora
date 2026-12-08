@@ -20,8 +20,13 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 - Under GNOME's Wayland session the wallpaper follows the mouse again: the extension reports where the pointer is, and the presses made on the wallpaper itself, over the session bus, and the player hands them to the scene (mouse parallax, cursor and click effects). The pointer is only read while a Wallora window exists, and the shell loads the new extension at the next login (`GetState` says whether the one it runs does).
 - `gnome-extension/tests/pointer-relay.test.mjs` runs the extension's pointer relay outside GNOME Shell (Node 22.15 or later; not part of `tools/check-all.sh`).
+- `perspective: true` image layers that left the canvas plane (a depth, or a tilt about X or Y) are drawn in perspective, at their place among the flat layers, through a camera fitted to the canvas (`perspectiveoverridefov`, 90° without it). A layer lying in the canvas plane stays a flat layer as before (`wallora-render`).
 
 ### Fixed
+
+#### 2026-12-08
+
+- Give the engine's shaders the layer's tint in the 3D pass (`g_Color4`, `g_Color`, `g_Alpha`): the engine's image shaders multiply their texture by it, so an image layer of a 3D scene, and a `perspective: true` one, drew nothing at all (`wallora-render`).
 
 #### 2026-12-07
 

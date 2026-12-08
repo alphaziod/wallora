@@ -8,7 +8,7 @@ use crate::layers::{blend_of, json_map, load, Cache, MeshDraw};
 use crate::material::Raster;
 use crate::Assets;
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use wallora_scene::{Live, Object, ObjectKind, Scene, UserValues, VertexAttribute};
 
@@ -39,6 +39,9 @@ pub struct Scene3d {
     pub sprites: Vec<SpriteBatch>,
     /// Colour the pass starts from.
     pub clear: [f32; 3],
+    /// Draw over what the flat pass already painted (orthogonal scenes with `perspective: true`
+    /// layers): keep the colour instead of clearing it.
+    pub no_clear: bool,
     /// Drawn in floating point (`hdr`), then bloomed and brought back to the screen's range.
     pub hdr: bool,
     pub bloom: Option<Bloom>,
@@ -266,6 +269,152 @@ pub fn is_3d(scene: &Scene) -> bool {
     scene.general.get("orthogonalprojection").is_none_or(|v| v.value.is_null())
 }
 
+/// Whether a layer carries `perspective: true` (itself or a parent) and left the canvas plane:
+/// turned about X or Y, or at a depth (itself or a parent). Wallpaper Engine sees such a layer
+/// through the scene's perspective camera (`ortho_perspective_view`). One that lies in the plane
+/// — as every `perspective: true` layer of the corpus does — is a flat layer like the others.
+pub fn out_of_plane(o: &Object, by_id: &HashMap<i64, &Object>, user: &UserValues) -> bool {
+    let (mut flagged, mut tilted) = (false, false);
+    let mut cur = Some(o);
+    for _ in 0..64 {
+        let Some(obj) = cur else { break };
+        flagged |= obj.other.get("perspective").and_then(Json::as_bool) == Some(true);
+        tilted |= vec3(&obj.origin, user, [0.0; 3])[2] != 0.0 || vec3(&obj.angles, user, [0.0; 3])[..2] != [0.0; 2];
+        cur = obj.parent.and_then(|id| by_id.get(&id)).copied();
+    }
+    flagged && tilted
+}
+
+/// The perspective camera of an orthogonal scene's `perspective: true` layers: in front of the
+/// canvas centre, far enough that the canvas plane fills `perspectiveoverridefov` (90° when the
+/// scene leaves it out) — a layer lying in that plane lands where the flat pass draws it, and
+/// one that comes nearer grows away from the centre. The scene's own camera and zoom are left
+/// out: the flat pass draws the canvas without them. Returns the eye and the view projection
+/// over the canvas's proportions.
+pub fn ortho_perspective_view(scene: &Scene, user: &UserValues, (width, height): (u32, u32)) -> ([f32; 3], Mat4) {
+    let number = |k: &str, default: f32| scene.general.get(k).and_then(|l| l.f32(user)).filter(|v| v.is_finite()).unwrap_or(default);
+    // A field of view the scene cannot mean (none, or a straight line) would put the camera nowhere.
+    let fov = match number("perspectiveoverridefov", 90.0) {
+        f if (1.0..179.0).contains(&f) => f,
+        _ => 90.0,
+    };
+    let (w, h) = (width as f32, height as f32);
+    let eye = [w / 2.0, h / 2.0, (h / 2.0) / (fov.to_radians() * 0.5).tan()];
+    let view = look_at(eye, [w / 2.0, h / 2.0, 0.0], [0.0, 1.0, 0.0]);
+    let (near, far) = (number("nearz", 0.01).max(1e-4), number("farz", 10000.0).max(1.0));
+    (eye, mul(&perspective(fov, w / h.max(1.0), near, far), &view))
+}
+
+/// The `perspective: true` image layers of an orthogonal scene that left the canvas plane, as
+/// meshes for the perspective pass, sorted by their place in the scene (the renderer cuts this
+/// list at each flat layer, whatever the layers' blending), with the id of every layer taken:
+/// the flat pass skips those, and only those — one whose material cannot be drawn stays in it.
+/// Layers with an effect chain of their own, and layers another one's effect reads, stay in the
+/// flat pass too (which applies the effects; the perspective pass draws raw textures only).
+pub fn ortho_layer_meshes(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cache, time: f32, read_by_others: &HashSet<i64>) -> (Vec<MeshDraw>, HashSet<i64>) {
+    let by_id: HashMap<i64, &Object> = scene.objects.iter().map(|o| (o.id, o)).collect();
+    let (mut meshes, mut taken) = (Vec::new(), HashSet::new());
+    for (index, o) in scene.objects.iter().enumerate() {
+        if o.kind() != ObjectKind::Image || !o.effects.is_empty() || read_by_others.contains(&o.id) || !out_of_plane(o, &by_id, user) {
+            continue;
+        }
+        let (matrix, visible) = world(o, &by_id, user);
+        if !visible {
+            continue;
+        }
+        if let Some(mut draw) = image_quad_mesh(o, matrix, assets, cache, user, time, false) {
+            draw.order = index;
+            meshes.push(draw);
+            taken.insert(o.id);
+        }
+    }
+    (meshes, taken)
+}
+
+/// One image layer as a quad mesh for the 3D pass (local corners, world `matrix` carries
+/// origin/angles/scale). `None` when the layer has no usable material or texture.
+pub fn image_quad_mesh(o: &Object, matrix: Mat4, assets: &Assets, cache: &mut Cache, user: &UserValues, time: f32, hdr: bool) -> Option<MeshDraw> {
+    let model = o.image.as_deref().and_then(|p| assets.json(p))?;
+    let pass = model.get("material").and_then(Json::as_str).and_then(|p| assets.json(p)).and_then(|m| m.get("passes")?.get(0).cloned())?;
+    if pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).is_some_and(|n| n.starts_with("_rt_")) {
+        return None;
+    }
+    let tex_name = crate::layers::pass_texture(&pass, 0, user)
+        .or_else(|| pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).map(str::to_string))
+        .unwrap_or_else(|| "\0white".into());
+    let image = load(cache, assets, &tex_name, time)?;
+    let img = cache.image(image);
+    let def = [(img.uv[2] - img.uv[0]) * img.width as f32, (img.uv[3] - img.uv[1]) * img.height as f32, 0.0];
+    let size = o.size.as_ref().and_then(|l| wallora_scene::live::as_vec3(&l.resolve(user))).unwrap_or(def);
+    let (w, h) = (size[0] / 2.0, size[1] / 2.0);
+    let al = o.other.get("alignment").and_then(Json::as_str).unwrap_or("center");
+    let (dx, dy) = (
+        if al.contains("left") { w } else if al.contains("right") { -w } else { 0.0 },
+        if al.contains("top") { -h } else if al.contains("bottom") { h } else { 0.0 },
+    );
+    let uv = crate::layers::frame_at(&img.frames, time).unwrap_or(img.uv);
+    let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
+    let k = o.brightness.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
+    let a = o.alpha.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
+    let tint = [r * k, g * k, b * k, a];
+    let pos = [[-w + dx, -h + dy, 0.0], [w + dx, -h + dy, 0.0], [w + dx, h + dy, 0.0], [-w + dx, h + dy, 0.0]];
+    let uvs = [[uv[0], uv[3]], [uv[2], uv[3]], [uv[2], uv[1]], [uv[0], uv[1]]];
+    let mut vertices = Vec::with_capacity(4 * 16);
+    for (p, t) in pos.iter().zip(uvs.iter()) {
+        vertices.extend_from_slice(&[p[0], p[1], p[2], 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, t[0], t[1], tint[0], tint[1], tint[2], tint[3]]);
+    }
+    let mut combos: BTreeMap<String, i64> = json_map(pass.get("combos")).into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
+    let f = cache.image(image).format;
+    if f != 0 {
+        combos.entry("TEX0FORMAT".into()).or_insert(f as i64);
+    }
+    if hdr && !std::env::var("WALLORA_3D_DEBUG").is_ok_and(|d| d.contains("nohdrcombo")) {
+        combos.insert("HDR".into(), 1);
+    }
+    let flag = |k: &str| pass.get(k).and_then(Json::as_str).is_none_or(|v| v != "disabled");
+    let mut textures = vec![(0u32, image)];
+    if let Some(list) = pass.get("textures").and_then(Json::as_array) {
+        for (slot, t) in list.iter().enumerate().skip(1) {
+            let chosen = crate::layers::pass_texture(&pass, slot, user);
+            if let Some(name) = chosen.as_deref().or(t.as_str()).filter(|n| !n.starts_with("_rt_"))
+                && let Some(i) = load(cache, assets, name, time)
+            {
+                textures.push((slot as u32, i));
+                let f = cache.image(i).format;
+                if f != 0 {
+                    combos.entry(format!("TEX{slot}FORMAT")).or_insert(f as i64);
+                }
+            }
+        }
+    }
+    Some(MeshDraw {
+        name: o.name.clone(),
+        shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
+        combos,
+        blend: blend_of(&pass),
+        textures,
+        targets: Vec::new(),
+        constants: json_map(pass.get("constantshadervalues")),
+        format: vec![VertexAttribute::Position, VertexAttribute::Normal, VertexAttribute::Tangent, VertexAttribute::Uv, VertexAttribute::Color],
+        vertices: Arc::new(vertices),
+        indices: Arc::new(vec![0u16, 1, 2, 0, 2, 3]),
+        model: matrix,
+        // The engine's image shaders take the layer's tint from `g_Color4` (the vertex colour
+        // is theirs only with the VERTEXCOLOR combo).
+        color: tint,
+        order: usize::MAX,
+        raster: Raster {
+            depth: true,
+            depth_test: flag("depthtest"),
+            depth_write: flag("depthwrite"),
+            cull: match pass.get("cullmode").and_then(Json::as_str) {
+                Some("nocull") => 0,
+                _ => 1,
+            },
+        },
+    })
+}
+
 /// Meshes of a model, uploaded once: (vertices in `MODEL_LAYOUT`, indices, material path).
 pub type ModelMeshes = Arc<Vec<(Arc<Vec<f32>>, Arc<Vec<u16>>, String)>>;
 
@@ -455,107 +604,23 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
                 indices: indices.clone(),
                 model: matrix,
                 color: [1.0; 4],
+                order: usize::MAX,
                 raster,
             };
             if blend == crate::layers::Blend::Normal { opaque.push(draw) } else { blended.push(draw) }
         }
     }
     // Image layers of a 3D scene stand in the scene's space: a quad in the object's own plane,
-    // placed by origin, angles and scale (`o.size` × scale world units), tinted by colour, alpha
-    // and brightness. Their 2D quad (kept by `Layers::build` when an effect reads it) only feeds
-    // composites; effects of the layer itself are not drawn into the 3D picture.
+    // placed by origin, angles and scale. Their 2D quad (kept by `Layers::build` when an effect
+    // reads it) only feeds composites; effects of the layer itself are not drawn into the 3D picture.
     for o in scene.objects.iter().filter(|o| o.kind() == ObjectKind::Image) {
         let (matrix, visible) = world(o, &by_id, user);
         if !visible {
             continue;
         }
-        let Some(model) = o.image.as_deref().and_then(|p| assets.json(p)) else { continue };
-        let Some(pass) = model
-            .get("material")
-            .and_then(Json::as_str)
-            .and_then(|p| assets.json(p))
-            .and_then(|m| m.get("passes")?.get(0).cloned())
-        else {
-            continue;
-        };
-        if pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).is_some_and(|n| n.starts_with("_rt_")) {
-            continue;
+        if let Some(draw) = image_quad_mesh(o, matrix, assets, cache, user, time, hdr) {
+            if draw.blend == crate::layers::Blend::Normal { opaque.push(draw) } else { blended.push(draw) }
         }
-        let tex_name = crate::layers::pass_texture(&pass, 0, user)
-            .or_else(|| pass.get("textures").and_then(|t| t.get(0)).and_then(Json::as_str).map(str::to_string))
-            .unwrap_or_else(|| "\0white".into());
-        let Some(image) = load(cache, assets, &tex_name, time) else { continue };
-        let img = cache.image(image);
-        let def = [(img.uv[2] - img.uv[0]) * img.width as f32, (img.uv[3] - img.uv[1]) * img.height as f32, 0.0];
-        let size = o.size.as_ref().and_then(|l| wallora_scene::live::as_vec3(&l.resolve(user))).unwrap_or(def);
-        let (w, h) = (size[0] / 2.0, size[1] / 2.0);
-        // `alignment` puts the origin on an edge or corner instead of the centre.
-        let al = o.other.get("alignment").and_then(Json::as_str).unwrap_or("center");
-        let (dx, dy) = (
-            if al.contains("left") { w } else if al.contains("right") { -w } else { 0.0 },
-            if al.contains("top") { -h } else if al.contains("bottom") { h } else { 0.0 },
-        );
-        let uv = crate::layers::frame_at(&img.frames, time).unwrap_or(img.uv);
-        let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
-        let k = o.brightness.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
-        let a = o.alpha.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
-        let tint = [r * k, g * k, b * k, a];
-        // Corners bottom-left, bottom-right, top-right, top-left (local, unscaled: the world
-        // matrix carries origin, angles and scale); texture v grows downwards.
-        let pos = [[-w + dx, -h + dy, 0.0], [w + dx, -h + dy, 0.0], [w + dx, h + dy, 0.0], [-w + dx, h + dy, 0.0]];
-        let uvs = [[uv[0], uv[3]], [uv[2], uv[3]], [uv[2], uv[1]], [uv[0], uv[1]]];
-        let mut vertices = Vec::with_capacity(4 * 16);
-        for (p, t) in pos.iter().zip(uvs.iter()) {
-            vertices.extend_from_slice(&[p[0], p[1], p[2], 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, t[0], t[1], tint[0], tint[1], tint[2], tint[3]]);
-        }
-        let mut combos: BTreeMap<String, i64> = json_map(pass.get("combos")).into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).collect();
-        let f = cache.image(image).format;
-        if f != 0 {
-            combos.entry("TEX0FORMAT".into()).or_insert(f as i64);
-        }
-        if hdr && !std::env::var("WALLORA_3D_DEBUG").is_ok_and(|d| d.contains("nohdrcombo")) {
-            combos.insert("HDR".into(), 1);
-        }
-        let flag = |k: &str| pass.get(k).and_then(Json::as_str).is_none_or(|v| v != "disabled");
-        let mut textures = vec![(0u32, image)];
-        if let Some(list) = pass.get("textures").and_then(Json::as_array) {
-            for (slot, t) in list.iter().enumerate().skip(1) {
-                let chosen = crate::layers::pass_texture(&pass, slot, user);
-                if let Some(name) = chosen.as_deref().or(t.as_str()).filter(|n| !n.starts_with("_rt_"))
-                    && let Some(i) = load(cache, assets, name, time)
-                {
-                    textures.push((slot as u32, i));
-                    let f = cache.image(i).format;
-                    if f != 0 {
-                        combos.entry(format!("TEX{slot}FORMAT")).or_insert(f as i64);
-                    }
-                }
-            }
-        }
-        let draw = MeshDraw {
-            name: o.name.clone(),
-            shader: pass.get("shader").and_then(Json::as_str).unwrap_or("genericimage4").to_string(),
-            combos,
-            blend: blend_of(&pass),
-            textures,
-            targets: Vec::new(),
-            constants: json_map(pass.get("constantshadervalues")),
-            format: vec![VertexAttribute::Position, VertexAttribute::Normal, VertexAttribute::Tangent, VertexAttribute::Uv, VertexAttribute::Color],
-            vertices: Arc::new(vertices),
-            indices: Arc::new(vec![0u16, 1, 2, 0, 2, 3]),
-            model: matrix,
-            color: [1.0; 4],
-            raster: Raster {
-                depth: true,
-                depth_test: flag("depthtest"),
-                depth_write: flag("depthwrite"),
-                cull: match pass.get("cullmode").and_then(Json::as_str) {
-                    Some("nocull") => 0,
-                    _ => 1,
-                },
-            },
-        };
-        if draw.blend == crate::layers::Blend::Normal { opaque.push(draw) } else { blended.push(draw) }
     }
     opaque.extend(blended);
 
@@ -743,6 +808,7 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
         meshes: opaque,
         sprites: sprite_batches,
         clear,
+        no_clear: false,
         hdr,
         bloom,
     };
@@ -773,6 +839,30 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
         eprintln!("3D: eye {:?}, {} lights {:?}, {} meshes, {} sprite batches ({} sprites)", out.eye, out.lights.len(), out.lights, out.meshes.len(), out.sprites.len(), out.sprites.iter().map(|b| b.sprites.len()).sum::<usize>());
     }
     out
+}
+
+/// The perspective pass of an orthogonal scene: its `perspective: true` layers that left the
+/// canvas plane (`meshes`, in the scene's order), seen by the fitted camera over what the flat
+/// pass paints — the player draws each among the flat layers, at its place. No lights, no HDR:
+/// the scene is a flat one.
+pub fn build_ortho_perspective(scene: &Scene, user: &UserValues, (width, height): (u32, u32), meshes: Vec<MeshDraw>) -> Scene3d {
+    let (eye, view_projection) = ortho_perspective_view(scene, user, (width, height));
+    Scene3d {
+        view_projection,
+        eye,
+        lights: Vec::new(),
+        point: Vec::new(),
+        spot: Vec::new(),
+        shadow: None,
+        ambient: [0.0; 3],
+        skylight: [0.0; 3],
+        meshes,
+        sprites: Vec::new(),
+        clear: [0.0; 3],
+        no_clear: true,
+        hdr: false,
+        bloom: None,
+    }
 }
 
 /// Reads the constants of the 3D models' materials into the scene (`Scene::model_materials`), so
