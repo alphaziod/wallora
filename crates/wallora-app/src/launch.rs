@@ -284,7 +284,13 @@ pub fn apply(dir: &Path) -> Result<String, String> {
             // A renderer crash (a screen change mid-frame killed one) must not leave the
             // screens on GNOME's own picture for the rest of the session.
             .arg("--property=Restart=on-failure")
-            .arg("--property=RestartSec=3s");
+            .arg("--property=RestartSec=3s")
+            // A mutter crash takes the Wayland socket with the shell; the default limits
+            // (3 starts in 10 s) gave up 9 s before the restarted shell came back and the
+            // wallpaper stayed dead until the next apply. The player also waits up to a
+            // minute for the socket itself, so starts spread far beyond this window.
+            .arg("--property=StartLimitIntervalSec=240")
+            .arg("--property=StartLimitBurst=10");
         for e in &env {
             c.arg(format!("--setenv={e}"));
         }

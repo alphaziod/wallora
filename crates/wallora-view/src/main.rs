@@ -671,6 +671,12 @@ fn main() {
     if desktop {
         println!("quality: {} preset, {max_fps} fps, render scale {}", settings.preset, settings.render_scale);
     }
+    // Mutter crashes take the Wayland socket down with the shell, and the socket comes back
+    // when GNOME Shell restarts (measured outage: 20 s, 03:38:49 → 03:39:09). The event loop
+    // cannot be built twice in a process (winit's limit), so on a dead socket wait here,
+    // then fail: systemd's restart brings a fresh process, which connects once the socket
+    // is back. `WALLORA_COMPOSITOR_WAIT` caps the wait, in seconds (tests).
+    let cap: u64 = std::env::var("WALLORA_COMPOSITOR_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
     let mut builder = EventLoop::builder();
     // The desktop window type exists only under X11 (Xwayland under GNOME).
     #[cfg(target_os = "linux")]
@@ -681,7 +687,15 @@ fn main() {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
     }
-    let el = builder.build().expect("event loop");
+    let el = match builder.build() {
+        Ok(el) => el,
+        Err(error) => {
+            println!("compositor absent: {error}; waiting {cap} s before giving up (the restart will try again)");
+            std::thread::sleep(Duration::from_secs(cap));
+            eprintln!("no compositor after {cap} s of waiting");
+            std::process::exit(1);
+        }
+    };
     let audio = if args.iter().any(|a| a == "--no-audio") { None } else { Some(opt("--audio").map(PathBuf::from)) };
     let pause_for_games = !args.iter().any(|a| a == "--no-pause");
     let reader = if gnome_ext { Reader::Gnome } else if desktop { Reader::Desktop } else { Reader::View };
