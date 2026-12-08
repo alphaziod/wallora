@@ -310,6 +310,125 @@ pub fn screens_asleep(bus: &str) -> Option<bool> {
     Some(v["data"].as_i64()? != 0)
 }
 
+/// The pointer, as the GNOME extension reports it on `org.wallora.Shell`.
+///
+/// Wayland never tells a window where the pointer is elsewhere (not even a fullscreen
+/// background one, which the extension keeps minimised besides), so the extension — which
+/// lives inside GNOME Shell — is the only one who can see it. Its `Pointer` signal carries
+/// the global position and the buttons the wallpaper should feel (clicks on windows, the
+/// panel or the overview stay theirs).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointerState {
+    /// Global position, in logical pixels; None while unknown (no signal seen yet).
+    pub position: Option<[f64; 2]>,
+    pub left: bool,
+    pub right: bool,
+}
+
+/// The JSON of one `Pointer` signal: `{"x":…,"y":…,"left":…,"right":…}`.
+fn parse_pointer(json: &str) -> Option<PointerState> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let x = v["x"].as_f64()?;
+    let y = v["y"].as_f64()?;
+    Some(PointerState { position: Some([x, y]), left: v["left"].as_bool().unwrap_or(false), right: v["right"].as_bool().unwrap_or(false) })
+}
+
+/// Which screen the global pointer is on, and the position there in the screen's true pixels.
+/// GNOME gives its global coordinates in the screen's logical space, which is its true size
+/// only where the layout is physical: the ratio of the two sizes is the one that holds either
+/// way (a turned screen's true size is turned like it is).
+pub fn pointer_on_screen(screens: &[Screen], x: f64, y: f64) -> Option<(usize, [f64; 2])> {
+    for (i, s) in screens.iter().enumerate() {
+        let [sx, sy, sw, sh] = s.logical;
+        if x >= sx && y >= sy && x < sx + sw && y < sy + sh {
+            let (kx, ky) = (s.native.0 as f64 / sw, s.native.1 as f64 / sh);
+            return Some((i, [(x - sx) * kx, (y - sy) * ky]));
+        }
+    }
+    None
+}
+
+/// Whether the Wallora extension the shell runs reports the pointer (newer versions): else its
+/// windows never learn where the cursor is, and a player can say why. The shell keeps the
+/// extension it loaded at login, so this stays false until the next one after an update.
+pub fn extension_feeds_pointer(bus: &str) -> bool {
+    busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])
+        .and_then(|v| serde_json::from_str::<Value>(v["data"].get(0)?.as_str()?).ok())
+        .is_some_and(|s| reports_pointer(&s))
+}
+
+/// `GetState`'s answer says the extension reports the pointer.
+fn reports_pointer(state: &Value) -> bool {
+    state["pointer"].as_bool() == Some(true)
+}
+
+/// Reads the extension's `Pointer` signals, with a long-lived `dbus-monitor` child (a spawned
+/// `busctl` per frame would not keep up with a moving cursor). The latest state stays
+/// available to the player, which reads it once per frame. An extension before the relay
+/// sends no signals at all: the state then stays `None`, exactly as before.
+pub struct PointerSource {
+    state: std::sync::Arc<std::sync::Mutex<PointerState>>,
+    seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    child: std::sync::Mutex<Option<std::process::Child>>,
+}
+
+impl PointerSource {
+    /// Starts watching; None when `dbus-monitor` is missing or the bus unreachable.
+    pub fn start(bus: &str) -> Option<Self> {
+        let mut child = std::process::Command::new("dbus-monitor")
+            .arg("--address")
+            .arg(bus)
+            .arg("type='signal',interface='org.wallora.Shell',member='Pointer'")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let state = std::sync::Arc::new(std::sync::Mutex::new(PointerState::default()));
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_state, thread_seen) = (state.clone(), seen.clone());
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            // The header line names the member; the payload is the next line, one quoted
+            // string argument (`   string "{\"x\":…}"` — quotes inside stay literal).
+            let mut wanted = false;
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if wanted && line.starts_with("   string \"") && line.ends_with('"') {
+                    wanted = false;
+                    let json = &line["   string \"".len()..line.len() - 1];
+                    if let Some(p) = parse_pointer(json) {
+                        *thread_state.lock().unwrap() = p;
+                        thread_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    wanted = line.starts_with("signal ") && line.contains("interface=org.wallora.Shell; member=Pointer");
+                }
+            }
+        });
+        Some(Self { state, seen, child: std::sync::Mutex::new(Some(child)) })
+    }
+
+    /// The latest reported state.
+    pub fn state(&self) -> PointerState {
+        *self.state.lock().unwrap()
+    }
+
+    /// Whether any signal arrived (an old extension sends none: then the cursor stays dead,
+    /// as before the relay existed).
+    pub fn received(&self) -> bool {
+        self.seen.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for PointerSource {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// The GNOME screen an X11 window covers (`pos`, `size` in X11 pixels), when Xwayland shows
 /// it at a whole multiple of its logical size.
 pub fn screen_of(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Option<&Screen> {
@@ -388,5 +507,66 @@ mod tests {
         let w = parse_shell_state(&state, &s).unwrap();
         assert_eq!(w.windows.iter().map(|w| w.on_top).collect::<Vec<_>>(), [false, true]);
         assert!(w.overview);
+    }
+
+    #[test]
+    fn pointer_json_is_read_and_refused() {
+        let p = parse_pointer(r#"{"x":123.5,"y":45,"left":true}"#).unwrap();
+        assert_eq!(p, PointerState { position: Some([123.5, 45.0]), left: true, right: false });
+        let p = parse_pointer(r#"{"x":7,"y":8,"left":false,"right":true}"#).unwrap();
+        assert_eq!(p, PointerState { position: Some([7.0, 8.0]), left: false, right: true });
+        // No position: nothing to inject (buttons alone cannot drive the parallax).
+        assert_eq!(parse_pointer(r#"{"left":true}"#), None);
+        assert_eq!(parse_pointer("not json"), None);
+        assert_eq!(parse_pointer(""), None);
+    }
+
+    #[test]
+    fn the_pointer_falls_on_a_screen() {
+        // The desk's two screens: 2560×1440 at 125 % and a turned 1080×1920 at 100 %.
+        let s = parse_state(&serde_json::from_str(
+            r#"[1,
+            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
+             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
+            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2048,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
+            {"layout-mode":{"type":"u","data":1}}]"#,
+        ).unwrap()).unwrap();
+        // On the scaled screen, in its true pixels.
+        assert_eq!(pointer_on_screen(&s, 100.0, 400.0), Some((0, [125.0, 50.0])));
+        // The screen's own top left corner is its (0, 0); one past the far edge is not on it.
+        assert_eq!(pointer_on_screen(&s, 0.0, 360.0), Some((0, [0.0, 0.0])));
+        assert_eq!(pointer_on_screen(&s, 2047.0, 360.0), Some((0, [2558.75, 0.0])));
+        // The turned screen starts at x 2048: its own (0, 360) there.
+        assert_eq!(pointer_on_screen(&s, 2048.0, 360.0), Some((1, [0.0, 360.0])));
+        // Between the screens, and far away: no window is under the pointer.
+        assert_eq!(pointer_on_screen(&s, 1500.0, 100.0), None);
+        assert_eq!(pointer_on_screen(&s, 5000.0, 5000.0), None);
+        assert_eq!(pointer_on_screen(&[], 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn the_pointer_stays_true_in_a_physical_layout() {
+        // The same screens with GNOME's layout in true pixels: the global coordinates already
+        // are true pixels there, the 125 % scale must not be applied a second time.
+        let s = parse_state(&serde_json::from_str(
+            r#"[1,
+            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
+             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
+            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2560,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
+            {"layout-mode":{"type":"u","data":2}}]"#,
+        ).unwrap()).unwrap();
+        assert_eq!(s[0].logical, [0.0, 360.0, 2560.0, 1440.0]);
+        assert_eq!(pointer_on_screen(&s, 1280.0, 1080.0), Some((0, [1280.0, 720.0])));
+        assert_eq!(pointer_on_screen(&s, 3000.0, 500.0), Some((1, [440.0, 500.0])));
+    }
+
+    #[test]
+    fn the_state_tells_whether_the_extension_reports_the_pointer() {
+        let state = |json: &str| serde_json::from_str::<Value>(json).unwrap();
+        assert!(reports_pointer(&state(r#"{"pointer":true,"relay":true}"#)));
+        // Before the relay: nothing says so.
+        assert!(!reports_pointer(&state(r#"{"relay":true}"#)));
+        assert!(!reports_pointer(&state(r#"{"pointer":false}"#)));
+        assert!(!reports_pointer(&state(r#"{"pointer":"true"}"#)));
     }
 }
