@@ -338,6 +338,12 @@ fn parse_state(data: &Value) -> Option<Vec<Screen>> {
         let (w, h, refresh_hz) = mode_of(&connector)?;
         let native = if transform % 2 == 1 { (h, w) } else { (w, h) };
         let s = if physical { 1.0 } else { scale };
+        // A scale that is not a positive number makes the logical size infinite (or
+        // nothing): such a screen would hold every pointer position and every window. It
+        // is left out rather than trusted.
+        if !(s.is_finite() && s > 0.0) {
+            continue;
+        }
         out.push(Screen { logical: [x, y, native.0 as f64 / s, native.1 as f64 / s], native, scale, transform, refresh_hz, primary, connector });
     }
     Some(out)
@@ -607,6 +613,23 @@ mod tests {
         let w = parse_shell_state(&state, &s).unwrap();
         assert_eq!(w.windows.iter().map(|w| w.on_top).collect::<Vec<_>>(), [false, true]);
         assert!(w.overview);
+    }
+
+    #[test]
+    fn a_screen_without_a_scale_is_left_out() {
+        // A scale of 0 would make the logical size infinite: such a screen would hold every
+        // pointer position and every window.
+        let s = parse_state(&serde_json::from_str(
+            r#"[1,
+            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
+             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
+            [[0,360,0.0,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2048,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
+            {"layout-mode":{"type":"u","data":1}}]"#,
+        ).unwrap()).unwrap();
+        assert_eq!(s.len(), 1, "the screen without a scale is left out");
+        assert_eq!(s[0].connector, "DP-2");
+        // Nothing infinite is left to hold the pointer.
+        assert_eq!(pointer_on_screen(&s, 5000.0, 5000.0), None);
     }
 
     #[test]
