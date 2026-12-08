@@ -93,4 +93,15 @@ fn inner_pointer_relay() {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(again.state(), want_again, "{json} must be refused");
     }
+    // The monitor dies (a shell restart takes its bus down, or it stops on its own): the watcher
+    // must start another one, or the cursor stays dead until the next wallpaper is applied.
+    let killed = Command::new("pkill").arg("-f").arg(format!("dbus-monitor --address {bus}")).status();
+    assert!(killed.map(|s| s.success()).unwrap_or(false), "the watcher's dbus-monitor could not be killed");
+    let want_back = PointerState { position: Some([70.0, 80.0]), left: false, right: false };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && again.state() != want_back {
+        assert!(send(r#"{"x":70,"y":80}"#), "dbus-send after the monitor died failed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(again.state(), want_back, "the watcher did not come back after its monitor died");
 }

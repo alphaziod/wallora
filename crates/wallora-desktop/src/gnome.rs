@@ -383,43 +383,92 @@ fn reports_pointer(state: &Value) -> bool {
 pub struct PointerSource {
     state: std::sync::Arc<std::sync::Mutex<PointerState>>,
     seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    child: std::sync::Mutex<Option<std::process::Child>>,
+    /// The `dbus-monitor` child, replaced when its stream dies.
+    child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
+    /// Set when the source is dropped: the thread stops starting monitors.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A `dbus-monitor` on `bus`, watching the extension's `Pointer` signals.
+fn spawn_monitor(bus: &str) -> Option<(std::process::Child, std::process::ChildStdout)> {
+    let mut child = std::process::Command::new("dbus-monitor")
+        .arg("--address")
+        .arg(bus)
+        .arg("type='signal',interface='org.wallora.Shell',member='Pointer'")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    Some((child, stdout))
 }
 
 impl PointerSource {
     /// Starts watching; None when `dbus-monitor` is missing or the bus unreachable.
     pub fn start(bus: &str) -> Option<Self> {
-        let mut child = std::process::Command::new("dbus-monitor")
-            .arg("--address")
-            .arg(bus)
-            .arg("type='signal',interface='org.wallora.Shell',member='Pointer'")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
-        let stdout = child.stdout.take()?;
+        let (child, stdout) = spawn_monitor(bus)?;
         let state = std::sync::Arc::new(std::sync::Mutex::new(PointerState::default()));
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (thread_state, thread_seen) = (state.clone(), seen.clone());
+        let (thread_child, thread_stop) = (child_slot.clone(), stop.clone());
+        let mut addr = bus.to_owned();
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
+            let mut stdout = Some(stdout);
+            loop {
+                let Some(out) = stdout.take() else { break };
             // The header line names the member; the payload is the next line, one quoted
             // string argument (`   string "{\"x\":…}"` — quotes inside stay literal).
-            let mut wanted = false;
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if wanted && line.starts_with("   string \"") && line.ends_with('"') {
-                    wanted = false;
-                    let json = &line["   string \"".len()..line.len() - 1];
-                    if let Some(p) = parse_pointer(json) {
-                        *thread_state.lock().unwrap() = p;
-                        thread_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                let mut wanted = false;
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if wanted && line.starts_with("   string \"") && line.ends_with('"') {
+                        wanted = false;
+                        let json = &line["   string \"".len()..line.len() - 1];
+                        if let Some(p) = parse_pointer(json) {
+                            *thread_state.lock().unwrap() = p;
+                            thread_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    } else {
+                        wanted = line.starts_with("signal ") && line.contains("interface=org.wallora.Shell; member=Pointer");
                     }
-                } else {
-                    wanted = line.starts_with("signal ") && line.contains("interface=org.wallora.Shell; member=Pointer");
                 }
+                // The stream ended: a shell restart took the bus down, or the monitor stopped.
+                // Start another one, or the cursor stays dead until the next wallpaper is applied.
+                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut next = spawn_monitor(&addr);
+                if next.is_none()
+                    && let Some(now) = crate::gnome::bus()
+                    && now != addr
+                {
+                    next = spawn_monitor(&now);
+                    if next.is_some() {
+                        addr = now;
+                    }
+                }
+                // Drop takes the child under the same lock, after setting `stop`: whoever holds
+                // the lock last sees it and kills the monitor, so none is ever left behind.
+                stdout = next.and_then(|(mut child, out)| {
+                    let mut slot = thread_child.lock().unwrap();
+                    if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        drop(slot);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                    *slot = Some(child);
+                    Some(out)
+                });
             }
         });
-        Some(Self { state, seen, child: std::sync::Mutex::new(Some(child)) })
+        Some(Self { state, seen, child: child_slot, stop })
     }
 
     /// The latest reported state.
@@ -436,6 +485,7 @@ impl PointerSource {
 
 impl Drop for PointerSource {
     fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
             let _ = child.wait();
