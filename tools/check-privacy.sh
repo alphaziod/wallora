@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# The repository's root, from this script's own place: `git rev-parse` cannot be
+# trusted for it, since git refuses a checkout it does not own (a container running
+# as another user than the one that checked out: "detected dubious ownership").
+cd -- "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - <<'PY'
 import hashlib
 import ipaddress

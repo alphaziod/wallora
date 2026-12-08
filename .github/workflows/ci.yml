@@ -27,6 +27,11 @@ jobs:
           key: wallora-v8-v158.0.0
       - name: Fetch the locked dependencies
         run: cargo fetch --locked
+      - name: Trust the checkout
+        # The container runs this step as another user than the one that owns the
+        # checkout: git refuses it ("detected dubious ownership"), and the gates
+        # need git (the privacy gate lists the tracked files).
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build, test and check
         # The container has no GPU: the GPU-backed tests refuse to pass
         # silently, so check-all asks for the skip explicitly and reports it

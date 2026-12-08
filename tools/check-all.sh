@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# The repository's root, from this script's own place: `git rev-parse` cannot be
+# trusted for it, since git refuses a checkout it does not own (a container running
+# as another user than the one that checked out: "detected dubious ownership").
+cd -- "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # The GPU-backed tests refuse a missing adapter unless the skip is asked for
 # explicitly; this flag makes it legal and the GPU-tests step below reports the
 # actual state as its own line, so a green run never hides an untested renderer.
