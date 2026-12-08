@@ -199,13 +199,17 @@ impl Material {
             loc += locations(a);
         }
 
-        let vertex_block = blocks(&program.vertex.module).into_iter().next();
-        let fragment_block = blocks(&program.fragment.module).into_iter().next();
-        for b in [&vertex_block, &fragment_block].into_iter().flatten() {
+        // Every block of a stage is size-gated, not only the first one the layout binds: a
+        // second, huge block used to pass here and reach the driver's compiler.
+        let vertex_blocks = blocks(&program.vertex.module);
+        let fragment_blocks = blocks(&program.fragment.module);
+        for b in vertex_blocks.iter().chain(fragment_blocks.iter()) {
             if b.size > MAX_UNIFORM_BLOCK {
                 return Err(format!("{shader}: uniform block of {} bytes, over the {}-byte limit", b.size, MAX_UNIFORM_BLOCK));
             }
         }
+        let vertex_block = vertex_blocks.into_iter().next();
+        let fragment_block = fragment_blocks.into_iter().next();
         let mut e0 = Vec::new();
         for (b, vis) in [(&vertex_block, wgpu::ShaderStages::VERTEX), (&fragment_block, wgpu::ShaderStages::FRAGMENT)] {
             if let Some(b) = b {
@@ -401,6 +405,26 @@ mod tests {
     /// any size (a 90-byte shader measured a 1.6 GB span) and those bytes are allocated for every
     /// drawn frame. The material must refuse the block before anything is created. Real
     /// wallpapers measured at most 288 bytes over 484 corpus shader files.
+    /// The size gate looks at every uniform block of a stage, not only at the first one the
+    /// layout binds: a second, huge block used to pass it and reach the driver's compiler.
+    #[test]
+    fn a_second_huge_uniform_block_is_refused_too() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let assets = Assets::test_files(&[
+            ("shaders/hostile2.vert", "void main() { gl_Position = vec4(0.0); }"),
+            ("shaders/hostile2.frag", "layout(std140, binding = 0) uniform U { float small[4]; } u;
+layout(std140, binding = 1) uniform V { float junk[262144]; } v;
+void main() { gl_FragColor = vec4(u.small[0] + v.junk[0]); }"),
+        ], None);
+        let Err(err) = Material::new(gpu.device(), &assets, "hostile2", &Default::default(), &[],
+            Blend::Normal, wgpu::TextureFormat::Rgba8Unorm, &[], Raster::default()) else {
+            panic!("the second hostile uniform block was accepted");
+        };
+        assert!(err.contains("uniform block"), "{err}");
+    }
+
     #[test]
     fn a_huge_uniform_block_is_refused_before_any_buffer_is_created() {
         let Some(gpu) = gpu() else {
