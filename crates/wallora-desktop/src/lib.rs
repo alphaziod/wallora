@@ -312,6 +312,29 @@ pub struct Playback {
 
 /// Paused screens for the rules that apply now. `here`: the screen the reason is on (None:
 /// unknown or all of them).
+/// The pause reasons of one X11 check. `screens_empty`: the check covers the whole X screen as
+/// one (then a reason applies to every screen). The lists hold one entry per X11 screen, which
+/// can be fewer than the player's screens under GNOME: only what was read is looked at.
+fn x11_reasons(seen: &Seen, screens_empty: bool, fullscreen: Action, maximized: Action) -> Vec<(Option<usize>, Action, String)> {
+    let mut reasons = Vec::new();
+    for (i, &full) in seen.fullscreen.iter().enumerate() {
+        let here = if screens_empty { None } else { Some(i) };
+        if full {
+            reasons.push((here, fullscreen, format!("fullscreen window on screen {}", i + 1)));
+        } else if seen.maximized.get(i).copied().unwrap_or(false) {
+            reasons.push((here, maximized, format!("maximized window on screen {}", i + 1)));
+        }
+    }
+    reasons
+}
+
+/// Whether a window of the desktop hides the wallpaper of a screen the player draws. A
+/// window on a screen without wallpaper (one plugged in since the player started) hides
+/// nothing: it must not pause the screens that still show one.
+fn hides_wallpaper(on_top: bool, overview: bool, screen: Option<usize>) -> bool {
+    on_top && !overview && screen.is_some()
+}
+
 fn decide(n: usize, reasons: &[(Option<usize>, Action)]) -> Vec<bool> {
     let mut paused = vec![false; n];
     for &(here, action) in reasons {
@@ -392,7 +415,7 @@ impl Playback {
                         // The wallpaper can show unless the window on top of its screen covers it:
                         // windows under another one and the overview (wallpaper behind every
                         // window) never pause it.
-                        let covers = w.on_top && !state.overview;
+                        let covers = hides_wallpaper(w.on_top, state.overview, i);
                         if covers && w.fullscreen {
                             reasons.push((i, settings.fullscreen, format!("fullscreen window on screen {}", i.map_or(0, |i| i + 1))));
                         } else if covers && w.maximized {
@@ -409,13 +432,7 @@ impl Playback {
                 match x11.as_ref().filter(|_| shell.is_none()).map(|x| x.check(&screens)) {
                     Some(Some(mut seen)) => {
                         seen_apps.extend(seen.apps.drain(..).map(|a| (a, true)));
-                        for i in 0..n {
-                            if seen.fullscreen[i] {
-                                reasons.push((Some(i), settings.fullscreen, format!("fullscreen window on screen {}", i + 1)));
-                            } else if seen.maximized[i] {
-                                reasons.push((Some(i), settings.maximized, format!("maximized window on screen {}", i + 1)));
-                            }
-                        }
+                        reasons.extend(x11_reasons(&seen, screens.is_empty(), settings.fullscreen, settings.maximized));
                         if seen.focus_elsewhere {
                             reasons.push((None, settings.focus, "another window focused".into()));
                         }
@@ -527,6 +544,27 @@ mod tests {
         assert_eq!(decide(2, &[(Some(1), Action::PauseAll)]), [true, true]);
         assert_eq!(decide(2, &[(None, Action::Pause)]), [true, true]);
         assert_eq!(decide(2, &[(Some(0), Action::Run), (None, Action::Mute)]), [false, false]);
+    }
+
+    #[test]
+    fn x11_reasons_never_index_past_the_screens_read() {
+        // Under GNOME the X11 lists hold one entry (the whole X screen) while the player draws
+        // two screens: the loop must not index a second one.
+        let seen = Seen { fullscreen: vec![true], maximized: vec![false], ..Default::default() };
+        let reasons = x11_reasons(&seen, true, Action::Pause, Action::Run);
+        assert_eq!(reasons.len(), 1);
+        assert_eq!(reasons[0].0, None);
+        assert_eq!(decide(2, &[(None, Action::Pause)]), [true, true]);
+    }
+
+    #[test]
+    fn a_window_on_a_screen_without_wallpaper_pauses_nothing() {
+        // A screen plugged in since the player started shows no wallpaper: a window on it must
+        // not pause the screens that still show one.
+        assert!(!hides_wallpaper(true, false, None));
+        assert!(hides_wallpaper(true, false, Some(0)));
+        assert!(!hides_wallpaper(false, false, Some(0)));
+        assert!(!hides_wallpaper(true, true, Some(0)));
     }
 
     #[test]
