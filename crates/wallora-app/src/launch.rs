@@ -184,8 +184,28 @@ fn players() -> Vec<u32> {
         .collect()
 }
 
-fn kill_players_except(keep: Option<u32>) {
-    for pid in players().into_iter().filter(|p| Some(*p) != keep) {
+/// Whether `pid` is the player `unit` runs: the unit's MainPID, or a process of the unit's own
+/// cgroup. `cgroup` is the text of `/proc/<pid>/cgroup`, when it could be read.
+fn is_unit_player(pid: u32, unit: &str, main: Option<u32>, cgroup: Option<&str>) -> bool {
+    // MainPID alone is not enough: it reads 0 while the unit restarts, and "no pid to keep" then
+    // killed the wallpaper that had just started.
+    Some(pid) == main || cgroup.is_none_or(|cg| cg.split('/').any(|c| c == format!("{unit}.service")))
+}
+
+/// The players to kill: the running ones (`pid`, cgroup text) that are not `unit`'s own.
+fn players_to_kill(found: &[(u32, Option<String>)], unit: &str, main: Option<u32>) -> Vec<u32> {
+    found.iter().filter(|(pid, cgroup)| !is_unit_player(*pid, unit, main, cgroup.as_deref())).map(|(pid, _)| *pid).collect()
+}
+
+fn kill_players_except(unit: &str, main: Option<u32>) {
+    let found: Vec<(u32, Option<String>)> = players().into_iter().map(|pid| (pid, std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok())).collect();
+    for pid in players_to_kill(&found, unit, main) {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+}
+
+fn kill_players() {
+    for pid in players() {
         let _ = Command::new("kill").arg(pid.to_string()).status();
     }
 }
@@ -197,7 +217,7 @@ fn main_pid(unit: &str) -> Option<u32> {
 
 fn stop_units() {
     let _ = systemctl(&["stop", "wallora.service", "wallora-b.service"]).status();
-    kill_players_except(None);
+    kill_players();
 }
 
 /// Stops the wallpaper and gives GNOME back its own desktop picture.
@@ -340,7 +360,7 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         let _ = systemctl(&["stop", &format!("{o}.service")]).status();
     }
     let mut pid = main_pid(unit);
-    kill_players_except(pid);
+    kill_players_except(unit, pid);
 
     // The extension must show the new window in every background: otherwise the screen keeps
     // GNOME's own, older picture. One clean restart usually makes a stuck copy follow.
@@ -350,7 +370,7 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         stop_units();
         start(unit)?;
         pid = main_pid(unit);
-        kill_players_except(pid);
+        kill_players_except(unit, pid);
         if pid.is_none_or(|p| !wait_for_clones(bus, p)) {
             return Err("Le fond tourne mais l'extension Wallora ne l'affiche pas : l'écran garde l'image de GNOME. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige.".into());
         }
@@ -402,6 +422,25 @@ mod tests {
         assert!(!wait_while_shell_starts(Some(3600.0), Duration::ZERO));
         // Unknown shell age: nothing waits (the previous behaviour).
         assert!(!wait_while_shell_starts(None, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_player_of_the_new_unit_survives_without_a_main_pid() {
+        let unit_cgroup = |u: &str| Some(format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{u}.service"));
+        // systemd reports no MainPID (the unit is restarting): the player in its cgroup is still
+        // the one it runs, and must not be killed with the strays.
+        let found = vec![(4242, unit_cgroup("wallora")), (4243, unit_cgroup("wallora-b")), (4244, None)];
+        assert_eq!(players_to_kill(&found, "wallora", None), vec![4243]);
+        // `wallora-b.service` is not `wallora.service`: the sibling unit's player goes.
+        assert_eq!(players_to_kill(&found, "wallora-b", None), vec![4242]);
+        // A stray outside both units goes too.
+        let stray = (4245, Some("0::/user.slice/user-1000.slice/user@1000.service/init.scope".to_string()));
+        assert_eq!(players_to_kill(&[stray], "wallora", None), vec![4245]);
+        // A known MainPID is kept even when its cgroup cannot be read, and so is a cgroup that
+        // cannot be read at all: a stray left behind costs a second wallpaper, a wrong kill
+        // costs the wallpaper that just started.
+        assert!(is_unit_player(4243, "wallora", Some(4243), None));
+        assert!(is_unit_player(4244, "wallora", None, None));
     }
 
     #[test]
