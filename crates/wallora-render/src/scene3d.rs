@@ -158,10 +158,66 @@ fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     m
 }
 
-/// Transforms a point by a column-major matrix (the world positions of the shadow bounds).
-fn xform3(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
-    [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
+/// The shadow-casting light's clip matrix (to render its map) and lookup matrix (to sample it
+/// back), for the world bounds `lo..hi` seen along `shine`.
+fn shadow_matrices(lo: [f32; 3], hi: [f32; 3], shine: [f32; 3]) -> (Mat4, Mat4) {
+    let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    let eye = [centre[0] - shine[0] * 1000.0, centre[1] - shine[1] * 1000.0, centre[2] - shine[2] * 1000.0];
+    let up = if shine[1].abs() > 0.99 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let view = look_at(eye, centre, up);
+    // World bounds seen from the light, grown a little (acne margin).
+    let mut slo = [f32::MAX; 3];
+    let mut shi = [f32::MIN; 3];
+    for corner in [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [lo[0], hi[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]], [lo[0], hi[1], hi[2]], [hi[0], hi[1], hi[2]]] {
+        let p = [view[0] * corner[0] + view[4] * corner[1] + view[8] * corner[2] + view[12], view[1] * corner[0] + view[5] * corner[1] + view[9] * corner[2] + view[13], view[2] * corner[0] + view[6] * corner[1] + view[10] * corner[2] + view[14]];
+        for k in 0..3 {
+            slo[k] = slo[k].min(p[k]);
+            shi[k] = shi[k].max(p[k]);
+        }
+    }
+    let m = 5.0;
+    if std::env::var_os("WALLORA_DUMP_SHADOW").is_some() {
+        eprintln!("SHADOW BOUNDS slo {:?} shi {:?}", slo, shi);
+    }
+    let (w, h) = (shi[0] - slo[0] + 2.0 * m, shi[1] - slo[1] + 2.0 * m);
+    // The view z grows towards the light (`look_at` looks down −z): the nearest bounds edge is
+    // `shi[2]`, so the depth range runs nearest → 0, farthest → 1.
+    let (near, far) = (shi[2] + m, slo[2] - m);
+    // Recentre the light-space bounds on the origin before the ortho boxes: the offset is the
+    // middle of the bounds *as the light sees them*. Pushing a world point through the view
+    // instead put the map off the geometry as soon as the scene was not centred on the origin.
+    let mut recenter = IDENTITY;
+    recenter[12] = -(slo[0] + shi[0]) / 2.0;
+    recenter[13] = -(slo[1] + shi[1]) / 2.0;
+    let centred = mul(&recenter, &view);
+    // Render: clip space (x/y in [−1..1], depth already in [0..1], the WebGPU range). The
+    // bounds are already centred on the origin, so the offsets stay zero.
+    let mut proj = [0.0; 16];
+    proj[0] = 2.0 / w;
+    proj[5] = 2.0 / h;
+    // `far < near` (the depth range runs towards the light): guard on the magnitude.
+    let z_span = (far - near).abs().max(1e-3) * (far - near).signum();
+    proj[10] = 1.0 / z_span;
+    proj[12] = 0.0;
+    proj[13] = 0.0;
+    proj[14] = -near / z_span;
+    proj[15] = 1.0;
+    let proj = mul(&proj, &centred);
+    // Lookup: map coordinates as the framebuffer stores them (columns grow with +x, rows grow
+    // with −y), so a fragment lands on the texel the shader samples back. The same centred
+    // view applies once; the depth uses the raw ortho range (the pass writes clip z/w).
+    let mut lookup = [0.0; 16];
+    lookup[0] = 1.0 / w;
+    lookup[5] = -1.0 / h;
+    lookup[10] = 1.0 / z_span;
+    lookup[12] = 0.5;
+    lookup[13] = 0.5;
+    lookup[14] = -near / z_span;
+    lookup[15] = 1.0;
+    let lookup = mul(&lookup, &centred);
+    (proj, lookup)
 }
+
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -723,7 +779,7 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
     // The shadow-casting directional light: a `…shadow` kind casts (the plain kinds never do, as
     // the engine only asks the shadow kinds for maps). Its map covers the drawn meshes' bounds,
     // seen along the light's shining direction, orthographically, mapped to [0..1]³.
-    let shadow = shadow_light.map(|(index, shine)| -> (usize, Mat4, Mat4) {
+    let shadow = shadow_light.and_then(|(index, shine)| {
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
         let mut place = |p: [f32; 3]| {
@@ -738,63 +794,12 @@ pub fn build(scene: &Scene, assets: &Assets, user: &UserValues, cache: &mut Cach
                 place([mesh.model[0] * v[0] + mesh.model[4] * v[1] + mesh.model[8] * v[2] + mesh.model[12], mesh.model[1] * v[0] + mesh.model[5] * v[1] + mesh.model[9] * v[2] + mesh.model[13], mesh.model[2] * v[0] + mesh.model[6] * v[1] + mesh.model[10] * v[2] + mesh.model[14]]);
             }
         }
+        // Nothing opaque to cast: no shadow map at all (the pass used to panic on an empty one).
         if lo[0] > hi[0] {
-            return (index, IDENTITY, IDENTITY);
+            return None;
         }
-        let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
-        let eye = [centre[0] - shine[0] * 1000.0, centre[1] - shine[1] * 1000.0, centre[2] - shine[2] * 1000.0];
-        let up = if shine[1].abs() > 0.99 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-        let view = look_at(eye, centre, up);
-        // World bounds seen from the light, grown a little (acne margin).
-        let mut slo = [f32::MAX; 3];
-        let mut shi = [f32::MIN; 3];
-        for corner in [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [lo[0], hi[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]], [lo[0], hi[1], hi[2]], [hi[0], hi[1], hi[2]]] {
-            let p = [view[0] * corner[0] + view[4] * corner[1] + view[8] * corner[2] + view[12], view[1] * corner[0] + view[5] * corner[1] + view[9] * corner[2] + view[13], view[2] * corner[0] + view[6] * corner[1] + view[10] * corner[2] + view[14]];
-            for k in 0..3 {
-                slo[k] = slo[k].min(p[k]);
-                shi[k] = shi[k].max(p[k]);
-            }
-        }
-        let m = 5.0;
-        if std::env::var_os("WALLORA_DUMP_SHADOW").is_some() {
-            eprintln!("SHADOW BOUNDS slo {:?} shi {:?}", slo, shi);
-        }
-        let (w, h) = (shi[0] - slo[0] + 2.0 * m, shi[1] - slo[1] + 2.0 * m);
-        // The view z grows towards the light (`look_at` looks down −z): the nearest bounds edge is
-        // `shi[2]`, so the depth range runs nearest → 0, farthest → 1.
-        let (near, far) = (shi[2] + m, slo[2] - m);
-        // Recentre the light-space bounds on the origin before the ortho boxes.
-        let centre_ls = xform3(&view, [(slo[0] + shi[0]) / 2.0, (slo[1] + shi[1]) / 2.0, 0.0]);
-        let mut recenter = IDENTITY;
-        recenter[12] = -centre_ls[0];
-        recenter[13] = -centre_ls[1];
-        let centred = mul(&recenter, &view);
-        // Render: clip space (x/y in [−1..1], depth already in [0..1], the WebGPU range). The
-        // bounds are already centred on the origin, so the offsets stay zero.
-        let mut proj = [0.0; 16];
-        proj[0] = 2.0 / w;
-        proj[5] = 2.0 / h;
-        // `far < near` (the depth range runs towards the light): guard on the magnitude.
-        let z_span = (far - near).abs().max(1e-3) * (far - near).signum();
-        proj[10] = 1.0 / z_span;
-        proj[12] = 0.0;
-        proj[13] = 0.0;
-        proj[14] = -near / z_span;
-        proj[15] = 1.0;
-        let proj = mul(&proj, &centred);
-        // Lookup: map coordinates as the framebuffer stores them (columns grow with +x, rows grow
-        // with −y), so a fragment lands on the texel the shader samples back. The same centred
-        // view applies once; the depth uses the raw ortho range (the pass writes clip z/w).
-        let mut lookup = [0.0; 16];
-        lookup[0] = 1.0 / w;
-        lookup[5] = -1.0 / h;
-        lookup[10] = 1.0 / z_span;
-        lookup[12] = 0.5;
-        lookup[13] = 0.5;
-        lookup[14] = -near / z_span;
-        lookup[15] = 1.0;
-        let lookup = mul(&lookup, &centred);
-        (index, proj, lookup)
+        let (clip, lookup) = shadow_matrices(lo, hi, shine);
+        Some((index, clip, lookup))
     });
     let mut out = Scene3d {
         view_projection,
@@ -904,6 +909,42 @@ pub fn flatten(mesh: &wallora_formats::mdl::Mesh) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shadow_map_covers_a_scene_that_is_not_centred_on_the_origin() {
+        let corners = |lo: [f32; 3], hi: [f32; 3]| {
+            let mut out = Vec::new();
+            for x in [lo[0], hi[0]] {
+                for y in [lo[1], hi[1]] {
+                    for z in [lo[2], hi[2]] {
+                        out.push([x, y, z]);
+                    }
+                }
+            }
+            out
+        };
+        let clip_of = |m: &Mat4, p: [f32; 3]| {
+            let w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+            [
+                (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w,
+                (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w,
+                (m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]) / w,
+            ]
+        };
+        // A scene off the origin, lit from above and from the side: every corner of its bounds
+        // must land inside the map, or the geometry it casts is cut off — an empty map.
+        for (lo, hi, shine) in [
+            ([10.0, 0.0, -1.0], [12.0, 2.0, 1.0], [0.0, -1.0, 0.0]),
+            ([-40.0, 7.0, 3.0], [-38.0, 9.0, 5.0], [0.29, -0.91, 0.29]),
+        ] {
+            let (clip, _) = shadow_matrices(lo, hi, shine);
+            for c in corners(lo, hi) {
+                let p = clip_of(&clip, c);
+                assert!(p[0].abs() <= 1.0 && p[1].abs() <= 1.0, "{c:?} lands outside the map: {p:?}");
+                assert!((0.0..=1.0).contains(&p[2]), "{c:?} lands outside the depth range: {p:?}");
+            }
+        }
+    }
 
     #[test]
     fn camera_looks_down_minus_z() {
