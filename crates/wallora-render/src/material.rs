@@ -48,8 +48,13 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// travel in the uniforms' `w` (point: `g_LPoint_Origin.w`/`g_LPoint_Color.w`; spot:
 /// `g_LSpot_Param.xy`), the spot cone cookie's cosines in `g_LSpot_Origin.w` (inner) and
 /// `g_LSpot_Direction.w` (outer), as genericimage3's own point/spot code shows.
-pub fn lighting_v1(directional: usize, point: usize, spot: usize) -> String {
+pub fn lighting_v1(directional: usize, point: usize, spot: usize, shadow: usize) -> String {
     let mut s = String::new();
+    if shadow > 0 && shadow <= directional {
+        // The shadow-casting directional light reads its map (slot 7, a linear-depth R16Float the
+        // 3D pass renders first) through a 3×3 PCF. `g_ShadowMatrix` maps world → map [0..1]³.
+        s += "uniform sampler2D g_Texture7;\nuniform mat4 g_ShadowMatrix;\n";
+    }
     if directional > 0 {
         s += &format!("uniform vec4 g_LDirectional_Color[{directional}];\nuniform vec4 g_LDirectional_Direction[{directional}];\n");
     }
@@ -63,7 +68,12 @@ pub fn lighting_v1(directional: usize, point: usize, spot: usize) -> String {
     }
     s += "vec3 PerformLighting_V1(vec3 worldPos, vec3 color, vec3 normal, vec3 viewVector, vec3 specularTint, vec3 ambient, float roughness, float metallic)\n{\n\tvec3 light = CAST3(0.0);\n";
     for i in 0..directional {
-        s += &format!("\tlight += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[{i}].xyz, viewVector, color, g_LDirectional_Color[{i}].rgb, specularTint, ambient, roughness, metallic, 1.0);\n");
+        let factor = if shadow > 0 && i + 1 == shadow {
+            format!("\t{{ vec4 sc = g_ShadowMatrix * vec4(worldPos, 1.0); float sh = 0.0; for (int x = -1; x <= 1; x++) {{ for (int y = -1; y <= 1; y++) {{ sh += step(sc.z - 0.0015, texSample2D(g_Texture7, sc.xy + vec2(float(x), float(y)) * 0.0009765625).r); }} }} light += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[{i}].xyz, viewVector, color, g_LDirectional_Color[{i}].rgb, specularTint, ambient, roughness, metallic, sh / 9.0); }}\n")
+        } else {
+            format!("\tlight += ComputePBRLightShadowInfinite(normal, g_LDirectional_Direction[{i}].xyz, viewVector, color, g_LDirectional_Color[{i}].rgb, specularTint, ambient, roughness, metallic, 1.0);\n")
+        };
+        s += &factor;
     }
     for i in 0..point {
         s += &format!("\tlight += ComputePBRLightShadow(normal, g_LPoint_Origin[{i}].xyz - worldPos, viewVector, color, g_LPoint_Color[{i}].rgb, g_LPoint_Origin[{i}].w, g_LPoint_Color[{i}].w, specularTint, ambient, roughness, metallic, 1.0);\n");
@@ -127,7 +137,7 @@ impl Material {
                 // 3D passes say how many lights of each kind the scene has.
                 let count = |k: &str| combos.get(k).copied().unwrap_or(0).max(0) as usize;
                 return Some(match combos.get("WALLORA_DIRECTIONAL").or(combos.get("WALLORA_POINT")).or(combos.get("WALLORA_SPOT")) {
-                    Some(_) => lighting_v1(count("WALLORA_DIRECTIONAL"), count("WALLORA_POINT"), count("WALLORA_SPOT")),
+                    Some(_) => lighting_v1(count("WALLORA_DIRECTIONAL"), count("WALLORA_POINT"), count("WALLORA_SPOT"), count("WALLORA_SHADOW")),
                     None => REQUIRE_LIGHTING_V1.to_string(),
                 });
             }

@@ -237,7 +237,13 @@ impl Gpu {
 
     fn read(&self, t: &Target) -> Vec<u8> {
         let (width, height) = t.size;
-        let row = (width * 4).div_ceil(256) * 256;
+        // Bytes per pixel of the target's format (the usual targets are RGBA8; the shadow map is
+        // RGBA16 float and returns 8-byte pixels).
+        let bpp = match t.format {
+            wgpu::TextureFormat::Rgba16Float => 8u32,
+            _ => 4,
+        };
+        let row = (width * bpp).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (row * height) as u64,
@@ -257,10 +263,10 @@ impl Gpu {
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         let data = buf.slice(..).get_mapped_range().expect("map readback");
-        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        let mut out = Vec::with_capacity((width * height * bpp) as usize);
         for y in 0..height as usize {
             let start = y * row as usize;
-            out.extend_from_slice(&data[start..start + width as usize * 4]);
+            out.extend_from_slice(&data[start..start + (width * bpp) as usize]);
         }
         out
     }
@@ -409,6 +415,10 @@ struct Frame<'a> {
     referenced: HashSet<i64>,
     /// Model and script meshes on the GPU, by address of their shared vertices, with the last frame used.
     mesh_buffers: HashMap<usize, MeshBuffers>,
+    /// The shadow map (depth in an RGBA16 float's .r, readable back) and its depth buffer.
+    shadow: Option<(Target, wgpu::TextureView)>,
+    /// Shadow pipelines by vertex stride in bytes (mesh layouts vary).
+    shadow_pipelines: HashMap<u64, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
     simple_layout: wgpu::BindGroupLayout,
     simple_pipeline_layout: wgpu::PipelineLayout,
     simple: [wgpu::RenderPipeline; 5],
@@ -512,6 +522,8 @@ impl<'a> Frame<'a> {
                 pipeline(Blend::RefractAdditive),
             ],
             sprite3d: HashMap::new(),
+            shadow: None,
+            shadow_pipelines: HashMap::new(),
             simple_layout,
             simple_pipeline_layout: layout,
             report: Report::default(),
@@ -912,6 +924,161 @@ impl<'a> Frame<'a> {
         self.submit(enc, query);
     }
 
+    /// Renders the scene's opaque meshes into the shadow map of the shadow-casting directional
+    /// light (linear depth, seen through the light's clip matrix), and returns the bound to sample.
+    fn render_shadow(&mut self, s: &crate::scene3d::Scene3d, matrix: &crate::scene3d::Mat4) -> Bound {
+        const SHADOW_SIZE: u32 = 1024;
+        const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+        let gpu = self.gpu;
+        let target = self.shadow.as_ref().filter(|(t, _)| t.size == (SHADOW_SIZE, SHADOW_SIZE));
+        let target = match target {
+            Some((t, _)) => t.clone(),
+            None => {
+                let texture = gpu.target_as(SHADOW_SIZE, SHADOW_SIZE, SHADOW_FORMAT);
+                let depth = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("shadow depth"),
+                    size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let depth_view = depth.create_view(&Default::default());
+                self.shadow = Some((texture.clone(), depth_view));
+                texture
+            }
+        };
+        let stride = {
+            let mesh = s.meshes.iter().find(|m| m.blend == crate::layers::Blend::Normal).expect("a shadow with meshes");
+            let floats: usize = mesh.format.iter().map(|a| a.floats()).sum();
+            (floats * 4) as u64
+        };
+        let (pipeline, layout) = {
+            let entry = self.shadow_pipelines.entry(stride).or_insert_with(|| {
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
+            let bind = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                }],
+            });
+            let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bind)], immediate_size: 0 });
+            let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadow"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] })],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: SHADOW_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+                (pipeline.clone(), bind)
+            });
+            (entry.0.clone(), entry.1.clone())
+        };
+        let (depth, _) = self.shadow.as_ref().map(|(_, d)| (d.clone(), ())).expect("shadow target");
+        // The light matrix is shared, the model matrix per mesh: one small buffer per draw. The
+        // shadow WGSL multiplies `mx.light * mx.model * v`: column-major as written, no transpose
+        // (unlike the engine shaders' row-vector `mul(v, M)`).
+        let mut light_buf = matrix.to_vec();
+        light_buf.extend_from_slice(&[0.0f32; 16]);
+        let shared = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&light_buf),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let shared_bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: shared.as_entire_binding() }],
+        });
+        let (mut enc, query) = self.encoder();
+        {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_pipeline(&pipeline);
+            p.set_bind_group(0, &shared_bind, &[]);
+            for mesh in &s.meshes {
+                if mesh.blend != crate::layers::Blend::Normal || !mesh.raster.depth_write {
+                    continue;
+                }
+                let floats: usize = mesh.format.iter().map(|a| a.floats()).sum();
+                let count = mesh.vertices.len().checked_div(floats).unwrap_or(0);
+                if count == 0 || mesh.indices.iter().any(|&i| i as usize >= count) {
+                    continue;
+                }
+                let mut both = matrix.to_vec();
+                both.extend_from_slice(&mesh.model);
+                let buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(&both),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+                });
+                p.set_bind_group(0, &bind, &[]);
+                p.set_vertex_buffer(0, gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(&mesh.vertices[..]),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }).slice(..));
+                let mut idx = mesh.indices.to_vec();
+                if idx.len() % 2 == 1 {
+                    idx.push(0);
+                }
+                p.set_index_buffer(gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(&idx),
+                    usage: wgpu::BufferUsages::INDEX,
+                }).slice(..), wgpu::IndexFormat::Uint16);
+                p.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+            }
+        }
+        self.submit(enc, query);
+        Bound { view: target.view.clone(), size: target.size, image: target.size, clamp: true }
+    }
+
     /// The 3D pass: models with depth, lit by the scene's directional lights.
     fn draw_scene3d(&mut self, s: &crate::scene3d::Scene3d, target: &Target, depth: &wgpu::TextureView) {
         {
@@ -952,6 +1119,10 @@ impl<'a> Frame<'a> {
         base.insert("g_LSpot_Origin".into(), s.spot.iter().flat_map(|l| [l.origin[0], l.origin[1], l.origin[2], l.inner]).collect());
         base.insert("g_LSpot_Direction".into(), s.spot.iter().flat_map(|l| [l.direction[0], l.direction[1], l.direction[2], l.outer]).collect());
         base.insert("g_LSpot_Param".into(), s.spot.iter().flat_map(|l| [l.radius, l.exponent, 0.0, 0.0]).collect());
+        let shadow_bound = s.shadow.as_ref().map(|(_, clip, lookup)| {
+            base.insert("g_ShadowMatrix".into(), lookup.to_vec());
+            self.render_shadow(s, clip)
+        });
         let (mut enc, query) = self.encoder();
         for mesh in &s.meshes {
             let stride: usize = mesh.format.iter().map(|a| a.floats()).sum();
@@ -979,6 +1150,10 @@ impl<'a> Frame<'a> {
             combos.insert("WALLORA_DIRECTIONAL".into(), s.lights.len() as i64);
             combos.insert("WALLORA_POINT".into(), s.point.len() as i64);
             combos.insert("WALLORA_SPOT".into(), s.spot.len() as i64);
+            combos.insert("WALLORA_SHADOW".into(), s.shadow.as_ref().map_or(0, |(i, _, _)| *i as i64 + 1));
+            if let Some(b) = &shadow_bound {
+                textures.insert(7, b.clone());
+            }
             let geometry = Geometry::Mesh { vertices: &mesh.vertices, count: count * stride, indices: &mesh.indices, layout: &mesh.format, raster: mesh.raster, depth: Some(depth) };
             if self.material_geometry(&mut enc, &target.view, false, &mesh.shader, &combos, mesh.blend, &mesh.constants, &textures, engine, geometry, target.format, None) {
                 self.report.material_draws += 1;
@@ -1426,6 +1601,21 @@ pub struct Renderer<'a> {
     hdr: Option<(Target, Vec<Target>)>,
     blits: HashMap<wgpu::TextureFormat, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
 }
+
+/// The shadow pass: world-space positions through the light's matrix, linear depth (0..1) written
+/// to the RGBA16-float map the lighting code PCF-samples (slot 7).
+const SHADOW_WGSL: &str = r"
+struct Matrices { light: mat4x4<f32>, model: mat4x4<f32> };
+@group(0) @binding(0) var<uniform> mx: Matrices;
+struct SOut { @builtin(position) pos: vec4<f32>, @location(0) d: f32 };
+@vertex fn vs(@location(0) p: vec3<f32>) -> SOut {
+    var o: SOut;
+    o.pos = mx.light * mx.model * vec4<f32>(p, 1.0);
+    o.d = o.pos.z / o.pos.w;
+    return o;
+}
+@fragment fn fs(i: SOut) -> @location(0) vec4<f32> { return vec4<f32>(i.d, i.d, i.d, 1.0); }
+";
 
 const BLIT_WGSL: &str = r"
 struct Crop { rect: vec4<f32> };
