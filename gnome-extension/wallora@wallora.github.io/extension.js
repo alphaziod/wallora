@@ -7,7 +7,10 @@
 //  - shows a live copy (Clutter.Clone) of each one in every background actor of its screen:
 //    the desktop, the overview and the workspace previews;
 //  - exports org.wallora.Shell on the session bus, so Wallora knows which screens show a
-//    maximized or fullscreen window (Wayland windows included) and pauses like Wallpaper Engine.
+//    maximized or fullscreen window (Wayland windows included) and pauses like Wallpaper Engine;
+//  - reports the pointer to Wallora there (position, presses on the wallpaper itself): Wayland
+//    never tells its windows where the pointer is elsewhere, and their mouse parallax and
+//    click effects need it.
 // The approach — clones of the renderer window inside the background actors — follows the
 // Hanabi extension (https://github.com/jeffshee/gnome-ext-hanabi, GPL-3.0).
 
@@ -27,12 +30,23 @@ import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThu
 const PREFIX = '@wallora@';
 const isWallora = win => win?.title?.startsWith(PREFIX) ?? false;
 
+// The pointer is read this often while a Wallora window exists, and sent only when it moved or
+// a button changed (Wallpaper Engine drives the parallax with the cursor's position; a
+// wallpaper's click effects need the buttons). A press on the wallpaper is sent at once.
+const POINTER_EVERY_MS = 16;
+// The position is sent again this long after a Wallora window appeared: the player only
+// starts listening once its windows exist.
+const POINTER_AGAIN_MS = 500;
+
 const DBUS_XML = `
 <node>
   <interface name="org.wallora.Shell">
     <method name="GetState">
       <arg type="s" direction="out" name="json"/>
     </method>
+    <signal name="Pointer">
+      <arg type="s" name="json"/>
+    </signal>
   </interface>
 </node>`;
 
@@ -54,7 +68,11 @@ function isFullscreen(w) {
 
 // The live copy of a screen's Wallora window, inside one background actor.
 class LiveCopy {
-    constructor(backgroundActor, findWindowActor) {
+    // `takesPresses`: the desktop's copies are reactive, so that the shell brings them a press
+    // made where nothing else stands (a window, the panel or a dialog takes it otherwise): that
+    // is a press on the wallpaper, which Wallora's wallpapers react to. The copies the overview
+    // and its previews show stay indifferent to the pointer, as GNOME's own backgrounds are.
+    constructor(backgroundActor, findWindowActor, takesPresses) {
         this._bg = backgroundActor;
         this._find = findWindowActor;
         this._clone = null;
@@ -63,6 +81,7 @@ class LiveCopy {
             layout_manager: new Clutter.BinLayout(),
             x_expand: true,
             y_expand: true,
+            reactive: takesPresses,
         });
         this._bg.layout_manager = new Clutter.BinLayout();
         this._bg.add_child(this._widget);
@@ -129,6 +148,13 @@ export default class WalloraExtension extends Extension {
         this._injections = new InjectionManager();
         this._copies = new Set();
         this._windowSignals = new Map();
+        // The cursor and the wallpaper's presses, reported to Wallora while one of its windows
+        // exists (`_watchPointer`, which the windows already there ask for below — before the
+        // D-Bus service exists: what cannot be sent yet waits on the next tick).
+        this._pointer = {x: 0, y: 0, left: false, right: false, dirty: false};
+        this._pointerTickId = 0;
+        this._pointerAgainId = 0;
+        this._buttonId = 0;
         // The unfiltered list, kept before Wallora's windows are filtered out of it below.
         this._allActors = Shell.Global.prototype.get_window_actors.bind(global);
 
@@ -147,12 +173,14 @@ export default class WalloraExtension extends Extension {
         };
 
         // A live copy in every background GNOME creates: desktop, overview, workspace previews.
+        // The desktop's backgrounds are the ones without the overview's vignette.
         this._injections.overrideMethod(Background.BackgroundManager.prototype, '_createBackgroundActor', original => {
             return function () {
                 const bg = original.call(this);
-                const copy = new LiveCopy(bg, findWindowActor);
+                const copy = new LiveCopy(bg, findWindowActor, !this._vignette);
                 self._copies.add(copy);
                 copy._widget.connect('destroy', () => self._copies.delete(copy));
+                copy._widget.connect('button-press-event', (_widget, event) => self._relay(() => self._walloraPress(event)));
                 return bg;
             };
         });
@@ -214,6 +242,115 @@ export default class WalloraExtension extends Extension {
         this._reloadBackgrounds();
     }
 
+    // Wallora's first window is here: read the pointer's position often enough for the
+    // parallax, and watch the buttons. Nothing is consumed — the events keep going to whatever
+    // they belong to (the windows, the panel, the overview).
+    _watchPointer() {
+        // The position where the cursor is now.
+        this._pointer.dirty = true;
+        if (!this._buttonId)
+            this._buttonId = global.stage.connect('captured-event', (_stage, event) => this._relay(() => this._stageButton(event)));
+        if (!this._pointerTickId)
+            this._pointerTickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POINTER_EVERY_MS, () => this._relayTick());
+        // And once more shortly after: the player starts listening only now.
+        if (this._pointerAgainId)
+            GLib.source_remove(this._pointerAgainId);
+        this._pointerAgainId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POINTER_AGAIN_MS, () => {
+            this._pointerAgainId = 0;
+            this._pointer.dirty = true;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // The relay is an extra over the extension's own work (the copies, the windows): whatever
+    // fails in it is reported and goes no further.
+    _relay(what) {
+        try {
+            what();
+        } catch (e) {
+            logError(e, 'Wallora: the pointer relay failed');
+        }
+    }
+
+    // One tick of the position: a failure ends the ticks (they would only fail again).
+    _relayTick() {
+        let keep = false;
+        this._relay(() => {
+            keep = this._pointerPulse() === GLib.SOURCE_CONTINUE;
+        });
+        if (!keep)
+            this._pointerTickId = 0;
+        return keep;
+    }
+
+    _unwatchPointer() {
+        if (this._buttonId)
+            global.stage.disconnect(this._buttonId);
+        this._buttonId = 0;
+        if (this._pointerTickId)
+            GLib.source_remove(this._pointerTickId);
+        this._pointerTickId = 0;
+        if (this._pointerAgainId)
+            GLib.source_remove(this._pointerAgainId);
+        this._pointerAgainId = 0;
+        this._pointer.left = false;
+        this._pointer.right = false;
+    }
+
+    // 'left' or 'right' for a press or release of one of those buttons, else null.
+    _sideOf(event) {
+        const button = event.get_button();
+        return button === Clutter.BUTTON_PRIMARY ? 'left' : button === Clutter.BUTTON_SECONDARY ? 'right' : null;
+    }
+
+    // Every button event, before anything else sees it: a press anywhere but on the wallpaper
+    // and every release (the wallpaper's own included) clear the button, at once, so that it
+    // never sticks. A press on the wallpaper comes right after, and sets its own.
+    _stageButton(event) {
+        const type = event.type();
+        if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) {
+            const side = this._sideOf(event);
+            if (side && this._pointer[side]) {
+                this._pointer[side] = false;
+                this._pointer.dirty = true;
+                this._pointerPulse();
+            }
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    // A press on the wallpaper itself: on the desktop, where nothing else stands in front of
+    // its copy. Never in the overview, whose previews are not the wallpaper.
+    _walloraPress(event) {
+        const side = this._sideOf(event);
+        if (side && this._pointer && !Main.overview.visible) {
+            this._pointer[side] = true;
+            this._pointer.dirty = true;
+            this._pointerPulse();
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    // Sends the pointer when it changed (`dirty`), reading where it is now. The position comes
+    // straight from the shell: under Wayland it keeps the pointer's motion to itself where the
+    // windows are.
+    _pointerPulse() {
+        const p = this._pointer;
+        if (!p)
+            return GLib.SOURCE_REMOVE;
+        const [x, y] = global.get_pointer();
+        if (x !== p.x || y !== p.y) {
+            p.x = x;
+            p.y = y;
+            p.dirty = true;
+        }
+        if (p.dirty && this._dbus) {
+            p.dirty = false;
+            this._dbus.emit_signal('Pointer', new GLib.Variant('(s)', [JSON.stringify({x, y, left: p.left, right: p.right})]));
+        }
+        return GLib.SOURCE_CONTINUE;
+    }
+
     _manage(w) {
         if (this._windowSignals.has(w))
             return;
@@ -236,9 +373,15 @@ export default class WalloraExtension extends Extension {
                     w.minimize();
             }),
             w.connect('position-changed', place),
-            w.connect('unmanaged', () => this._windowSignals.delete(w)),
+            w.connect('unmanaged', () => {
+                this._windowSignals.delete(w);
+                // The last one is gone: the pointer is nobody's now.
+                if (this._windowSignals.size === 0)
+                    this._relay(() => this._unwatchPointer());
+            }),
         ];
         this._windowSignals.set(w, ids);
+        this._relay(() => this._watchPointer());
         place();
         // The copies of this screen may have been made before the window existed.
         this._reloadBackgrounds();
@@ -275,7 +418,9 @@ export default class WalloraExtension extends Extension {
         for (const copy of this._copies)
             clones.push({monitor: copy.monitor, pid: copy.sourceWindow?.get_pid() ?? 0});
         // relay: this version switches wallpapers without a gap (the launcher overlaps them).
-        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true});
+        // pointer: this version reports the pointer (the shell keeps an older one until the
+        // next login, so a player can tell why the cursor stays dead).
+        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true, pointer: true});
     }
 
     _reloadBackgrounds() {
@@ -291,6 +436,8 @@ export default class WalloraExtension extends Extension {
     }
 
     disable() {
+        this._unwatchPointer();
+        this._pointer = null;
         if (this._nameId)
             Gio.bus_unown_name(this._nameId);
         this._nameId = 0;

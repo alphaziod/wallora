@@ -1,0 +1,20 @@
+// Minimal stand-in for Clutter: actors as plain objects with GNOME-style signal handlers.
+export class Actor {
+    constructor(o = {}) {
+        Object.assign(this, {reactive: false, x_expand: false, y_expand: false, monitor: 0}, o);
+        this._h = new Map(); this._next = 1; this.children = []; this.parent = null;
+    }
+    connect(sig, fn) { const id = this._next++; if (!this._h.has(sig)) this._h.set(sig, new Map()); this._h.get(sig).set(id, fn); return id; }
+    connect_after(sig, fn) { return this.connect(sig, fn); }
+    disconnect(id) { for (const m of this._h.values()) m.delete(id); }
+    emit(sig, ...args) { for (const fn of [...(this._h.get(sig)?.values() ?? [])]) fn(this, ...args); }
+    add_child(c) { c.parent = this; this.children.push(c); }
+    get_parent() { return this.parent; }
+    destroy() { this.emit('destroy'); }
+}
+export class BinLayout {}
+export class Clone extends Actor {}
+export const EventType = {BUTTON_PRESS: 4, BUTTON_RELEASE: 7};
+export const BUTTON_PRIMARY = 1, BUTTON_SECONDARY = 3;
+export const EVENT_PROPAGATE = false, EVENT_STOP = true;
+export default {Actor, BinLayout, Clone, EventType, BUTTON_PRIMARY, BUTTON_SECONDARY, EVENT_PROPAGATE, EVENT_STOP};
