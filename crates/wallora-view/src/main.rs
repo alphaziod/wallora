@@ -132,6 +132,33 @@ fn cover_point(scene: (u32, u32), window: (u32, u32), p: [f32; 2]) -> [f32; 2] {
     Cover::new(scene, window).unproject(p)
 }
 
+/// The connector each monitor's window is named after, in the monitors' order. The extension
+/// places a window by its connector, so an output winit cannot name takes the screen no named
+/// monitor claimed: without a connector it had no window at all, and that screen kept GNOME's
+/// own picture for the whole session.
+fn connectors_for(monitors: &[Option<String>], screens: &[wallora_desktop::gnome::Screen]) -> Vec<Option<String>> {
+    let mut taken = vec![false; screens.len()];
+    // A monitor winit can name keeps its own name: mutter resolves it, and pairing it with
+    // another screen would put the wallpaper on the wrong one.
+    let mut out: Vec<Option<String>> = monitors
+        .iter()
+        .map(|name| match screens.iter().position(|s| Some(s.connector.as_str()) == name.as_deref()) {
+            Some(i) => {
+                taken[i] = true;
+                Some(screens[i].connector.clone())
+            }
+            None => name.clone(),
+        })
+        .collect();
+    // An output winit cannot name takes a screen no named monitor claimed, in order: without a
+    // connector it had no window at all, and that screen kept GNOME's own picture.
+    let mut free = screens.iter().enumerate().filter(|(i, _)| !taken[*i]).map(|(_, s)| s.connector.clone());
+    for slot in out.iter_mut().filter(|s| s.is_none()) {
+        *slot = free.next();
+    }
+    out
+}
+
 struct App {
     wp: Wallpaper,
     max_fps: f32,
@@ -147,7 +174,7 @@ struct App {
 }
 
 impl App {
-    fn window_attributes(&self, el: &ActiveEventLoop) -> Vec<winit::window::WindowAttributes> {
+    fn window_attributes(&self, el: &ActiveEventLoop, screens: &[wallora_desktop::gnome::Screen]) -> Vec<winit::window::WindowAttributes> {
         let base = Window::default_attributes().with_title(format!("Wallora — {}", self.wp.title));
         if !self.desktop {
             return vec![base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))];
@@ -160,20 +187,25 @@ impl App {
             // pixels on a 2560×1440 screen) and the extension's later resize of a window that
             // stays on the same screen does not take effect, so the copy then showed bars.
             // The size comes from GNOME itself (winit's monitor sizes are wrong under GNOME).
-            let gnome_screens = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default();
-            return el
-                .available_monitors()
-                .filter_map(|m| {
-                    let name = m.name()?;
-                    let size = gnome_screens
+            let monitors: Vec<_> = el.available_monitors().collect();
+            let names: Vec<Option<String>> = monitors.iter().map(|m| m.name()).collect();
+            return monitors
+                .iter()
+                .zip(connectors_for(&names, screens))
+                .filter_map(|(m, connector)| {
+                    let Some(connector) = connector else {
+                        eprintln!("a screen winit cannot name and GNOME does not list: no wallpaper window for it");
+                        return None;
+                    };
+                    let size = screens
                         .iter()
-                        .find(|s| s.connector == name)
+                        .find(|s| s.connector == connector)
                         .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
                         .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
                     // This window provides a background texture, so it must not compete with fullscreen apps.
                     Some(
                         base.clone()
-                            .with_title(format!("@wallora@{name}"))
+                            .with_title(format!("@wallora@{connector}"))
                             .with_decorations(false)
                             .with_inner_size(size)
                             .with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))))
@@ -199,8 +231,14 @@ impl App {
             gnome_cursor(el);
         }
         let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())))));
+        // One snapshot of GNOME's screens for the windows and for their true pixel sizes.
+        let gnome_screens: Vec<wallora_desktop::gnome::Screen> = if self.gnome_ext {
+            wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut made = Vec::new();
-        for attrs in self.window_attributes(el) {
+        for attrs in self.window_attributes(el, &gnome_screens) {
             let connector = attrs.title.strip_prefix("@wallora@").map(str::to_string);
             let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
             if self.gnome_ext {
@@ -254,10 +292,11 @@ impl App {
                 }
             }
         }
-        // With the extension, each window is named after its screen's connector.
-        if self.gnome_ext && let Some(screens) = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)) {
+        // With the extension, each window is named after its screen's connector: the same
+        // screens the windows were created from, so each one has its screen.
+        if self.gnome_ext {
             for w in wins.iter_mut() {
-                w.gnome = screens.iter().find(|s| w.connector.as_deref() == Some(s.connector.as_str())).cloned();
+                w.gnome = gnome_screens.iter().find(|s| w.connector.as_deref() == Some(s.connector.as_str())).cloned();
             }
         }
         // Under Wayland a background window never learns where the pointer is elsewhere — these
@@ -807,6 +846,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_output_winit_cannot_name_still_gets_a_window() {
+        let screen = |connector: &str| wallora_desktop::gnome::Screen {
+            logical: [0.0, 0.0, 1920.0, 1080.0],
+            native: (1920, 1080),
+            scale: 1.0,
+            refresh_hz: None,
+            transform: 0,
+            primary: false,
+            connector: connector.to_string(),
+        };
+        let screens = vec![screen("DP-1"), screen("HDMI-1")];
+        let some = |c: &str| Some(c.to_string());
+        // The output winit cannot name takes the screen no other monitor claimed.
+        assert_eq!(connectors_for(&[some("DP-1"), None], &screens), vec![some("DP-1"), some("HDMI-1")]);
+        // A name GNOME's list does not have is kept: mutter may still resolve it, and pairing it
+        // with another screen would put the wallpaper on the wrong one.
+        assert_eq!(connectors_for(&[some("HDMI-A-1")], &screens), vec![some("HDMI-A-1")]);
+        // Two outputs winit cannot name take the two screens, in order.
+        assert_eq!(connectors_for(&[None, None], &screens), vec![some("DP-1"), some("HDMI-1")]);
+        // Nothing left to claim: its own name, as before.
+        assert_eq!(connectors_for(&[some("DP-1"), some("DP-2")], &[screen("DP-1")]), vec![some("DP-1"), some("DP-2")]);
+        // No screens list at all (the bus is unreachable): the names winit gives are kept, and
+        // an output without a name still has no connector.
+        assert_eq!(connectors_for(&[some("DP-1"), None], &[]), vec![some("DP-1"), None]);
+    }
 
     #[test]
     fn the_still_is_retried_until_every_screen_is_captured() {
