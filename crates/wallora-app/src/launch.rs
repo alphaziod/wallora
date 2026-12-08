@@ -167,6 +167,22 @@ fn lock() -> Option<std::fs::File> {
     Some(f)
 }
 
+/// The wallpaper folder a player process plays: the first argument of its command line.
+fn player_dir(pid: u32) -> Option<PathBuf> {
+    dir_of(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?)
+}
+
+/// The first argument of a command line (`/proc/<pid>/cmdline`, NUL separated), when it is not
+/// an option.
+fn dir_of(cmdline: &[u8]) -> Option<PathBuf> {
+    cmdline
+        .split(|&b| b == 0)
+        .nth(1)
+        .and_then(|a| std::str::from_utf8(a).ok())
+        .filter(|a| !a.is_empty() && !a.starts_with('-'))
+        .map(PathBuf::from)
+}
+
 /// Wallora players running as wallpapers (not one-off calls like `--has-gnome-extension`).
 fn players() -> Vec<u32> {
     let (view, wayland) = (bin("wallora-view"), bin("wallora-wayland"));
@@ -314,10 +330,10 @@ pub fn apply(dir: &Path) -> Result<String, String> {
     let _ = std::fs::create_dir_all(ulog.parent().unwrap_or(&ulog));
 
     let (player, mode, env) = desktop.player();
-    // Starts `unit` and waits until its first frame is on screen (10 s at most).
-    let start = |unit: &str| -> Result<(), String> {
+    // Starts `unit` on `dir` and waits until its first frame is on screen (10 s at most).
+    let start = |unit: &str, dir: &Path, ulog: &Path| -> Result<(), String> {
         let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
-        let _ = std::fs::write(&ulog, b"");
+        let _ = std::fs::write(ulog, b"");
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
             .arg(format!("--property=StandardOutput=truncate:{}", ulog.display()))
@@ -337,7 +353,7 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         }
         c.arg(format!("--setenv=XDG_CONFIG_HOME={}", config_base().display()));
         c.arg(format!("--setenv=XDG_DATA_HOME={}", data_base().display()));
-        c.arg(&player).arg(&dir);
+        c.arg(&player).arg(dir);
         if let Some(a) = &assets {
             c.arg("--assets").arg(a);
         }
@@ -348,19 +364,19 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         }
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
-            if std::fs::read_to_string(&ulog).is_ok_and(|l| l.contains("first frame on screen")) || !active(unit) {
+            if std::fs::read_to_string(ulog).is_ok_and(|l| l.contains("first frame on screen")) || !active(unit) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let text = std::fs::read_to_string(&ulog).unwrap_or_default();
+        let text = std::fs::read_to_string(ulog).unwrap_or_default();
         match start_failure(&text, active(unit)) {
             Some(e) => Err(e),
             None => Ok(()),
         }
     };
 
-    start(unit)?;
+    start(unit, &dir, &ulog)?;
     let link = log_path();
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(&ulog, &link);
@@ -370,24 +386,27 @@ pub fn apply(dir: &Path) -> Result<String, String> {
     if matches!(desktop, Desktop::Gnome { relay: true, .. }) {
         wait_for_still(&ulog, Duration::from_secs(10));
     }
+    // The wallpaper the old unit plays, read before it is stopped: brought back on the screen
+    // that may not follow the new one.
+    let previous = old.and_then(main_pid).and_then(player_dir);
     if let Some(o) = old {
         let _ = systemctl(&["stop", &format!("{o}.service")]).status();
     }
-    let mut pid = main_pid(unit);
+    let pid = main_pid(unit);
     kill_players_except(unit, pid);
 
-    // The extension must show the new window in every background: otherwise the screen keeps
-    // GNOME's own, older picture. One clean restart usually makes a stuck copy follow.
+    // The extension must show the new window in every background: otherwise that screen keeps
+    // GNOME's own picture. The older wallpaper is then started again next to the new one, which
+    // stays where its copies show it: stopping everything to restart the new one left a bare
+    // desktop for ten seconds, which is worse than the older wallpaper on one screen.
     if let (Desktop::Gnome { bus, relay: true, .. }, Some(p)) = (&desktop, pid)
         && !wait_for_clones(bus, p)
     {
-        stop_units();
-        start(unit)?;
-        pid = main_pid(unit);
-        kill_players_except(unit, pid);
-        if pid.is_none_or(|p| !wait_for_clones(bus, p)) {
-            return Err("Le fond tourne mais l'extension Wallora ne l'affiche pas : l'écran garde l'image de GNOME. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige.".into());
+        if let (Some(o), Some(dir)) = (old, previous.as_deref()) {
+            let olog = log_path().with_file_name(format!("{o}.log"));
+            start(o, dir, &olog)?;
         }
+        return Err("Le fond tourne mais l'extension Wallora ne l'affiche pas sur tous les écrans : celui qui n'a pas suivi garde l'ancien fond. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige.".into());
     }
     Ok(desktop.name().to_string())
 }
@@ -474,6 +493,15 @@ mod tests {
         assert!(still_is_ready("GNOME desktop picture: still of the wallpaper (overview)"));
         // The line printed when it failed starts with the same words.
         assert!(!still_is_ready("GNOME desktop picture not set"));
+    }
+
+    #[test]
+    fn the_players_first_argument_is_the_wallpaper_it_plays() {
+        // `/proc/<pid>/cmdline`, NUL separated: the folder comes before the options.
+        assert_eq!(dir_of(b"wallora-view /home/x/wallpapers/one --assets /a --gnome "), Some(PathBuf::from("/home/x/wallpapers/one")));
+        // Only options, or nothing after the program: no wallpaper to bring back.
+        assert_eq!(dir_of(b"wallora-view --assets /a "), None);
+        assert_eq!(dir_of(b"wallora-view "), None);
     }
 
     #[test]
