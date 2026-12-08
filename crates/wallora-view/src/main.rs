@@ -90,7 +90,40 @@ struct Live {
     drawn: u64,
     /// GNOME's own desktop picture was set from the wallpaper.
     picture_set: bool,
+    /// The moment of the next try when the still could not be written yet.
+    picture_retry: Option<Instant>,
+    /// How many times the still was tried without every screen being captured.
+    picture_tries: u32,
     screens: Vec<ScreenInfo>,
+}
+
+/// What to do with GNOME's still after a capture attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Still {
+    /// Every screen was captured: write the picture.
+    Write,
+    /// A screen could not be captured: try again later.
+    Retry,
+    /// Too many tries without every screen: stop reading the GPU for nothing.
+    GiveUp,
+}
+
+/// Tries before giving up on a still that cannot be captured for every screen.
+const STILL_TRIES: u32 = 30;
+/// Wait between two tries.
+const STILL_RETRY: Duration = Duration::from_secs(2);
+
+/// Every screen must be captured, or the picture would be stretched over the whole desktop. A
+/// capture can fail for a moment (a resize, a screen being read), so a miss is tried again
+/// rather than leaving the session with the older still for good.
+fn still_decision(captured: usize, screens: usize, tries: u32) -> Still {
+    if captured == screens {
+        Still::Write
+    } else if tries >= STILL_TRIES {
+        Still::GiveUp
+    } else {
+        Still::Retry
+    }
 }
 
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
@@ -303,6 +336,8 @@ impl App {
             paused_since: None,
             drawn: 0,
             picture_set: false,
+            picture_retry: None,
+            picture_tries: 0,
         })
     }
 
@@ -437,11 +472,24 @@ impl App {
         // without the extension, between two wallpapers with it, and everywhere if a copy
         // failed to follow. It gets a still of the wallpaper once it has settled, so it is
         // never an old one (a still left by an earlier wallpaper).
-        if self.desktop && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 {
-            l.picture_set = true;
+        if self.desktop && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 && l.picture_retry.is_none_or(|at| begin >= at) {
             let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?))).collect();
-            if shots.len() == l.wins.len() {
-                std::thread::spawn(move || gnome_picture(shots));
+            match still_decision(shots.len(), l.wins.len(), l.picture_tries) {
+                Still::Write => {
+                    l.picture_set = true;
+                    std::thread::spawn(move || gnome_picture(shots));
+                }
+                Still::Retry => {
+                    l.picture_tries += 1;
+                    l.picture_retry = Some(begin + STILL_RETRY);
+                    if l.picture_tries == 1 {
+                        eprintln!("still not written yet: {} of {} screens captured", shots.len(), l.wins.len());
+                    }
+                }
+                Still::GiveUp => {
+                    l.picture_set = true;
+                    eprintln!("still not written: only {} of {} screens could be captured", shots.len(), l.wins.len());
+                }
             }
         }
         let cpu_ms = begin.elapsed().as_secs_f64() * 1000.0;
@@ -754,4 +802,18 @@ fn main() {
     let result = el.run_app(&mut app);
     app.diagnostic.finish(app.wp.assets, &app.wp.user);
     result.expect("run");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_still_is_retried_until_every_screen_is_captured() {
+        assert_eq!(still_decision(2, 2, 0), Still::Write);
+        // A screen missed: nothing is written, and the first miss is not the end of it.
+        assert_eq!(still_decision(1, 2, 0), Still::Retry);
+        assert_eq!(still_decision(1, 2, 29), Still::Retry);
+        assert_eq!(still_decision(1, 2, 30), Still::GiveUp);
+    }
 }
