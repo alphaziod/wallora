@@ -477,7 +477,28 @@ fn main() {
         c.map_err(|e| eprintln!("no sound: {e}")).ok().map(|c| (c, wallora_audio::Analyzer::new()))
     };
 
-    let conn = Connection::connect_to_env().expect("no Wayland compositor");
+    // A compositor restart takes the Wayland socket down with it, and the socket comes back
+    // when the compositor does: wait for it here instead of dying, which would use up the
+    // unit's restart budget and leave the wallpaper dead until the next apply.
+    // `WALLORA_COMPOSITOR_WAIT` caps the wait, in seconds (tests).
+    let cap: u64 = std::env::var("WALLORA_COMPOSITOR_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let waited_from = Instant::now();
+    let conn = loop {
+        match Connection::connect_to_env() {
+            Ok(conn) => break conn,
+            Err(error) => {
+                let waited = waited_from.elapsed().as_secs();
+                if waited >= cap {
+                    eprintln!("no compositor after {cap} s of waiting: {error}");
+                    std::process::exit(1);
+                }
+                if waited == 0 {
+                    println!("compositor absent: {error}; waiting {cap} s before giving up (the restart will try again)");
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    };
     let (globals, event_queue) = registry_queue_init(&conn).expect("Wayland registry");
     let qh = event_queue.handle();
     let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())));
