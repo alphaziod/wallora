@@ -79,10 +79,10 @@ fn a_huge_block_mip_is_rejected_without_decoding_an_output_it_cannot_fill() {
     let mut tex = texture(7, 1, &[0; 8]); // one BC1 block (8 bytes) for a 1×1 mip
     tex[63..67].copy_from_slice(&65_536_u32.to_le_bytes());
     tex[67..71].copy_from_slice(&65_536_u32.to_le_bytes());
-    let parsed = Texture::parse(&tex).unwrap();
-    let mip = &parsed.images[0][0];
-    // 65 536 × 65 536 BC1 pixels need 2 GiB of blocks: the 8 declared bytes cannot cover them.
-    assert!(mip.rgba(PixelFormat::Bc1).is_err());
+    // 65 536 × 65 536 BC1 pixels need 2 GiB of blocks: the 8 declared bytes cannot cover them,
+    // and the texture asks for more than the decoded budget, so it is refused at the parse,
+    // before any output is decoded.
+    assert!(Texture::parse(&tex).is_err());
 }
 
 /// The mesh count stays within the input-proportional bound but a Mesh is much larger than the

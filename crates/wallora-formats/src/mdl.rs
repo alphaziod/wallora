@@ -304,6 +304,8 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     ensure(!material.is_empty(), "empty material")?;
     let mesh_flags = r.u32()?;
     let bounds = if version == 16 { [0.0; 6] } else { r.f32s::<6>()? };
+    // The bounds drive the shadow box and the normal matrix: a NaN there poisons the 3D pass.
+    ensure(bounds.iter().all(|x| x.is_finite()), "non-finite bounds")?;
     let vflags = r.u32()?;
     let format = VertexFormat::from_flags(vflags)
         .ok_or_else(|| Error::Unsupported { what: "vertex flags", value: format!("{vflags:#010x}") })?;
@@ -318,6 +320,8 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     let mut vertices = reserved(r, count);
     for _ in 0..count {
         let mut v = Vertex { position: r.f32s()?, ..Default::default() };
+        // The position lands in the projection and the shadow matrices: it must be a number.
+        ensure(v.position.iter().all(|x| x.is_finite()), "non-finite position")?;
         if format == VertexFormat::SkinnedMorph {
             let slot = r.f32()?;
             ensure(slot.is_finite() && slot >= 0.0 && slot.fract() == 0.0, "invalid morph slot")?;
@@ -326,6 +330,9 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
         if format.lit() {
             v.normal = r.f32s()?;
             v.tangent = r.f32s()?;
+            // The normal and the tangent feed the same matrices as the position.
+            ensure(v.normal.iter().all(|x| x.is_finite()), "non-finite normal")?;
+            ensure(v.tangent.iter().all(|x| x.is_finite()), "non-finite tangent")?;
         }
         if format.skinned() {
             v.bones = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
@@ -609,11 +616,25 @@ fn morph_shapes(r: &mut Reader, max_slot: u32) -> Result<Morphs> {
 mod tests {
     use super::*;
 
+    fn words(data: &mut Vec<u8>, values: &[u32]) {
+        data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+    }
+
+    /// A valid MDLV0017 model: one static mesh with one vertex.
+    /// Field offsets: mesh count at 17, bounds at 45, vertex block at 77.
+    fn model() -> Vec<u8> {
+        let mut data = b"MDLV0017\0".to_vec();
+        words(&mut data, &[0x0000_000F, 1, 1]); // flags, one group, one mesh
+        data.extend(b"materials/test.json\0");
+        words(&mut data, &[0, 0, 0, 0, 0, 0, 0, 0x0000_000F, 48]); // mesh flags, bounds, vertex flags, block size
+        data.extend([0; 48]); // one vertex
+        words(&mut data, &[0]); // no index
+        data.push(0); // the model's last zero byte
+        data
+    }
+
     #[test]
     fn mdlv0023_mesh_reads_mask_texture_and_both_bone_lists() {
-        fn words(data: &mut Vec<u8>, values: &[u32]) {
-            data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-        }
         let mut data = b"materials/example.json\0".to_vec();
         // Mesh flags, bounds, vertex format and a single 80-byte skinned vertex.
         words(&mut data, &[0, 0, 0, 0, 0, 0, 0, 0x0180_000F, 80]);
@@ -644,9 +665,6 @@ mod tests {
     /// reservation bounds live in tests/hostile_counters.rs, under a memory cap.
     #[test]
     fn animation_key_tracks_do_not_reserve_more_than_the_input_holds() {
-        fn words(data: &mut Vec<u8>, values: &[u32]) {
-            data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-        }
         let frame_count: u32 = 119_304_647; // 4 294 967 292 bytes of keys = 4 GiB reserved
         let mut data = Vec::new();
         words(&mut data, &[1, 7, 0]); // one animation, its id, a reserved word
@@ -657,5 +675,39 @@ mod tests {
         // (the keys themselves are missing)
         let mut reader = Reader::new(&data);
         assert!(animations(&mut reader, 1, 0, None).is_err());
+    }
+
+    /// The bounds drive the shadow box and the normal matrix of the 3D pass: a NaN there
+    /// poisons the whole pass, so the model is refused like a model with a NaN uv.
+    #[test]
+    fn a_model_with_non_finite_bounds_is_rejected() {
+        let mut data = model();
+        data[45..49].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// A position that is not a number lands in the projection matrix and the shadow
+    /// matrices: the 3D pass is then poisoned and the layer is never drawn.
+    #[test]
+    fn a_model_with_a_non_finite_position_is_rejected() {
+        let mut data = model();
+        data[77..81].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// The normal and the tangent feed the same matrices as the position.
+    #[test]
+    fn a_model_with_a_non_finite_normal_or_tangent_is_rejected() {
+        let mut data = model();
+        data[89..93].copy_from_slice(&f32::NAN.to_le_bytes()); // the normal
+        assert!(Model::parse(&data).is_err());
+        let mut data = model();
+        data[101..105].copy_from_slice(&f32::NAN.to_le_bytes()); // the tangent
+        assert!(Model::parse(&data).is_err());
+    }
+
+    #[test]
+    fn a_model_with_finite_values_is_still_accepted() {
+        assert!(Model::parse(&model()).is_ok());
     }
 }

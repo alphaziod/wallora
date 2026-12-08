@@ -18,6 +18,17 @@ pub mod flags {
     pub const VOLUME: u32 = 0x40;
 }
 
+/// Decoded bytes a whole texture may claim. The largest texture of the reference corpus (a
+/// 7 680 pixel mip with its mips) decodes to 180 MiB, so this budget stays generous enough
+/// never to refuse a legitimate texture, while a hostile one cannot make the reader allocate
+/// more than half a gigabyte.
+const DECODED_BUDGET: u64 = 512 << 20;
+
+/// LZ4's block format reaches at most 254× its input, so the ceiling the decoder applies is
+/// 256× plus a small constant.
+const LZ4_MAX_RATIO: u64 = 256;
+const LZ4_SLACK: u64 = 1 << 16;
+
 /// Pixel layout of the raw (non-FreeImage) data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -100,6 +111,9 @@ fn block_decoder(format: PixelFormat) -> Option<BlockDecoder> {
 impl<'a> Mip<'a> {
     /// Pixels as RGBA8 (raw formats only; FreeImage images and videos are decoded elsewhere).
     pub fn rgba(&self, format: PixelFormat) -> Result<Vec<u8>> {
+        // A mip without a width or a height decodes to nothing and divides by zero in the
+        // animation frames: it is refused before any buffer is allocated.
+        ensure(self.width > 0 && self.height > 0, "mip without a width or a height")?;
         let data = self.data()?;
         let (w, h) = (self.width as usize, self.height as usize);
         // Width, height and depth come from the file: saturating arithmetic keeps an absurd
@@ -145,15 +159,31 @@ impl<'a> Mip<'a> {
         self.lz4
     }
 
+    /// The bytes the compressed input can plausibly hold.
+    fn plausible_size(&self) -> u64 {
+        (self.raw.len() as u64).saturating_mul(LZ4_MAX_RATIO).saturating_add(LZ4_SLACK)
+    }
+
+    /// The bytes the decoding of this mip takes: the data it decompresses (capped by what its
+    /// compressed input can plausibly hold, the ceiling the decoder itself applies), the RGBA
+    /// output and, for the block formats, the word buffer filled before that output is built.
+    fn decoded_bytes(&self, format: PixelFormat) -> u64 {
+        let px = (self.width as u64)
+            .saturating_mul(self.height as u64)
+            .saturating_mul(self.depth.unwrap_or(1) as u64);
+        let output = px.saturating_mul(4);
+        let blocks = if block_decoder(format).is_some() { output } else { 0 };
+        let data = if self.lz4 { (self.decompressed_size as u64).min(self.plausible_size()) } else { 0 };
+        data.saturating_add(output).saturating_add(blocks)
+    }
+
     /// Mip bytes, LZ4-decompressed when needed.
     pub fn data(&self) -> Result<Cow<'a, [u8]>> {
         if self.lz4 {
             // The declared size drives the decoder's reservation: refuse one the compressed
-            // input cannot plausibly produce (LZ4's block format measured at most 254×, the
-            // format's ceiling is ~255×, so 256× plus a small constant stays safe).
+            // input cannot plausibly produce (the ceiling the constants above name).
             let declared = self.decompressed_size as usize;
-            let plausible = self.raw.len().saturating_mul(256).saturating_add(1 << 16);
-            if declared > plausible {
+            if declared as u64 > self.plausible_size() {
                 return Err(Error::Invalid(format!(
                     "declared mip size {declared} is implausible for {} compressed bytes",
                     self.raw.len()
@@ -241,6 +271,7 @@ impl<'a> Texture<'a> {
         let mut condition = None;
 
         let mut images = Vec::with_capacity(image_count.min(4096) as usize);
+        let mut decoded = 0u64;
         for _ in 0..image_count {
             if variant {
                 r.u32()?;
@@ -254,12 +285,24 @@ impl<'a> Texture<'a> {
             for _ in 0..mip_count {
                 let width = r.u32()?;
                 let height = r.u32()?;
+                // A mip without a width or a height divides by zero in the animation frames:
+                // every uv of the layer becomes a NaN, so it is refused here.
+                ensure(width > 0 && height > 0, "mip without a width or a height")?;
                 let depth = if volume { Some(r.u32()?) } else { None };
                 let (lz4, decompressed_size) =
                     if container_version >= 2 { (r.u32()? == 1, r.u32()?) } else { (false, 0) };
                 let size = r.u32()? as usize;
                 let raw = r.bytes(size)?;
-                mips.push(Mip { width, height, depth, lz4, decompressed_size, raw });
+                let mip = Mip { width, height, depth, lz4, decompressed_size, raw };
+                // The decoded bytes of a whole texture are bounded: without this budget a
+                // hostile file makes the reader allocate gigabytes of buffers.
+                decoded = decoded.saturating_add(mip.decoded_bytes(format));
+                if decoded > DECODED_BUDGET {
+                    return Err(Error::Invalid(format!(
+                        "texture decodes to {decoded} bytes, more than the budget of {DECODED_BUDGET}"
+                    )));
+                }
+                mips.push(mip);
                 if variant {
                     // The patches of this mip (default look: not drawn): 3 words, x, y, width,
                     // height, FreeImage format, size, encoded image.
@@ -333,4 +376,42 @@ fn expect_version(r: &mut Reader, prefix: &str, allowed: &[u32]) -> Result<u32> 
 
 fn ensure(cond: bool, msg: &str) -> Result<()> {
     if cond { Ok(()) } else { Err(Error::Invalid(msg.to_string())) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(bytes: &mut Vec<u8>, values: &[u32]) {
+        bytes.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+    }
+
+    /// A texture with one image and one mip of the given size (raw pixels, no payload).
+    fn texture(format: u32, width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"TEXV0005\0TEXI0001\0".to_vec();
+        words(&mut bytes, &[format, 0, width, height, width, height, 0]);
+        bytes.extend(b"TEXB0002\0");
+        words(&mut bytes, &[1, 1, width, height]); // one image, one mip of that size
+        words(&mut bytes, &[0, 0]); // not compressed, no decompressed size
+        words(&mut bytes, &[0]); // no payload
+        bytes
+    }
+
+    /// A mip without a width or a height divides by zero in the animation frames: every uv of
+    /// the layer becomes a NaN, so the texture is refused before it is decoded.
+    #[test]
+    fn a_mip_without_a_width_or_a_height_is_rejected() {
+        let error = Texture::parse(&texture(0, 0, 4)).unwrap_err();
+        assert!(error.to_string().contains("width"), "{error}");
+        let error = Texture::parse(&texture(0, 4, 0)).unwrap_err();
+        assert!(error.to_string().contains("height"), "{error}");
+    }
+
+    /// A texture that decodes to more than the budget is refused without allocating anything:
+    /// the declared 16 384 × 16 384 BC1 mip alone claims two gigabytes of buffers.
+    #[test]
+    fn a_texture_over_the_decoded_budget_is_rejected() {
+        let error = Texture::parse(&texture(7, 16_384, 16_384)).unwrap_err();
+        assert!(error.to_string().contains("budget"), "{error}");
+    }
 }
