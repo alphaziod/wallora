@@ -1,6 +1,6 @@
 pkgbase=wallora-git
 pkgname=(wallora-git wallora-steam-git)
-pkgver=0.1.0.r176.g6902751
+pkgver=0.1.0.r181.gd68f1ba
 pkgrel=1
 pkgdesc='Animated wallpapers for Linux'
 arch=('x86_64')
