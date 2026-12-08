@@ -28,6 +28,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 #### 2026-12-08
 
 - Give the engine's shaders the layer's tint in the 3D pass (`g_Color4`, `g_Color`, `g_Alpha`): the engine's image shaders multiply their texture by it, so an image layer of a 3D scene, and a `perspective: true` one, drew nothing at all (`wallora-render`).
+- The AppImage build script fetches the crates before building offline, so a fresh clone no longer fails on its first dependency (`packaging/appimage`).
 
 #### 2026-12-07
 

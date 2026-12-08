@@ -9,6 +9,13 @@ mkdir -p -- "$out"
 appdir=$(mktemp -d "$out/AppDir.XXXXXXXX")
 cd "$root"
 build_dir=$(realpath -m -- "${CARGO_TARGET_DIR:-target}")
+# The build below runs offline, so the crates have to be in the local cache first, as the
+# PKGBUILD and the CI do: without it a fresh clone fails on the very first dependency. A
+# machine without network still builds from an already populated cache, so a failed fetch is
+# reported and the build goes on.
+if ! cargo fetch --locked; then
+    printf 'cargo fetch failed: building from the crates already in the local cache\n' >&2
+fi
 cargo build --offline --locked --release --workspace --exclude wallora-steam -j 24
 id=io.github.wallora.Wallora
 install -Dm755 packaging/wallora "$appdir/usr/bin/wallora"
