@@ -77,6 +77,12 @@ struct Live {
     cursor: Option<(WindowId, [f32; 2])>,
     left: bool,
     right: bool,
+    /// With the extension: the pointer as the GNOME extension reports it on D-Bus.
+    pointer: Option<wallora_desktop::gnome::PointerSource>,
+    /// The last state the windows were placed from (they are looked up again when it changes).
+    pointer_last: wallora_desktop::gnome::PointerState,
+    /// Whether the extension's first pointer signal arrived (told once in the log).
+    pointer_seen: bool,
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
     paused_since: Option<Instant>,
@@ -221,6 +227,23 @@ impl App {
                 w.gnome = screens.iter().find(|s| w.connector.as_deref() == Some(s.connector.as_str())).cloned();
             }
         }
+        // Under Wayland a background window never learns where the pointer is elsewhere — these
+        // are minimised and ignore the pointer besides, so the desktop's clicks stay the
+        // desktop's. With the extension, the cursor and the desktop's clicks reach the scene
+        // through its D-Bus relay instead (`window_event` keeps the winit path for the X11 ones).
+        let pointer = if self.gnome_ext {
+            let bus = wallora_desktop::gnome::bus();
+            let source = bus.as_deref().and_then(wallora_desktop::gnome::PointerSource::start);
+            println!("{}", if source.is_some() { "cursor: watching the GNOME extension's pointer relay" } else { "cursor: no pointer relay (dbus-monitor missing or the bus unreachable)" });
+            // The shell keeps the extension it loaded at login: one from before the relay never
+            // sends anything, and the cursor then stays dead until the next login.
+            if bus.as_deref().is_some_and(|b| !wallora_desktop::gnome::extension_feeds_pointer(b)) {
+                println!("cursor: the GNOME extension the shell runs does not report the pointer (log in again to load the new one)");
+            }
+            source
+        } else {
+            None
+        };
         let opts = wallora_script::Options { width: self.wp.size.0, height: self.wp.size.1, ..Default::default() };
         let host = wallora_script::Host::new(&self.wp.base, &self.wp.user, &opts).unwrap_or_else(|e| {
             eprintln!("scripts not started: {e}");
@@ -273,6 +296,9 @@ impl App {
             cursor: None,
             left: false,
             right: false,
+            pointer,
+            pointer_last: Default::default(),
+            pointer_seen: false,
             playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors)),
             paused_since: None,
             drawn: 0,
@@ -283,8 +309,29 @@ impl App {
     fn draw(&mut self) {
         self.reload_values();
         let wp = &self.wp;
+        let gnome_ext = self.gnome_ext;
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
+        // The extension's pointer, when its state changed: the window it is over and the position
+        // there, in the window's pixels — the same values winit gives on the X11 paths.
+        if gnome_ext && let Some(source) = &l.pointer {
+            let state = source.state();
+            if state != l.pointer_last {
+                l.pointer_last = state;
+                l.left = state.left;
+                l.right = state.right;
+                let screens: Vec<_> = l.wins.iter().filter_map(|w| w.gnome.clone()).collect();
+                let hit = state
+                    .position
+                    .and_then(|[x, y]| wallora_desktop::gnome::pointer_on_screen(&screens, x, y))
+                    .and_then(|(i, p)| l.wins.iter().filter(|w| w.gnome.is_some()).nth(i).map(|w| (w.window.id(), [p[0] as f32, p[1] as f32])));
+                l.cursor = hit;
+                if !l.pointer_seen && source.received() {
+                    l.pointer_seen = true;
+                    println!("cursor: the GNOME extension feeds the pointer");
+                }
+            }
+        }
         // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
         // The first second is always drawn, so a wallpaper started behind maximized windows
         // still has a picture (seen in the overview, or when the windows move).

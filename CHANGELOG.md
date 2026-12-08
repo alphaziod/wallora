@@ -16,6 +16,11 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - `WALLORA_ALLOW_GPU_SKIP`: a missing GPU adapter fails the GPU tests unless the skip is asked for explicitly, and the shared `gpu_or_skip` guard keeps every GPU test on the same rule; the `GPU-tests` step enumerates the guarded targets from the sources so new GPU test files are covered.
 - `tools/install-local.sh` and `tools/uninstall-local.sh` for a manifest-tracked user installation.
 
+#### 2026-12-08
+
+- Under GNOME's Wayland session the wallpaper follows the mouse again: the extension reports where the pointer is, and the presses made on the wallpaper itself, over the session bus, and the player hands them to the scene (mouse parallax, cursor and click effects). The pointer is only read while a Wallora window exists, and the shell loads the new extension at the next login (`GetState` says whether the one it runs does).
+- `gnome-extension/tests/pointer-relay.test.mjs` runs the extension's pointer relay outside GNOME Shell (Node 22.15 or later; not part of `tools/check-all.sh`).
+
 ### Fixed
 
 #### 2026-12-07
