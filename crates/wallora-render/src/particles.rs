@@ -547,6 +547,20 @@ pub struct Run {
     started: bool,
 }
 
+// How many particles an emitter's instantaneous count may spawn at once: the system's own cap,
+// whatever the file says. 1e30 as usize is usize::MAX, and every turn of the loop past a full
+// list only looked at it: a wallpaper could freeze the player on its first frame.
+fn instant_count(instant: f32, maxcount: usize) -> usize {
+    (instant as usize).min(maxcount)
+}
+
+// What one step may spawn for an emitter. acc is capped at maxcount + 1 so that an absurd rate
+// (or an infinite one, which never comes back under 1.0) cannot spin the loop forever; the
+// spawns it drops could not have happened anyway.
+fn capped_acc(acc: f32, maxcount: usize) -> f32 {
+    if acc.is_nan() { 0.0 } else { acc.min(maxcount as f32 + 1.0) }
+}
+
 impl Run {
     pub fn new(system: &System, seed: u64) -> Self {
         Self { rng: Rng::new(seed), seed, alive: Vec::new(), acc: vec![0.0; system.emitters.len()], t: 0.0, started: false }
@@ -566,7 +580,7 @@ impl Run {
                 let instant = match e {
                     Emitter::Sphere { instant, .. } | Emitter::Box { instant, .. } => *instant,
                 };
-                for _ in 0..(instant as usize) {
+                for _ in 0..instant_count(instant, system.maxcount) {
                     if self.alive.len() < system.maxcount {
                         let p = system.spawn(&mut self.rng, e);
                         self.alive.push(p);
@@ -586,7 +600,7 @@ impl Run {
                 if instant > 0.0 && rate <= 0.0 {
                     continue;
                 }
-                self.acc[ei] += rate * system.rate_mul * dt;
+                self.acc[ei] = capped_acc(self.acc[ei] + rate * system.rate_mul * dt, system.maxcount);
                 while self.acc[ei] >= 1.0 {
                     self.acc[ei] -= 1.0;
                     if self.alive.len() < system.maxcount {
@@ -641,6 +655,31 @@ fn curl(x: f32, y: f32, t: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_hostile_count_cannot_spin_the_simulation() {
+        // The counts a file can ask for, and what a step really turns on.
+        assert_eq!(instant_count(1e30, 50), 50);
+        assert_eq!(instant_count(3.7, 50), 3);
+        assert_eq!(instant_count(0.0, 50), 0);
+        assert_eq!(instant_count(-3.0, 50), 0);
+        assert_eq!(instant_count(f32::NAN, 50), 0);
+        assert_eq!(capped_acc(1e30, 50), 51.0);
+        assert_eq!(capped_acc(f32::INFINITY, 50), 51.0);
+        assert_eq!(capped_acc(f32::NAN, 50), 0.0);
+        assert_eq!(capped_acc(0.5, 50), 0.5);
+        assert_eq!(capped_acc(12.0, 50), 12.0);
+        // And the whole first step ends, on a system that asks for everything at once.
+        let def = json!({"maxcount": 50, "starttime": 0, "material": "m",
+            "emitter": [{"name": "sphererandom", "instantaneous": 1e30, "rate": 1e30, "distancemax": 100}],
+            "initializer": [{"name": "lifetimerandom", "min": 2, "max": 2}],
+            "operator": [{"name": "alphafade"}], "renderer": [{"name": "sprite"}]});
+        let s = System::new(def, None);
+        let mut run = Run::new(&s, 7);
+        run.advance(&s, 1.0, 30.0);
+        assert!(run.alive.len() <= s.maxcount, "{}", run.alive.len());
+        assert!(!run.alive.is_empty(), "the system still emits");
+    }
 
     #[test]
     fn emits_and_fades() {
