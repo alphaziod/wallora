@@ -2,13 +2,15 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use wallora_formats::Package;
+use wallora_formats::{paths, Package};
 use crate::diagnostics::Resources;
 use std::sync::{Mutex, OnceLock};
 
 pub struct Assets {
     package: Option<Package>,
     dirs: Vec<PathBuf>,
+    /// The wallpaper's own folder: its parent when the wallpaper is a `scene.pkg` file.
+    root: Option<PathBuf>,
     /// Files made up in memory (the scene built for a video wallpaper); looked up first.
     virtual_files: std::collections::HashMap<String, Vec<u8>>,
     /// The scene's own name when it is not `scene.json` (project `file`, e.g. `gifscene.json`):
@@ -30,7 +32,15 @@ impl Assets {
     /// Like `open`, for a scene named `scene_file` (its package: the same name in `.pkg`).
     fn open_scene(wallpaper: impl Into<PathBuf>, scene_file: &str, shared: Option<PathBuf>) -> std::io::Result<Self> {
         let wallpaper = wallpaper.into();
+        // The scene's name comes from the wallpaper's own files: one that leaves the wallpaper
+        // is refused, the standard name is used instead.
+        let scene_file = if paths::is_contained(scene_file) { scene_file } else { "scene.json" };
         let pkg = std::path::Path::new(scene_file).with_extension("pkg");
+        let root = if wallpaper.is_dir() {
+            Some(wallpaper.clone())
+        } else {
+            wallpaper.parent().filter(|p| !p.as_os_str().is_empty()).map(std::path::Path::to_path_buf)
+        };
         let (package, mut dirs) = if wallpaper.is_dir() {
             match Package::open(wallpaper.join(&pkg)) {
                 Ok(p) => (Some(p), vec![]),
@@ -41,7 +51,7 @@ impl Assets {
             (Some(p), vec![])
         };
         dirs.extend(shared);
-        let mut this = Self { package, dirs, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new() };
+        let mut this = Self { package, dirs, root, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new() };
         if let Some(fixed) = this.get(scene_file).and_then(|b| auto_projection(&b)) {
             this.virtual_files.insert(scene_file.to_string(), fixed);
             this.auto_projection = true;
@@ -55,8 +65,10 @@ impl Assets {
         let dir = dir.into();
         let project: Option<wallora_scene::Project> =
             std::fs::read(dir.join("project.json")).ok().and_then(|b| wallora_scene::from_slice(&b).ok());
-        if let Some(p) = project.as_ref().filter(|p| p.kind.eq_ignore_ascii_case("video") && !p.file.is_empty()) {
-            let st = crate::video::Stream::open(dir.join(&p.file)).map_err(std::io::Error::other)?;
+        if let Some(p) = project.as_ref().filter(|p| p.kind.eq_ignore_ascii_case("video") && !p.file.is_empty())
+            && let Some(file) = paths::safe_join(&dir, &p.file)
+        {
+            let st = crate::video::Stream::open(file).map_err(std::io::Error::other)?;
             return Ok(Self::video(&dir, &p.file, st.size(), shared));
         }
         // Scenes are usually scene.json in scene.pkg; older ones name theirs (gifscene.json).
@@ -86,7 +98,7 @@ impl Assets {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string().into_bytes()))
         .collect();
-        Self { package: None, dirs: shared.into_iter().collect(), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new() }
+        Self { package: None, dirs: shared.into_iter().collect(), root: Some(dir.clone()), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new() }
     }
 
     pub fn enable_diagnostics(&self) {
@@ -122,13 +134,19 @@ impl Assets {
         };
         let data = self.virtual_files.get(path).map(|b| Cow::Borrowed(b.as_slice()))
             .or_else(|| self.package.as_ref().and_then(|p| p.get(path)).map(Cow::Borrowed))
-            .or_else(|| self.dirs.iter().find_map(|d| std::fs::read(d.join(path)).ok()).map(Cow::Owned));
+            .or_else(|| self.dirs.iter().find_map(|d| paths::safe_join(d, path).and_then(|p| std::fs::read(p).ok())).map(Cow::Owned));
         if let Some(log) = self.diagnostics.get()
             && matches!(std::path::Path::new(path).extension().and_then(|e| e.to_str()), Some("mdl" | "tex" | "json"))
         {
             log.lock().unwrap().observe(path, data.as_deref());
         }
         data
+    }
+
+    /// Whether a path on disk is inside the wallpaper's folder or inside the folders looked up.
+    pub fn contains(&self, path: &str) -> bool {
+        let Ok(real) = std::fs::canonicalize(path) else { return false };
+        self.root.iter().chain(self.dirs.iter()).any(|root| std::fs::canonicalize(root).is_ok_and(|c| real.starts_with(c)))
     }
 
     pub fn json(&self, path: &str) -> Option<serde_json::Value> {
@@ -162,6 +180,7 @@ impl Assets {
         Self {
             package: None,
             dirs: shared.into_iter().collect(),
+            root: None,
             virtual_files: files.iter().map(|(name, data)| ((*name).into(), data.as_bytes().to_vec())).collect(),
             scene_file: None,
             auto_projection: false,
@@ -172,6 +191,59 @@ impl Assets {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A wallpaper folder with a file in it, and files next to it, outside of it.
+    fn scratch(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("wallora-assets-{name}-{}", std::process::id()));
+        let wallpaper = root.join("wallpaper");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&wallpaper).unwrap();
+        std::fs::write(wallpaper.join("plain.json"), "{}").unwrap();
+        std::fs::write(root.join("outside.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(root.join("outside.json"), wallpaper.join("out.json")).unwrap();
+        (wallpaper, root)
+    }
+
+    #[test]
+    fn a_scene_name_cannot_leave_the_wallpaper() {
+        let (wallpaper, root) = scratch("scene");
+        std::fs::write(wallpaper.join("project.json"), r#"{"type":"scene","file":"../outside.json"}"#).unwrap();
+        let assets = Assets::for_wallpaper(&wallpaper, None).unwrap();
+        assert!(assets.get("scene.json").is_none(), "a scene name that climbs out is refused");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_file_outside_the_wallpaper_is_not_read() {
+        let (wallpaper, root) = scratch("read");
+        let assets = Assets::open(&wallpaper, None).unwrap();
+        assert!(assets.get("/etc/passwd").is_none(), "a path at the root is not read");
+        assert!(assets.get("../outside.json").is_none(), "a path that climbs out is not read");
+        assert!(assets.get("plain.json").is_some(), "the wallpaper's own file is read");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_video_outside_the_wallpaper_is_not_played() {
+        let (wallpaper, root) = scratch("video");
+        std::fs::write(wallpaper.join("project.json"), r#"{"type":"video","file":"../outside.mp4"}"#).unwrap();
+        std::fs::write(root.join("outside.mp4"), "not a video").unwrap();
+        assert!(Assets::for_wallpaper(&wallpaper, None).is_ok(), "a video that leaves the wallpaper is not played");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn contains_follows_the_real_paths() {
+        let (wallpaper, root) = scratch("contains");
+        let assets = Assets::open(&wallpaper, None).unwrap();
+        assert!(assets.contains(&wallpaper.join("plain.json").display().to_string()));
+        assert!(!assets.contains(&root.join("outside.json").display().to_string()));
+        assert!(!assets.contains(&wallpaper.join("out.json").display().to_string()), "a link pointing out is refused");
+        assert!(!assets.contains("/etc/passwd"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn auto_projection_is_twice_the_centred_picture() {
         let s = br#"{"general":{"orthogonalprojection":{"auto":true}},"objects":[{"origin":"240.000 150.000 0.000"}]}"#;

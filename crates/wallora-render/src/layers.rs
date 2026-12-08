@@ -775,7 +775,9 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
             let p = p.to_rgba8();
             Image { width: p.width(), height: p.height(), rgba: p.into_raw(), uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: true }
         })
-    } else if let Some(path) = name.strip_prefix(crate::assets::VIDEO_FILE) {
+    } else if let Some(path) = name.strip_prefix(crate::assets::VIDEO_FILE)
+        && assets.contains(path)
+    {
         // A video file (video wallpapers): streamed when live, one frame otherwise.
         if cache.live {
             match crate::video::Stream::open(path.into()) {
@@ -1304,6 +1306,38 @@ mod regression_tests {
         assert_eq!((cache.images[i].width, cache.images[i].height), (3, 2));
         assert_eq!(&cache.images[i].rgba[..4], &[10, 20, 30, 255]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_video_outside_the_wallpaper_is_not_played() {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("ffmpeg missing, skipped");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("wallora-video-{}", std::process::id()));
+        let wallpaper = root.join("wallpaper");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&wallpaper).unwrap();
+        let outside = root.join("outside.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=32x32:rate=10:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y"])
+            .arg(&outside)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !made {
+            eprintln!("no video encoder, skipped");
+            return;
+        }
+        let inside = wallpaper.join("inside.mp4");
+        std::fs::copy(&outside, &inside).unwrap();
+        let assets = Assets::open(&wallpaper, None).unwrap();
+        let mut cache = Cache::default();
+        let own = format!("{}{}", crate::assets::VIDEO_FILE, inside.display());
+        assert!(load(&mut cache, &assets, &own, 0.0).is_some(), "the wallpaper's own video is played");
+        let foreign = format!("{}{}", crate::assets::VIDEO_FILE, outside.display());
+        assert!(load(&mut cache, &assets, &foreign, 0.0).is_none(), "a video outside the wallpaper is refused");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 mod reader;
 pub mod mdl;
+pub mod paths;
 pub mod pkg;
 pub mod tex;
 

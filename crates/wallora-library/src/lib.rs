@@ -150,7 +150,7 @@ pub fn read_wallpaper(dir: &Path, source: Source) -> Option<Wallpaper> {
     let json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let id = dir.file_name()?.to_string_lossy().into_owned();
     let str_of = |k: &str| json.get(k).and_then(|v| v.as_str()).map(str::to_owned);
-    let preview = str_of("preview").map(|p| dir.join(p)).filter(|p| p.is_file());
+    let preview = str_of("preview").and_then(|p| wallora_formats::paths::safe_join(dir, &p)).filter(|p| p.is_file());
     Some(Wallpaper {
         title: str_of("title").filter(|t| !t.trim().is_empty()).unwrap_or_else(|| id.clone()),
         kind: str_of("type").map(|t| Kind::parse(&t)).unwrap_or(Kind::Unknown),
@@ -338,6 +338,27 @@ mod tests {
         let mature: Vec<&str> = all.iter().filter(|w| w.is_mature()).map(|w| w.id.as_str()).collect();
         assert_eq!(all.len(), 2);
         assert_eq!(mature, ["1"]);
+    }
+
+    #[test]
+    fn a_preview_cannot_point_outside_the_wallpaper() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("wallora-preview-{pid}"));
+        let outside = std::env::temp_dir().join(format!("wallora-preview-outside-{pid}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let project = |preview: &str| {
+            std::fs::write(dir.join("project.json"), format!(r#"{{"title":"A","type":"scene","preview":"{preview}"}}"#)).unwrap();
+            read_wallpaper(&dir, Source::Local).unwrap()
+        };
+        let climbing = format!("../wallora-preview-outside-{pid}/secret.txt");
+        assert!(project(&climbing).preview.is_none(), "a preview that climbs out is refused");
+        assert!(project("/etc/passwd").preview.is_none(), "a preview at the root is refused");
+        std::fs::write(dir.join("preview.jpg"), b"jpg").unwrap();
+        assert!(project("preview.jpg").preview.is_some(), "the wallpaper's own preview is kept");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 
     #[test]
