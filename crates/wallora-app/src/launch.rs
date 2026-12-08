@@ -45,6 +45,9 @@ fn config_base() -> PathBuf {
 fn data_base() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share"))
 }
+fn cache_base() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".cache"))
+}
 
 fn xdg(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(fallback)).join("wallora")
@@ -157,6 +160,20 @@ impl Desktop {
             }
         }
     }
+}
+
+/// What a wallpaper unit is started with: the desktop's own variables, and the app's own config,
+/// data and cache folders — a unit inherits the session's environment otherwise, and read other
+/// folders than the app (the split that kept saved properties from the player).
+fn unit_env(env: &[String]) -> Vec<String> {
+    env.iter()
+        .map(|e| format!("--setenv={e}"))
+        .chain([
+            format!("--setenv=XDG_CONFIG_HOME={}", config_base().display()),
+            format!("--setenv=XDG_DATA_HOME={}", data_base().display()),
+            format!("--setenv=XDG_CACHE_HOME={}", cache_base().display()),
+        ])
+        .collect()
 }
 
 /// One launch at a time: quick clicks in the app started several wallpapers.
@@ -365,11 +382,7 @@ pub fn apply(dir: &Path) -> Result<String, String> {
             // minute for the socket itself, so starts spread far beyond this window.
             .arg("--property=StartLimitIntervalSec=240")
             .arg("--property=StartLimitBurst=10");
-        for e in &env {
-            c.arg(format!("--setenv={e}"));
-        }
-        c.arg(format!("--setenv=XDG_CONFIG_HOME={}", config_base().display()));
-        c.arg(format!("--setenv=XDG_DATA_HOME={}", data_base().display()));
+        c.args(unit_env(&env));
         c.arg(&player).arg(dir);
         if let Some(a) = &assets {
             c.arg("--assets").arg(a);
@@ -510,6 +523,15 @@ mod tests {
         assert!(still_is_ready("GNOME desktop picture: still of the wallpaper (overview)"));
         // The line printed when it failed starts with the same words.
         assert!(!still_is_ready("GNOME desktop picture not set"));
+    }
+
+    #[test]
+    fn a_wallpaper_unit_reads_the_apps_own_folders() {
+        let args = unit_env(&["WALLORA_X=1".to_string()]);
+        assert!(args.contains(&"--setenv=WALLORA_X=1".to_string()), "{args:?}");
+        for var in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+            assert!(args.iter().any(|a| a.starts_with(&format!("--setenv={var}="))), "{var} missing from {args:?}");
+        }
     }
 
     #[test]
