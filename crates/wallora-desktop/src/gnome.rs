@@ -474,6 +474,22 @@ pub fn set_background(root: &Path, bus: &str, b: &Background) -> bool {
         .all(|(k, v)| gsettings(root, Some(bus)).args(["set", BACKGROUND, k, v]).status().is_ok_and(|s| s.success()))
 }
 
+/// Sets only the keys of `b` that differ from `before`: every key GNOME sees change makes it
+/// rebuild its backgrounds, loading the picture again.
+pub fn set_background_from(root: &Path, bus: &str, before: &Background, b: &Background) -> bool {
+    changed_keys(before, b)
+        .iter()
+        .all(|(k, v)| gsettings(root, Some(bus)).args(["set", BACKGROUND, k, v]).status().is_ok_and(|s| s.success()))
+}
+
+fn changed_keys<'a>(before: &Background, b: &'a Background) -> Vec<(&'static str, &'a str)> {
+    [("picture-uri", &before.uri, &b.uri), ("picture-uri-dark", &before.uri_dark, &b.uri_dark), ("picture-options", &before.options, &b.options)]
+        .into_iter()
+        .filter(|(_, old, new)| old != new)
+        .map(|(k, _, new)| (k, new.as_str()))
+        .collect()
+}
+
 fn busctl(bus: &str, args: &[&str]) -> Option<Value> {
     let out = Command::new("busctl").arg(format!("--address={bus}")).arg("--json=short").args(args).output().ok()?;
     if !out.status.success() {
@@ -910,6 +926,15 @@ pub fn native_size(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_keys_that_change_are_set() {
+        let bg = |u: &str, d: &str, o: &str| Background { uri: u.into(), uri_dark: d.into(), options: o.into() };
+        let before = bg("file:///a.png", "file:///a.png", "spanned");
+        assert_eq!(changed_keys(&before, &bg("file:///b.png", "file:///b.png", "spanned")), [("picture-uri", "file:///b.png"), ("picture-uri-dark", "file:///b.png")]);
+        assert!(changed_keys(&before, &before.clone()).is_empty());
+        assert_eq!(changed_keys(&bg("file:///own.jpg", "file:///own-dark.jpg", "zoom"), &bg("file:///b.png", "file:///b.png", "spanned")).len(), 3);
+    }
+
     use super::*;
 
     #[test]

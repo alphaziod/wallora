@@ -955,7 +955,7 @@ fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen, Frame)>, appl
             let json = serde_json::json!({ "picture-uri": before.uri, "picture-uri-dark": before.uri_dark, "picture-options": before.options });
             let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p)).and_then(|_| std::fs::write(&p, json.to_string()));
         }
-    let ok = gnome::set_background(&root, &bus, &gnome::Background { uri: uri.clone(), uri_dark: uri, options: "spanned".into() });
+    let ok = gnome::set_background_from(&root, &bus, &before, &gnome::Background { uri: uri.clone(), uri_dark: uri, options: "spanned".into() });
     if ok {
         // The stills GNOME no longer shows go: the one it showed until now stays, for the
         // background that fades out.

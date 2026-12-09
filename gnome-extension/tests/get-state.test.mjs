@@ -199,6 +199,26 @@ actorOld.destroy();
 assert.deepEqual(state().clones, [{monitor: 0, pid: 4545}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4545}], 'the old window closing changes nothing');
 assert.deepEqual(sources(), [actorSwitch], 'the old copy went with its window');
 
+// GNOME's picture changes (the still of the new wallpaper): GNOME makes a new background and
+// fades the old one out over a second, which showed another picture than the wallpaper. While
+// both show Wallora's window, the old background goes at once.
+const desktop = new BackgroundManager({monitor: 0});
+const oldBg = desktop.backgroundActor;
+oldBg.connect('destroy', () => { oldBg.destroyed = true; });
+desktop._updateBackgroundActor();
+assert.notEqual(desktop.backgroundActor, oldBg, 'the new background is in place');
+assert.equal(oldBg.destroyed, true, 'the old background is gone at once, without its fade');
+assert.equal(desktop.backgroundActor._walloraCopy.sourceWindow.get_pid(), 4545, 'the new background shows the wallpaper');
+desktop.fadeEnds();
+// Without a Wallora window to show, GNOME's own fade is left alone.
+const plain = new BackgroundManager({monitor: 7});
+const plainOld = plain.backgroundActor;
+plainOld.connect('destroy', () => { plainOld.destroyed = true; });
+plain._updateBackgroundActor();
+assert.notEqual(plainOld.destroyed, true, 'a background without Wallora fades out as GNOME does');
+plain.fadeEnds();
+assert.equal(plainOld.destroyed, true, 'and goes when its fade ends');
+
 // The shell animates a new window in, and the end of that effect shows its picture again: a
 // window minimised in the middle of it was drawn over every other window. The effect is ended
 // before the window is minimised, and a minimised window's picture shown again is hidden.

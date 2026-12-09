@@ -94,10 +94,16 @@ async function sample(at) {
     }
 }
 
-// A new Wallora window: the screen is read for the next 6 s (a burst already running goes on).
+// A new Wallora window: the screen is read for the next 6 s.
 export function probeBurst(monitors) {
-    if (!enabled() || burstId)
+    if (!enabled())
         return;
+    if (burstId) {
+        // Another window during a burst: the burst goes on for 6 s from now.
+        started = now();
+        console.log(`Wallora probe ${started} burst extended`);
+        return;
+    }
     started = now();
     console.log(`Wallora probe ${started} burst start`);
     const at = points(monitors);

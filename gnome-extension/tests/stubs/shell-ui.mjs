@@ -10,6 +10,19 @@ class BackgroundManager {
     _createBackgroundActor() {
         return new Actor({monitor: this._monitor});
     }
+    // As GNOME: a new background is made, then put in place of the old, which fades out and is
+    // destroyed when the fade ends (`fadeEnds`).
+    _updateBackgroundActor() {
+        this._newBackgroundActor = this._createBackgroundActor();
+        this._swapBackgroundActor();
+    }
+    _swapBackgroundActor() {
+        const old = this.backgroundActor;
+        this.backgroundActor = this._newBackgroundActor;
+        this._newBackgroundActor = null;
+        old.fading = true;
+        this.fadeEnds = () => { if (!old.destroyed) old.destroy(); };
+    }
 }
 
 export const byName = {

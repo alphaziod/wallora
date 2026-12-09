@@ -201,6 +201,11 @@ class LiveCopy {
     // The window the copy shows (null while Wallora is not started or between two windows),
     // and the screen this background belongs to: GetState reports them, so Wallora can tell
     // when a copy did not follow (the screen then keeps GNOME's own, older picture).
+    // Whether the copy shows a Wallora window now.
+    get live() {
+        return this._clone !== null;
+    }
+
     get sourceWindow() {
         return this._sourceActor ? this._sourceActor.meta_window : null;
     }
@@ -253,10 +258,30 @@ export default class WalloraExtension extends Extension {
             return function () {
                 const bg = original.call(this);
                 const copy = new LiveCopy(bg, findWindowActor, !this._vignette);
+                bg._walloraCopy = copy;
                 self._copies.add(copy);
                 copy._widget.connect('destroy', () => self._copies.delete(copy));
                 copy._widget.connect('button-press-event', (_widget, event) => self._relay(() => self._walloraPress(event)));
                 return bg;
+            };
+        });
+
+        // GNOME's picture changed (Wallora gives it a still of every new wallpaper): GNOME puts a
+        // new background under the old one and fades the old one out over a second. Measured on
+        // the desktop, that fade showed a picture that was not the wallpaper for most of that
+        // second — the old wallpaper coming back after the new one. While Wallora's copy shows
+        // the wallpaper, both backgrounds show the same live window: the old one goes at once,
+        // as GNOME itself does during a screen transition.
+        this._injections.overrideMethod(Background.BackgroundManager.prototype, '_swapBackgroundActor', original => {
+            return function (...args) {
+                const old = this.backgroundActor;
+                const result = original.apply(this, args);
+                if (old && old !== this.backgroundActor && old._walloraCopy?.live && this.backgroundActor?._walloraCopy?.live) {
+                    probeEvent(`old background removed at once, monitor ${this._monitorIndex}`);
+                    old.remove_all_transitions?.();
+                    old.destroy();
+                }
+                return result;
             };
         });
 
