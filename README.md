@@ -139,8 +139,8 @@ Binaries: `wallora-app` (library and settings), `wallora-view` (player, GNOME an
 
 ## Test base (testers)
 
-`tools/download-test-base.sh` downloads the wallpapers used to check the engine (186, 3.2 GB, plus
-53 optional developer picks, 2.9 GB; all rated "Everyone"). It needs a Steam account that owns a Wallpaper Engine licence (Steam requires it; anonymous is
+`tools/download-test-base.sh` downloads the wallpapers used to check the engine (199, 3.4 GB; none
+rated "Mature"). It needs a Steam account that owns a Wallpaper Engine licence (Steam requires it; anonymous is
 refused), but Wallpaper Engine never has to be installed or run: the script also fetches its shared
 files through steamcmd when missing. It installs Valve's steamcmd if missing; your password is typed into steamcmd,
 never into the script. Then pick "Base de test" at the top of the app's library.

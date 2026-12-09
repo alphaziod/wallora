@@ -1,5 +1,5 @@
-# Wallora test base: Workshop id, group (base = engine coverage, dev = developer picks), size in MB, title.
-# Only wallpapers rated "Everyone" by their authors.
+# Wallora test base: Workshop id, group (base), size in MB, title.
+# No wallpaper rated "Mature"; older items have no rating at all.
 1339930969	base	0.2	BMO
 1425503532	base	0.7	Pac-Man
 2947302287	base	0.8	Angled Waves
@@ -186,56 +186,16 @@
 3842352906	base	45.4	Revere碎
 2802243144	base	46.4	冰公主-by Wlop 时间日期已修复 16:9 -music 订阅后点赞，养成好习惯
 3577990983	base	49.9	Chainsaw Man-Reze 蕾塞[4K]
-2453290825	dev	1.4	Arcaea with Audio Visualiser
-2072852244	dev	1.4	Jett Valorant
-2541401344	dev	1.7	Spooky Sadako / SFW /
-3206536070	dev	2.3	Rabbit Hole
-2584940153	dev	2.3	sadako 0 birthday
-2864629992	dev	2.5	miku bunny
-2780672339	dev	2.8	Dead by daylight Sadako 1920x1080
-2060295358	dev	3.5	Valorant Jett [4K]
-2329607781	dev	3.7	Misaka Mikoto - A Certain Scientific Railgun (Dynamic)
-2090671084	dev	3.7	Jett - Valorant
-3277067377	dev	3.8	Hatsune Miku (Muse Dash)
-1792771552	dev	4.0	widow
-2890763800	dev	4.2	花冷え。(HANABIE) Wallpaper from JMetal
-2180255257	dev	4.7	jett
-1513384165	dev	4.8	Doki Doki
-2176578009	dev	7.1	Jett Valorant
-1582821339	dev	7.6	Made In Abyss
-2037047334	dev	8.0	Faputa Made in Abyss
-2767696124	dev	8.2	BABYMETAL Distortion
-2051983581	dev	9.4	Made in abyss
-1307064309	dev	9.8	Monika Doki Doki Literature Club
-2903241954	dev	9.9	【Arcaea/live】咲弥 Saya
-3175116100	dev	12.1	Hatsune Miku
-3005028837	dev	12.5	Hatsune Miku | Vocaloid
-2861917320	dev	15.4	BABYMETAL Starlight
-2863843586	dev	16.8	BABYMETAL
-2169522208	dev	17.5	Jett
-2162187621	dev	17.6	Jett - Valorant
-1443084990	dev	18.0	Made in Abyss with OST
-2329192116	dev	18.1	Kefla wallpaper
-1517617510	dev	20.3	Doki Doki Literature Club - A New Reality
-3195920987	dev	22.4	AREACA
-2976168323	dev	23.0	Sadako Yamamura
-2617070427	dev	27.0	【Arcaea】Monochrome Princess -『polysha』
-2135617895	dev	29.1	Doki Doki Literature Club - Customizable -
-1640661239	dev	32.4	Cyberpunk 2077 [ 1920 x 1080 ] + Music
-2012842032	dev	32.7	Valorant - Jett
-2848007225	dev	44.1	对立与光（Arcaea)
-3071572787	dev	60.0	Sadako at the End of the World
-1355242991	dev	63.5	WidowDance
-3133545620	dev	64.2	Hatsune Miku Muse Dash
-2866727320	dev	86.8	DBD Sadako Cursed Tape
-2938612768	dev	87.7	麻匪 音频识别 Media Player
-3239283236	dev	93.6	Hatsune Miku - Muse Dash
-3168841175	dev	127.0	[MMD] DECO*27 - Rabbit Hole feat. Hatsune Miku
-2947989140	dev	130.8	KOTOKO -INTERNET YAMERO
-3059932557	dev	164.7	【黎明杀机DBD】山村贞子 Sadako·Yamamura
-2672037282	dev	175.2	another jinx
-3162597317	dev	205.3	MuseDash Hatsune Miku
-3178169656	dev	226.5	Rabbit Hole_ Pure Pure_ Extended Version feat
-2992953113	dev	270.1	[Needy Girl Overdose] OMGkawaiiangel-Chan
-1256989285	dev	316.5	Doki Doki 4K VOID
-3191258725	dev	325.1	Deco 27 - Rabbit Hole
+1039919954	base	3.9	Zoro (Black and White)
+1076547860	base	17.7	星空2.0
+1132505365	base	14.0	Anime Landscape
+1160682576	base	15.7	Watching the Universe
+1169486096	base	12.5	Watching the Universe (blue)
+1199910952	base	18.7	Ancient Skull
+3843363207	base	5.3	维琳娜・艾嘉德 / ヴェリナ・エガード / 벨리나 에어기드 / Velina Airgid / Велина Эйргид / Zenless Zone Zero / ZZZ
+3847984400	base	9.6	Cosplay seya-狮砸 镇海-碧蓝航线
+764162681	base	17.3	Jake
+820654165	base	9.4	Water effect 13 (Light sky)
+833227004	base	21.8	星云变换t001
+843532366	base	46.5	Aesthetic City
+973101892	base	15.6	dark blue galexy

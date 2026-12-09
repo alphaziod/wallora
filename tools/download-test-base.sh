@@ -6,8 +6,7 @@
 #   tools/download-test-base.sh --uninstall  removes the downloaded test base
 #   tools/download-test-base.sh --help       this help (does nothing else)
 #
-# Options: --with-dev / --without-dev (developer's picks, asked otherwise), --yes (no questions
-# except the Steam login), --throttle KBIT (download limit in kbit/s, 0 = none),
+# Options: --yes (no questions except the Steam login), --throttle KBIT (download limit in kbit/s, 0 = none),
 # --dir DIR (where to put it; default ~/.local/share/wallora/test-base).
 #
 # The Steam password and Steam Guard code are typed into steamcmd itself (Valve's tool); this script
@@ -53,13 +52,11 @@ sha256_of() { # sha256_of FILE -> the digest on stdout, nothing when no tool can
 	printf '%s\n' "$out"
 }
 
-UNINSTALL=0 YES=0 DEV="" THROTTLE=0
+UNINSTALL=0 YES=0 THROTTLE=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--uninstall) UNINSTALL=1 ;;
 	--yes | -y) YES=1 ;;
-	--with-dev) DEV=1 ;;
-	--without-dev) DEV=0 ;;
 	--throttle) shift; THROTTLE=${1:-0} ;;
 	--dir) shift; DEST=${1:?} ;;
 	--help | -h) sed -n '2,/^set -u/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -119,12 +116,10 @@ fi
 
 say "Wallora — base de test" "Wallora — test base"
 count() { awk -F'\t' -v g="$1" '$2==g' "$LIST" | wc -l; }
-base_n=$(count base); dev_n=$(count dev)
+base_n=$(count base)
 mb() { awk -F'\t' -v g="$1" '$2==g {s+=$3} END {printf "%.1f", s/1000}' "$LIST"; }
-t "Des fonds du Workshop de Wallpaper Engine pour tester Wallora : $base_n fonds de base ($(mb base) Go)," \
-  "Wallpaper Engine Workshop wallpapers to test Wallora: $base_n base wallpapers ($(mb base) GB),"
-t "plus, si tu veux, la sélection du développeur : $dev_n fonds ($(mb dev) Go). Tous classés « Everyone » (pas de NSFW)." \
-  "plus, if you want, the developer's picks: $dev_n wallpapers ($(mb dev) GB). All rated \"Everyone\" (no NSFW)."
+t "Des fonds du Workshop de Wallpaper Engine pour tester Wallora : $base_n fonds ($(mb base) Go). Aucun classé « Mature » (pas de NSFW)." \
+  "Wallpaper Engine Workshop wallpapers to test Wallora: $base_n wallpapers ($(mb base) GB). None rated \"Mature\" (no NSFW)."
 t "Ils iront dans : $DEST" "They go to: $DEST"
 
 say "Ce qu'il faut" "What you need"
@@ -234,10 +229,7 @@ if [ "$found_assets" = 0 ]; then
 fi
 
 # ---- what to download ----
-if [ -z "$DEV" ]; then
-	if ask "Ajouter aussi la sélection du développeur ($dev_n fonds, $(mb dev) Go) ?" "Also add the developer's picks ($dev_n wallpapers, $(mb dev) GB)?" o; then DEV=1; else DEV=0; fi
-fi
-groups="base"; [ "$DEV" = 1 ] && groups="base dev"
+groups="base"
 mapfile -t TODO < <(awk -F'\t' -v g=" $groups " '!/^#/ && index(g, " " $2 " ") {print $1 "\t" $4}' "$LIST" | head -n "${WALLORA_TEST_LIMIT:-100000}")
 WANT=()
 declare -A TITLE
