@@ -155,11 +155,14 @@ impl WorkshopPage {
 /// picture servers. Anything else (another site, another scheme, a local path) is refused: the
 /// address comes from the Workshop, not from the user.
 pub fn preview_address(url: &str) -> Option<String> {
-    let rest = url.trim().strip_prefix("https://")?;
+    let url = url.trim();
+    // The scheme is compared without its case (a server may answer `HTTPS://…`) and given
+    // back in lowercase, the way every client reads it.
+    let rest = url.get(8..).filter(|_| url[..8].eq_ignore_ascii_case("https://"))?;
     let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
     let known = ["steamusercontent.com", "steamuserimages-a.akamaihd.net", "steamstatic.com", "steamcommunity.com"];
     let trusted = !host.contains(['@', ':']) && known.iter().any(|k| host == *k || host.ends_with(&format!(".{k}")));
-    (trusted && url.len() < 2000 && !url.contains(char::is_whitespace)).then(|| url.trim().to_owned())
+    (trusted && url.len() < 2000 && !url.contains(char::is_whitespace)).then(|| format!("https://{rest}"))
 }
 
 // ---------- steamcmd ----------
@@ -449,6 +452,17 @@ mod tests {
         assert_eq!(WorkshopPage::parse("").pages(), 1);
         assert_eq!(WorkshopPage { total: 50, items: vec![] }.pages(), 1);
         assert_eq!(WorkshopPage { total: 51, items: vec![] }.pages(), 2);
+    }
+
+    /// The scheme is compared without its case: a server may answer `HTTPS://…`, and the
+    /// address given back is the one every client reads.
+    #[test]
+    fn a_scheme_in_capital_letters_is_still_https() {
+        assert_eq!(preview_address("HTTPS://images.steamusercontent.com/ugc/1/A/").as_deref(), Some("https://images.steamusercontent.com/ugc/1/A/"));
+        assert_eq!(preview_address("Https://cdn.akamai.steamstatic.com/x.jpg").as_deref(), Some("https://cdn.akamai.steamstatic.com/x.jpg"));
+        // Another scheme, in capital letters or not, is not https.
+        assert!(preview_address("HTTP://images.steamusercontent.com/ugc/1/A/").is_none());
+        assert!(preview_address("https:/images.steamusercontent.com/").is_none());
     }
 
     #[test]
