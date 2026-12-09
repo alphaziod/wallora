@@ -3369,6 +3369,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "wallora-engine"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "libc",
+ "pollster",
+ "raw-window-handle",
+ "regex",
+ "serde_json",
+ "smithay-client-toolkit 0.21.1",
+ "wallora-audio",
+ "wallora-desktop",
+ "wallora-library",
+ "wallora-render",
+ "wallora-report",
+ "wallora-scene",
+ "wallora-script",
+ "wayland-client",
+ "wgpu",
+ "winit",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "wallora-formats"
 version = "0.1.0"
 dependencies = [

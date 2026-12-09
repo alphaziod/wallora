@@ -31,6 +31,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+#[path = "sounds.rs"]
 mod sounds;
 
 struct Wallpaper {
@@ -1538,7 +1539,7 @@ fn audio_source(args: &[String]) -> Option<Option<PathBuf>> {
     Some(args.iter().position(|a| a == "--audio").and_then(|i| args.get(i + 1)).map(PathBuf::from))
 }
 
-fn main() {
+pub fn main() {
     T0.get_or_init(Instant::now);
     // For launchers: exit status 0 when the Wallora GNOME extension answers.
     if std::env::args().any(|a| a == "--has-gnome-extension") {

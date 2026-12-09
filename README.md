@@ -160,6 +160,7 @@ never into the script. Then pick "Base de test" at the top of the app's library.
 | `wallora-library` | Wallpaper library (Steam, Wallora, local folders) |
 | `wallora-app` | GTK 4 / libadwaita application |
 | `wallora-view`, `wallora-wayland` | Players |
+| `wallora-engine` | The players and diagnostic tools as one program (for the AppImage) |
 
 ## Built with AI
 

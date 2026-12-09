@@ -10,7 +10,9 @@
 //! GameMode), unless --no-pause. The wallpaper's properties set in the app are read at start and
 //! followed while it plays.
 
+#[path = "sounds.rs"]
 mod sounds;
+#[path = "wallpapers.rs"]
 mod wallpapers;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
@@ -820,7 +822,7 @@ smithay_client_toolkit::delegate_dispatch2!(State);
 wayland_client::delegate_noop!(State: ignore WpViewporter);
 wayland_client::delegate_noop!(State: ignore WpViewport);
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {

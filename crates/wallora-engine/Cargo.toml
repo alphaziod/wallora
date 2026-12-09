@@ -1,0 +1,33 @@
+[package]
+name = "wallora-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The five programs that draw wallpapers (wallora-view, wallora-wayland, wallora-play,
+# wallora-report, wallora-snapshot) built as one: each embeds the V8 JavaScript engine (~60 MB),
+# five copies made the AppImage 310 MB unpacked. Their own sources, unchanged, are the modules
+# of this program, which runs the one it is called as (see src/main.rs).
+[[bin]]
+name = "wallora-engine"
+path = "src/main.rs"
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
+libc = "0.2"
+pollster = "1.0.3"
+raw-window-handle = "0.6"
+regex = "1"
+serde_json = "1.0.154"
+smithay-client-toolkit = "0.21.1"
+wallora-audio = { version = "0.1.0", path = "../wallora-audio" }
+wallora-desktop = { version = "0.1.0", path = "../wallora-desktop" }
+wallora-library = { version = "0.1.0", path = "../wallora-library" }
+wallora-render = { version = "0.1.0", path = "../wallora-render" }
+wallora-report = { version = "0.1.0", path = "../wallora-report" }
+wallora-scene = { version = "0.1.0", path = "../wallora-scene" }
+wallora-script = { version = "0.1.0", path = "../wallora-script" }
+wayland-client = { version = "0.31.15", features = ["system"] }
+wgpu = "30.0.2"
+winit = "0.30"
+x11rb = { version = "0.14.0", features = ["randr"] }
