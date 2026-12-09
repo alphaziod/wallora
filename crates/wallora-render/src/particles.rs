@@ -8,6 +8,11 @@
 
 use serde_json::Value as Json;
 
+/// The emitters a particle system may have: the corpus never has more than one per system (324
+/// systems measured), so the cap is generous and only stops a hostile file from multiplying the
+/// work of every step.
+const MAX_EMITTERS: usize = 16;
+
 /// One sprite to draw: corners in scene pixels (y up), texture region, colour with alpha.
 #[derive(Debug, Clone, Copy)]
 pub struct Sprite {
@@ -155,6 +160,10 @@ impl System {
                 }),
             }
         }
+        // A file can ask for as many emitters as it wants, and the work of a step grows with
+        // them: the count is capped (the corpus never has more than one emitter per system, so no
+        // wallpaper of it is touched).
+        emitters.truncate(MAX_EMITTERS);
         let color_override = overrides.and_then(|ov| ov.get("colorn")).map(|c| vec3(Some(c), [1.0; 3]));
         Self {
             maxcount: ((num(def.get("maxcount"), 100.0) * o("count", 1.0)).round().max(0.0) as usize).min(20_000),
@@ -606,11 +615,17 @@ impl Run {
                 }
                 self.acc[ei] = capped_acc(self.acc[ei] + rate * system.rate_mul * dt, system.maxcount);
                 while self.acc[ei] >= 1.0 {
-                    self.acc[ei] -= 1.0;
-                    if self.alive.len() < system.maxcount {
-                        let p = system.spawn(&mut self.rng, e);
-                        self.alive.push(p);
+                    // The system is full: the spawns that are left could not have happened anyway,
+                    // so the loop stops here instead of spinning through the whole cap once per
+                    // emitter and per step. The accumulator is emptied, as the loop that ran it
+                    // to the end did.
+                    if self.alive.len() >= system.maxcount {
+                        self.acc[ei] = 0.0;
+                        break;
                     }
+                    self.acc[ei] -= 1.0;
+                    let p = system.spawn(&mut self.rng, e);
+                    self.alive.push(p);
                 }
             }
             let t = self.t;
@@ -659,6 +674,7 @@ fn curl(x: f32, y: f32, t: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_number_that_is_not_a_number_falls_back() {
@@ -711,5 +727,40 @@ mod tests {
         assert!(p.iter().all(|q| (q.pos[0] * q.pos[0] + q.pos[1] * q.pos[1]).sqrt() <= 100.01 + 1.0));
         let sprites = s.sprites(1.0, 7, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0, &[], &[]);
         assert_eq!(sprites.len(), p.len());
+    }
+
+    /// A file can ask for as many emitters as it wants, and the work of a step grows with them:
+    /// the count is capped.
+    #[test]
+    fn a_system_keeps_only_a_handful_of_emitters() {
+        let mut em = Vec::new();
+        for i in 0..100 {
+            em.push(json!({"name": "sphererandom", "rate": 5, "distancemax": 100, "id": i}));
+        }
+        let def = json!({"maxcount": 100, "starttime": 0, "material": "m", "emitter": em,
+            "initializer": [{"name": "lifetimerandom", "min": 2, "max": 2}],
+            "operator": [{"name": "alphafade"}], "renderer": [{"name": "sprite"}]});
+        let s = System::new(def, None);
+        assert!(s.emitters.len() <= MAX_EMITTERS, "{} emitters", s.emitters.len());
+    }
+
+    /// A hostile system (an absurd rate and an absurd start delay) must not spend its first
+    /// frame spinning through the cap: the emitters are capped and the spawn loop stops as soon
+    /// as the system is full. Before the cap and the early exit, this first frame took 590 ms.
+    #[test]
+    fn a_hostile_system_warms_up_in_no_time() {
+        let mut em = Vec::new();
+        for i in 0..100 {
+            em.push(json!({"name": "sphererandom", "rate": 1e9, "instantaneous": 0, "distancemax": 100, "id": i}));
+        }
+        let def = json!({"starttime": 1e9, "material": "m", "emitter": em,
+            "initializer": [{"name": "lifetimerandom", "min": 1, "max": 1}],
+            "operator": [{"name": "alphafade"}], "renderer": [{"name": "sprite"}]});
+        let s = System::new(def, None);
+        let mut run = Run::new(&s, 7);
+        let start = Instant::now();
+        run.advance(&s, s.starttime, 30.0);
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(100), "the first frame took {elapsed:?}");
     }
 }
