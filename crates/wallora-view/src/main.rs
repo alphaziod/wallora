@@ -230,6 +230,44 @@ fn surface_error(e: wgpu::CreateSurfaceError) -> String {
     if e.contains("any enabled backend") { format!("{}: {e}", wallora_render::gpu::NO_ADAPTER) } else { e }
 }
 
+/// Whether the player's display accepts a connection: the X server of `$DISPLAY` with the
+/// key of `$XAUTHORITY` (a server that refuses the key is not ready yet), or GNOME's Wayland
+/// socket with the extension.
+fn display_answers(gnome_ext: bool) -> bool {
+    if gnome_ext {
+        let Some(name) = std::env::var_os("WAYLAND_DISPLAY").filter(|n| !n.is_empty()) else { return false };
+        let path = PathBuf::from(&name);
+        let path = if path.is_absolute() { path } else { std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default().join(path) };
+        std::os::unix::net::UnixStream::connect(path).is_ok()
+    } else {
+        wallora_desktop::X11Windows::connect(None).is_some()
+    }
+}
+
+/// Waits until the display answers, looking every half second, at most `cap`. Says once that
+/// it waits, and how long it waited when the display came.
+fn wait_for_display(gnome_ext: bool, cap: Duration) -> bool {
+    const STEP: Duration = Duration::from_millis(500);
+    let t0 = Instant::now();
+    let mut said = false;
+    loop {
+        if display_answers(gnome_ext) {
+            if said {
+                println!("display there after {:.1} s", t0.elapsed().as_secs_f32());
+            }
+            return true;
+        }
+        if t0.elapsed() >= cap {
+            return false;
+        }
+        if !said {
+            println!("display absent or not ready; looking again every 0.5 s for {} s (the restart will try again)", cap.as_secs());
+            said = true;
+        }
+        std::thread::sleep(STEP);
+    }
+}
+
 fn first_frame_line(elapsed: Duration, token: Option<&str>) -> String {
     format!("[{:.2} s] first frame on screen (that frame took {:.2} s){}", since_start(), elapsed.as_secs_f32(), wallora_desktop::marker::suffix_of(token))
 }
@@ -1576,6 +1614,13 @@ pub fn main() {
     // then fail: systemd's restart brings a fresh process, which connects once the socket
     // is back. `WALLORA_COMPOSITOR_WAIT` caps the wait, in seconds (tests).
     let cap: u64 = std::env::var("WALLORA_COMPOSITOR_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    // The display is looked at every half second before the event loop is built: when a
+    // session ends, the restarted player meets no X server, or the new one before its key is
+    // written, and must start the moment it answers, not a whole wait later.
+    if desktop && !wait_for_display(gnome_ext, Duration::from_secs(cap)) {
+        eprintln!("no compositor after {cap} s of waiting");
+        std::process::exit(1);
+    }
     let mut builder = EventLoop::builder();
     // The desktop window type exists only under X11 (Xwayland under GNOME).
     #[cfg(target_os = "linux")]
@@ -1589,9 +1634,9 @@ pub fn main() {
     let el = match builder.build() {
         Ok(el) => el,
         Err(error) => {
-            println!("compositor absent: {error}; waiting {cap} s before giving up (the restart will try again)");
-            std::thread::sleep(Duration::from_secs(cap));
-            eprintln!("no compositor after {cap} s of waiting");
+            // The display answered a moment ago: a short pause, and the restart tries again.
+            eprintln!("compositor absent: {error}; the restart will try again");
+            std::thread::sleep(Duration::from_secs(2));
             std::process::exit(1);
         }
     };
