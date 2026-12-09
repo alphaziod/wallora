@@ -176,8 +176,9 @@ struct Framing {
     connector: String,
     /// The view: the live wallpaper, and the zone the screen shows.
     view: Rc<FramingView>,
-    /// The timer that waits for the size of the wallpaper's picture.
-    tick: RefCell<Option<glib::SourceId>>,
+    /// The timer that waits for the size of the wallpaper's picture; None once it has
+    /// stopped (removing a stopped timer aborts).
+    tick: Rc<RefCell<Option<glib::SourceId>>>,
     /// The window it is shown in.
     dialog: adw::Dialog,
 }
@@ -515,13 +516,15 @@ impl Inner {
             });
         }
 
-        let framing = Rc::new(Framing { connector, view: view.clone(), tick: RefCell::new(None), dialog: dialog.clone() });
+        let framing = Rc::new(Framing { connector, view: view.clone(), tick: Rc::default(), dialog: dialog.clone() });
         // The size of the wallpaper's picture, once the preview has answered.
         {
-            let (view, subtitle) = (view.clone(), subtitle.clone());
+            let (view, subtitle, tick) = (view.clone(), subtitle.clone(), framing.tick.clone());
             let id = glib::timeout_add_local(Duration::from_millis(250), move || match view.picture() {
                 Some((w, h)) => {
                     subtitle.set_label(&format!("{} Le fond fait {w} × {h} px.", subtitle.label()));
+                    // The timer ends here: nobody may remove it any more.
+                    tick.borrow_mut().take();
                     glib::ControlFlow::Break
                 }
                 None => glib::ControlFlow::Continue,
