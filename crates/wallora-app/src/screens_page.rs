@@ -1,20 +1,19 @@
-//! The « Écrans » page: the screens of the desktop, and what each one shows.
+//! The bar of the screens, above the library: which screen a wallpaper is applied to.
 //!
-//! Every screen has a card of its own: its connector, its true pixels, its orientation and
-//! where it is. The wallpaper it shows is picked here, for one screen at a time, and is
-//! written to `~/.config/wallora/screens.json` — the file the players read. The setup of
-//! a screen that is not plugged in is kept: plugging it back in gives it its wallpaper
-//! again.
+//! « Tous » applies a wallpaper to every screen; a screen's own button applies it to that
+//! screen alone. What each screen shows is written to `~/.config/wallora/screens.json` — the
+//! file the players read, live. The setup of a screen that is not plugged in is kept:
+//! plugging it back in gives it its wallpaper again. « Cadrer… » chooses the part of the
+//! wallpaper a screen shows; a vertical screen asks for it as soon as a wallpaper is applied
+//! to it.
 //!
-//! What the page knows of the screens and of what they show is the `Sheet`: it holds no
+//! What the bar knows of the screens and of what they show is the `Sheet`: it holds no
 //! widget, so that it can be tried without a window. The widgets only show it, and tell it
 //! what the user chose.
 
 use adw::prelude::*;
-use gtk::gio;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -25,23 +24,17 @@ use wallora_scene::framing::Frame;
 use crate::framing::FramingView;
 use crate::screens;
 
-/// What the page needs from the application.
+/// What the bar needs from the application.
 #[derive(Clone)]
 pub struct Hooks {
-    /// The window the dialogs belong to.
+    /// The window the framing is shown over.
     pub window: adw::ApplicationWindow,
     /// Says something in the bottom bar.
     pub say: Rc<dyn Fn(String)>,
     /// The wallpapers of the library: their title and their folder.
     pub library: Rc<dyn Fn() -> Vec<(String, PathBuf)>>,
-}
-
-/// The « Écrans » page.
-pub struct Page {
-    /// The widget to put in the window's stack.
-    pub widget: gtk::Widget,
-    /// Reads the file again and shows what is there.
-    pub refresh: Rc<dyn Fn()>,
+    /// The screen the library applies to changed (None: every screen).
+    pub target_changed: Rc<dyn Fn(Option<String>)>,
 }
 
 // ---------- what the page knows, without any widget ----------
@@ -142,34 +135,34 @@ fn trouble(path: &Path) -> Option<String> {
     }
 }
 
-// ---------- the page ----------
+// ---------- the bar ----------
 
-/// What the page knows of the screens themselves.
+/// What the bar knows of the screens themselves.
 struct State {
     /// The screens of the desktop, as they were last read.
     screens: Vec<Screen>,
-    /// The watcher of the screens: it lives here, so that it lives as long as the page.
+    /// The watcher of the screens: it lives here, so that it lives as long as the bar.
     watcher: Option<screens::Watcher>,
 }
 
-/// The page itself.
+/// The bar itself.
 struct Inner {
-    /// The widget of the page.
-    widget: gtk::Widget,
-    /// The cards, one per screen.
-    cards: gtk::Box,
-    /// What is shown when no screen is there.
-    empty: gtk::Widget,
-    /// The line that says how many screens there are.
-    summary: gtk::Label,
-    /// What the page needs from the application.
+    /// The buttons of the screens: « Tous », then one per screen.
+    buttons: gtk::Box,
+    /// What the chosen screen is, and what it shows.
+    details: gtk::Label,
+    /// Opens the framing of the chosen screen.
+    framing_button: gtk::Button,
+    /// What the bar needs from the application.
     hooks: Hooks,
     /// What each screen shows, and the file it is written to.
     sheet: RefCell<Sheet>,
     /// The screens of the desktop.
     state: RefCell<State>,
-    /// The framing window of each screen, when it is open.
-    framing: RefCell<HashMap<String, Rc<Framing>>>,
+    /// The screen the library applies to: None for every screen.
+    target: RefCell<Option<String>>,
+    /// The framing window, when it is open.
+    framing: RefCell<Option<Rc<Framing>>>,
     /// The wallpaper Wallora was started with: the one a screen without a setup shows.
     default: RefCell<Option<PathBuf>>,
     /// The setups are written a moment after the last change: the pointer moves faster
@@ -179,89 +172,121 @@ struct Inner {
 
 /// The framing window of a screen.
 struct Framing {
-    /// The window itself.
-    window: adw::Window,
+    /// The screen it frames.
+    connector: String,
     /// The view: the live wallpaper, and the zone the screen shows.
     view: Rc<FramingView>,
     /// The timer that waits for the size of the wallpaper's picture.
     tick: RefCell<Option<glib::SourceId>>,
+    /// The window it is shown in.
+    dialog: adw::Dialog,
 }
 
-/// What a screen may show.
-#[derive(Clone, Debug, PartialEq)]
-enum Choice {
-    /// The wallpaper Wallora was started with.
-    Current,
-    /// A wallpaper of the library, or a folder of the user's own.
-    Wallpaper(PathBuf),
-    /// Another folder, to be picked.
-    Pick,
-}
-
-/// Builds the page.
-pub fn page(hooks: Hooks) -> Page {
+/// Builds the bar.
+pub fn bar(hooks: Hooks) -> ScreenBar {
     let sheet = Sheet::open(screens::setups_path());
-    let cards = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-    let summary = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label", "caption"]).build();
-    let empty: gtk::Widget = adw::StatusPage::builder()
-        .icon_name("video-display-symbolic")
-        .title("Aucun écran détecté")
-        .description("Branche un écran : il apparaît ici avec le fond qu'il montre. Les réglages des écrans déjà connus sont gardés.")
-        .vexpand(true)
-        .build()
-        .upcast();
-    let column = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    column.append(&summary);
-    column.append(&cards);
-    column.append(&empty);
-    let clamp = adw::Clamp::builder().maximum_size(880).child(&column).build();
-    let widget = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&clamp).build();
+    let buttons = gtk::Box::builder().css_classes(["linked"]).build();
+    let details = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["dim-label", "caption"]).build();
+    let framing_button = gtk::Button::builder().label("Cadrer…").tooltip_text("Choisir la partie du fond que cet écran montre").visible(false).build();
+    let widget = gtk::Box::builder().spacing(10).margin_top(8).margin_start(12).margin_end(12).css_classes(["wallora-screens"]).build();
+    widget.append(&gtk::Label::builder().label("Écran").css_classes(["dim-label"]).build());
+    widget.append(&buttons);
+    widget.append(&details);
+    widget.append(&framing_button);
     let inner = Rc::new(Inner {
-        widget: widget.clone().upcast(),
-        cards,
-        empty,
-        summary,
+        buttons,
+        details,
+        framing_button: framing_button.clone(),
         hooks,
         sheet: RefCell::new(sheet),
         state: RefCell::new(State { screens: Vec::new(), watcher: None }),
-        framing: RefCell::new(HashMap::new()),
+        target: RefCell::new(None),
+        framing: RefCell::new(None),
         default: RefCell::new(crate::launch::playing()),
         pending: Cell::new(None),
     });
+    {
+        let inner = inner.clone();
+        framing_button.connect_clicked(move |_| {
+            if let Some(screen) = inner.framing_screen() {
+                inner.open_framing(&screen, None);
+            }
+        });
+    }
     // The screens of the desktop, and the way their changes are noticed.
     let watcher = screens::Watcher::new({
         let inner = inner.clone();
         move |now, diff| inner.screens_changed(now, diff)
     });
-    inner.state.borrow_mut().watcher = watcher;
+    let first = watcher.as_ref().map(|w| w.screens()).unwrap_or_default();
+    {
+        let mut state = inner.state.borrow_mut();
+        state.screens = first;
+        state.watcher = watcher;
+    }
     inner.rebuild();
-    let refresh: Rc<dyn Fn()> = {
-        let inner = inner.clone();
-        Rc::new(move || inner.refresh())
-    };
-    Page { widget: inner.widget.clone(), refresh }
+    ScreenBar { widget: widget.upcast(), inner }
+}
+
+/// The bar of the screens, above the library: which screen the library applies to.
+pub struct ScreenBar {
+    /// The widget to put above the grid.
+    pub widget: gtk::Widget,
+    inner: Rc<Inner>,
+}
+
+impl ScreenBar {
+    /// The screen the library applies to: None for every screen.
+    pub fn target(&self) -> Option<String> {
+        self.inner.target.borrow().clone()
+    }
+
+    /// Gives the chosen screen `folder`, and writes it to the file the players read.
+    pub fn apply_here(&self, connector: &str, folder: &Path) -> Result<(), String> {
+        let outcome = self.inner.sheet.borrow_mut().choose(connector, Some(folder.to_path_buf()));
+        self.inner.show_details();
+        outcome
+    }
+
+    /// Every screen shows the wallpaper applied to them all: the wallpapers of their own are
+    /// forgotten (their framing is kept).
+    pub fn apply_everywhere(&self) -> Result<(), String> {
+        let connectors: Vec<String> = self.inner.sheet.borrow().setups.screens.iter().filter(|(_, s)| s.wallpaper.is_some()).map(|(c, _)| c.clone()).collect();
+        if connectors.is_empty() {
+            return Ok(());
+        }
+        let mut sheet = self.inner.sheet.borrow_mut();
+        for connector in &connectors {
+            screens::set_wallpaper(&mut sheet.setups, connector, None)?;
+        }
+        sheet.write()
+    }
+
+    /// After `folder` was applied to `target` (None: every screen): a vertical screen that
+    /// shows it asks at once which part of it to show — a horizontal wallpaper only fills it
+    /// cut. The first such screen asks; the others keep their framing, and « Cadrer… » is there.
+    pub fn ask_framing(&self, target: Option<&str>, folder: &Path) {
+        let screens = self.inner.state.borrow().screens.clone();
+        let asked = screens.into_iter().find(|s| s.orientation == Orientation::Portrait && target.is_none_or(|t| t == s.connector));
+        if let Some(screen) = asked {
+            self.inner.open_framing(&screen, Some(folder.to_path_buf()));
+        }
+    }
+
+    /// Reads the file and the screens again (a wallpaper was applied, or stopped).
+    pub fn refresh(&self) {
+        let inner = &self.inner;
+        inner.sheet.borrow_mut().reread();
+        *inner.default.borrow_mut() = crate::launch::playing();
+        let screens = inner.state.borrow().watcher.as_ref().map(|w| w.screens());
+        if let Some(screens) = screens {
+            inner.state.borrow_mut().screens = screens;
+        }
+        inner.rebuild();
+    }
 }
 
 impl Inner {
-    /// Reads the file again and shows what is there.
-    fn refresh(self: &Rc<Self>) {
-        self.sheet.borrow_mut().reread();
-        *self.default.borrow_mut() = crate::launch::playing();
-        // The screens are read again: one may have been plugged in, or taken away.
-        let screens = self.state.borrow().watcher.as_ref().map(|w| w.screens());
-        if let Some(screens) = screens {
-            self.state.borrow_mut().screens = screens;
-        }
-        self.rebuild();
-    }
-
     /// The framing of a screen changed: it is written to the file the players read.
     fn frame_changed(self: &Rc<Self>, connector: &str, frame: Frame) {
         if self.sheet.borrow_mut().frame_changed(connector, frame) {
@@ -313,249 +338,237 @@ impl Inner {
         }
     }
 
-    /// Rebuilds the cards: the screens changed, or the setup of one of them did. What has to
-    /// be said about them is said in the bottom bar.
+    /// Rebuilds the buttons: the screens changed. A chosen screen that went away gives the
+    /// choice back to every screen.
     fn rebuild(self: &Rc<Self>) {
         let (all, setups, file) = {
             let state = self.state.borrow();
             let sheet = self.sheet.borrow();
             (state.screens.clone(), sheet.setups.clone(), sheet.trouble.clone())
         };
-        // The line that says how many screens there are.
-        self.summary.set_label(&summary_of(&all));
-        self.empty.set_visible(all.is_empty());
-        self.cards.set_visible(!all.is_empty());
-        // The cards.
-        while let Some(child) = self.cards.first_child() {
-            self.cards.remove(&child);
+        if self.target.borrow().as_ref().is_some_and(|t| !all.iter().any(|s| &s.connector == t)) {
+            *self.target.borrow_mut() = None;
+            (self.hooks.target_changed)(None);
         }
-        for screen in &all {
-            let setup = setups.get(&screen.connector);
-            self.cards.append(&card(screen, &all, setup, self));
+        while let Some(child) = self.buttons.first_child() {
+            self.buttons.remove(&child);
         }
+        let target = self.target.borrow().clone();
+        let everywhere = gtk::ToggleButton::builder().label("Tous").tooltip_text(format!("Appliquer le fond sur tous les écrans — {}", summary_of(&all))).active(target.is_none()).build();
+        {
+            let inner = self.clone();
+            everywhere.connect_toggled(move |b| {
+                if b.is_active() {
+                    inner.choose_target(None);
+                }
+            });
+        }
+        self.buttons.append(&everywhere);
+        // One screen alone: « Tous » is that screen, there is nothing to choose.
+        self.buttons.set_visible(all.len() > 1);
+        for (i, screen) in all.iter().enumerate() {
+            let button = gtk::ToggleButton::builder()
+                .child(&screen_glyph(i + 1, screen))
+                .tooltip_text(format!("{} · {}", screen_title(screen), details_of(screen, &all)))
+                .active(target.as_deref() == Some(screen.connector.as_str()))
+                .group(&everywhere)
+                .build();
+            {
+                let (inner, connector) = (self.clone(), screen.connector.clone());
+                button.connect_toggled(move |b| {
+                    if b.is_active() {
+                        inner.choose_target(Some(connector.clone()));
+                    }
+                });
+            }
+            self.buttons.append(&button);
+        }
+        self.show_details();
         let said = notices(&all, &setups, file.as_deref());
         if !said.is_empty() {
             (self.hooks.say)(said.join(" "));
         }
     }
-}
 
-/// The card of one screen: what it is, and what it shows.
-fn card(screen: &Screen, all: &[Screen], setup: Option<&Setup>, inner: &Rc<Inner>) -> gtk::Widget {
-    let box_ = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["wallora-panel"]).build();
-
-    // The name of the screen, and how it is laid out.
-    let head = gtk::Box::builder().spacing(8).build();
-    head.append(&gtk::Label::builder().label(screen_title(screen)).hexpand(true).xalign(0.0).css_classes(["title-4"]).build());
-    if screen.primary {
-        head.append(&gtk::Label::builder().label("principal").css_classes(["dim-label", "caption"]).build());
-    }
-    head.append(&gtk::Label::builder().label(orientation_label(screen.orientation)).css_classes(["dim-label", "caption"]).build());
-    box_.append(&head);
-
-    // What the screen is: its true pixels, its scale, its rate and where it is.
-    box_.append(&gtk::Label::builder().label(details_of(screen, all)).xalign(0.0).wrap(true).css_classes(["dim-label", "caption"]).build());
-
-    // What the screen shows.
-    let row = gtk::Box::builder().spacing(8).build();
-    row.append(&gtk::Label::builder().label("Fond").css_classes(["dim-label", "caption"]).build());
-    let (choice, entries, at) = wallpaper_choice(setup, inner);
-    choice.set_hexpand(true);
-    row.append(&choice);
-    // The framing of the screen: the part of the wallpaper it shows. A vertical screen
-    // shows a strip of a horizontal wallpaper: there, the framing is what makes it right.
-    let vertical = screen.orientation == Orientation::Portrait;
-    let classes: Vec<&str> = if vertical { vec!["suggested-action", "pill"] } else { vec!["flat"] };
-    let framing = gtk::Button::builder().label("Cadrer…").tooltip_text("Choisir la partie du fond que cet écran montre").css_classes(classes).build();
-    {
-        let (inner, screen) = (inner.clone(), screen.clone());
-        framing.connect_clicked(move |_| open_framing(&inner, &screen));
-    }
-    row.append(&framing);
-    box_.append(&row);
-
-    // What the framing is, and why it matters on a vertical screen.
-    let frame = setup.map_or(Frame::CENTRED, |s| s.frame);
-    let hint = if vertical {
-        format!("Écran vertical : le fond est recadré pour remplir l'écran. {}", frame_label(frame))
-    } else if !frame.is_centred() {
-        frame_label(frame)
-    } else {
-        String::new()
-    };
-    if !hint.is_empty() {
-        box_.append(&gtk::Label::builder().label(hint).xalign(0.0).wrap(true).css_classes(["dim-label", "caption"]).build());
+    /// The library now applies to `target` (None: every screen).
+    fn choose_target(self: &Rc<Self>, target: Option<String>) {
+        if *self.target.borrow() == target {
+            return;
+        }
+        *self.target.borrow_mut() = target.clone();
+        self.show_details();
+        (self.hooks.target_changed)(target);
     }
 
-    // The choice is the user's: what it does is written to the file.
-    {
-        let busy = Rc::new(Cell::new(false));
-        let previous = Rc::new(Cell::new(at));
-        let (inner, connector, entries) = (inner.clone(), screen.connector.clone(), entries);
-        choice.connect_selected_notify(move |drop| {
-            if busy.get() {
+    /// What the chosen screen is and what it shows, and the framing button for it.
+    fn show_details(self: &Rc<Self>) {
+        let all = self.state.borrow().screens.clone();
+        let target = self.target.borrow().clone();
+        let library = (self.hooks.library)();
+        let started_with = self.default.borrow().clone();
+        let sheet = self.sheet.borrow();
+        let screen = target.as_ref().and_then(|t| all.iter().find(|s| &s.connector == t));
+        match screen {
+            Some(screen) => {
+                let shows = sheet.setups.get(&screen.connector).and_then(|s| s.wallpaper.clone()).or(started_with);
+                let mut text = format!("{} · {} · {}", screen_title(screen), orientation_label(screen.orientation), details_of(screen, &all));
+                if let Some(folder) = shows {
+                    text.push_str(&format!(" · montre « {} »", title_of(&library, &folder)));
+                }
+                self.details.set_label(&text);
+                let vertical = screen.orientation == Orientation::Portrait;
+                self.framing_button.set_visible(true);
+                if vertical {
+                    self.framing_button.add_css_class("suggested-action");
+                } else {
+                    self.framing_button.remove_css_class("suggested-action");
+                }
+                let frame = sheet.frame(&screen.connector);
+                self.framing_button.set_tooltip_text(Some(&format!("Choisir la partie du fond que {} montre. {}", screen_title(screen), frame_label(frame))));
+            }
+            None => {
+                let text = match all.len() {
+                    0 => String::new(),
+                    1 => format!("{} · {}", screen_title(&all[0]), details_of(&all[0], &all)),
+                    n => format!("Le fond choisi s'applique aux {n} écrans."),
+                };
+                self.details.set_label(&text);
+                // A single screen can still be framed.
+                self.framing_button.set_visible(all.len() == 1);
+            }
+        }
+    }
+
+    /// The screen « Cadrer… » is for: the chosen one, or the only one.
+    fn framing_screen(&self) -> Option<Screen> {
+        let state = self.state.borrow();
+        match self.target.borrow().as_ref() {
+            Some(t) => state.screens.iter().find(|s| &s.connector == t).cloned(),
+            None if state.screens.len() == 1 => state.screens.first().cloned(),
+            None => None,
+        }
+    }
+
+    /// Opens the framing of `screen` on `folder` (None: the wallpaper it shows), in a
+    /// window over the library: the wallpaper, live, and the part of it that the screen shows.
+    fn open_framing(self: &Rc<Self>, screen: &Screen, folder: Option<PathBuf>) {
+        let connector = screen.connector.clone();
+        if let Some(open) = self.framing.borrow_mut().take() {
+            open.dialog.close();
+        }
+        *self.default.borrow_mut() = crate::launch::playing();
+        let setup = self.sheet.borrow().setups.get(&connector).cloned();
+        let folder = match folder.map(Ok).unwrap_or_else(|| framing_wallpaper(&connector, setup.as_ref(), self.default.borrow().as_deref())) {
+            Ok(folder) => folder,
+            Err(e) => {
+                (self.hooks.say)(e);
                 return;
             }
-            let at = drop.selected() as usize;
-            let Some(entry) = entries.get(at) else { return };
-            match entry {
-                Choice::Current => {
-                    previous.set(at as u32);
-                    set_wallpaper(&inner, &connector, None);
-                }
-                Choice::Wallpaper(folder) => {
-                    previous.set(at as u32);
-                    set_wallpaper(&inner, &connector, Some(folder.clone()));
-                }
-                Choice::Pick => {
-                    // The list goes back where it was: the folder is picked in a dialog.
-                    busy.set(true);
-                    drop.set_selected(previous.get());
-                    busy.set(false);
-                    let (inner, connector) = (inner.clone(), connector.clone());
-                    let window = inner.hooks.window.clone();
-                    choose_folder(&window, move |folder| set_wallpaper(&inner, &connector, Some(folder)));
-                }
-            }
-        });
-    }
-
-    box_.upcast()
-}
-
-/// The list of the wallpapers a screen may show, and the one it shows.
-fn wallpaper_choice(setup: Option<&Setup>, inner: &Rc<Inner>) -> (gtk::DropDown, Vec<Choice>, u32) {
-    let library = (inner.hooks.library)();
-    let (entries, at) = choices_of(setup, &library);
-    let started_with = inner.default.borrow().clone();
-    let titles: Vec<String> = entries.iter().map(|entry| choice_title(entry, &library, started_with.as_deref())).collect();
-    let names: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
-    let choice = gtk::DropDown::builder().model(&gtk::StringList::new(&names)).selected(at as u32).build();
-    (choice, entries, at as u32)
-}
-
-/// The list of the wallpapers a screen may show, and the place of the one it shows.
-fn choices_of(setup: Option<&Setup>, library: &[(String, PathBuf)]) -> (Vec<Choice>, usize) {
-    let shown = setup.and_then(|s| s.wallpaper.clone());
-    let mut entries = vec![Choice::Current];
-    for (_, folder) in library {
-        entries.push(Choice::Wallpaper(folder.clone()));
-    }
-    // The wallpaper of the screen, when it is not one of the library's.
-    let mut at = 0usize;
-    if let Some(folder) = &shown {
-        at = match entries.iter().position(|e| matches!(e, Choice::Wallpaper(f) if f == folder)) {
-            Some(at) => at,
-            None => {
-                entries.push(Choice::Wallpaper(folder.clone()));
-                entries.len() - 1
-            }
         };
+        let frame = setup.as_ref().map(|s| s.frame).unwrap_or(Frame::CENTRED);
+        let view = Rc::new(FramingView::new(&folder, (screen.native.0, screen.native.1), frame, {
+            let (inner, connector) = (self.clone(), connector.clone());
+            move |frame| inner.frame_changed(&connector, frame)
+        }));
+
+        let vertical = screen.orientation == Orientation::Portrait;
+        let question = if vertical {
+            format!("{} est vertical : quelle partie du fond veux-tu y voir ?", screen_title(screen))
+        } else {
+            format!("Quelle partie du fond {} montre-t-il ?", screen_title(screen))
+        };
+        let title = gtk::Label::builder().label(question).xalign(0.0).wrap(true).css_classes(["title-3"]).build();
+        let subtitle = gtk::Label::builder()
+            .label(format!("{} · {}. Glisse la zone, tire ses coins, ou zoome à la molette.", orientation_label(screen.orientation), details_of(screen, &self.state.borrow().screens)))
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let centre = gtk::Button::builder().label("Recentrer").css_classes(["pill"]).build();
+        let done = gtk::Button::builder().label("Terminé").css_classes(["suggested-action", "pill"]).build();
+        let actions = gtk::Box::builder().spacing(10).halign(gtk::Align::End).build();
+        actions.append(&centre);
+        actions.append(&done);
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
+        content.append(&title);
+        content.append(&subtitle);
+        let widget = view.widget();
+        widget.set_vexpand(true);
+        content.append(&widget);
+        content.append(&actions);
+        let dialog = adw::Dialog::builder()
+            .title(format!("Cadrage — {}", screen_title(screen)))
+            .content_width(if vertical { 760 } else { 980 })
+            .content_height(if vertical { 900 } else { 720 })
+            .child(&content)
+            .build();
+        {
+            let view = view.clone();
+            centre.connect_clicked(move |_| view.set_frame(Frame::CENTRED));
+        }
+        {
+            let dialog = dialog.clone();
+            done.connect_clicked(move |_| {
+                dialog.close();
+            });
+        }
+
+        let framing = Rc::new(Framing { connector, view: view.clone(), tick: RefCell::new(None), dialog: dialog.clone() });
+        // The size of the wallpaper's picture, once the preview has answered.
+        {
+            let (view, subtitle) = (view.clone(), subtitle.clone());
+            let id = glib::timeout_add_local(Duration::from_millis(250), move || match view.picture() {
+                Some((w, h)) => {
+                    subtitle.set_label(&format!("{} Le fond fait {w} × {h} px.", subtitle.label()));
+                    glib::ControlFlow::Break
+                }
+                None => glib::ControlFlow::Continue,
+            });
+            *framing.tick.borrow_mut() = Some(id);
+        }
+        // Closed, whichever way: the framing shown is the one that is kept.
+        {
+            let (inner, framing) = (self.clone(), framing.clone());
+            dialog.connect_closed(move |_| inner.framing_closed(&framing));
+        }
+        *self.framing.borrow_mut() = Some(framing);
+        dialog.present(Some(&self.hooks.window));
     }
-    entries.push(Choice::Pick);
-    (entries, at)
+
+    /// The framing window was closed: what it shows is kept, and its preview stops.
+    fn framing_closed(self: &Rc<Self>, framing: &Rc<Framing>) {
+        self.frame_changed(&framing.connector, framing.view.frame());
+        framing.view.stop();
+        if let Some(id) = framing.tick.borrow_mut().take() {
+            id.remove();
+        }
+        let mut open = self.framing.borrow_mut();
+        if open.as_ref().is_some_and(|o| Rc::ptr_eq(o, framing)) {
+            *open = None;
+        }
+        drop(open);
+        self.show_details();
+        (self.hooks.say)(format!("{} : cadrage enregistré.", framing.connector));
+    }
 }
 
-/// The title of a choice, as the list shows it. A folder that is not there any more is
-/// still offered — it is what the screen shows — but it says so.
-fn choice_title(choice: &Choice, library: &[(String, PathBuf)], started_with: Option<&Path>) -> String {
-    match choice {
-        Choice::Current => match started_with {
-            Some(folder) => format!("Le fond en cours ({})", title_of(library, folder)),
-            None => "Le fond en cours (aucun fond lancé)".to_owned(),
-        },
-        Choice::Wallpaper(folder) => {
-            let title = title_of(library, folder);
-            if folder.exists() { title } else { format!("{title} — introuvable") }
-        }
-        Choice::Pick => "Dossier…".to_owned(),
-    }
+/// A screen's button: a small screen with its number, in its own proportions, and its name.
+fn screen_glyph(number: usize, screen: &Screen) -> gtk::Widget {
+    let (w, h) = match screen.orientation {
+        Orientation::Portrait => (14, 22),
+        Orientation::Square => (18, 18),
+        Orientation::Landscape => (26, 16),
+    };
+    let shape = gtk::Label::builder().label(number.to_string()).width_request(w).height_request(h).valign(gtk::Align::Center).css_classes(["wallora-monitor"]).build();
+    let row = gtk::Box::builder().spacing(6).build();
+    row.append(&shape);
+    row.append(&gtk::Label::new(Some(&screen_title(screen))));
+    row.upcast()
 }
 
 /// The title of a wallpaper: the one the library gives it, or the name of its folder.
 fn title_of(library: &[(String, PathBuf)], folder: &Path) -> String {
     library.iter().find(|(_, dir)| dir.as_path() == folder).map(|(title, _)| title.clone()).unwrap_or_else(|| folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string()))
-}
-
-/// Gives a screen a wallpaper of its own, writes the setups, and shows what is there now:
-/// the list goes back to what the screen really shows when the choice is refused.
-fn set_wallpaper(inner: &Rc<Inner>, connector: &str, folder: Option<PathBuf>) {
-    let outcome = inner.sheet.borrow_mut().choose(connector, folder);
-    inner.rebuild();
-    match outcome {
-        Ok(()) => (inner.hooks.say)(format!("{connector} : le fond de cet écran est enregistré.")),
-        Err(e) => (inner.hooks.say)(e),
-    }
-}
-
-/// Opens the framing of a screen: the wallpaper it shows, and the part of it that the
-/// screen shows.
-fn open_framing(inner: &Rc<Inner>, screen: &Screen) {
-    let connector = screen.connector.clone();
-    // The window is already open: it is shown again, with the framing that is saved now.
-    if let Some(open) = inner.framing.borrow().get(&connector).cloned() {
-        open.view.set_frame(inner.sheet.borrow().frame(&connector));
-        open.window.present();
-        return;
-    }
-    // The wallpaper the screen shows: its own, or the one Wallora was started with.
-    let setup = inner.sheet.borrow().setups.get(&connector).cloned();
-    let folder = match framing_wallpaper(&connector, setup.as_ref(), inner.default.borrow().as_deref()) {
-        Ok(folder) => folder,
-        Err(e) => {
-            (inner.hooks.say)(e);
-            return;
-        }
-    };
-    let frame = setup.as_ref().map(|s| s.frame).unwrap_or(Frame::CENTRED);
-    let view = Rc::new(FramingView::new(&folder, (screen.native.0, screen.native.1), frame, {
-        let (inner, connector) = (inner.clone(), connector.clone());
-        move |frame| inner.frame_changed(&connector, frame)
-    }));
-
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    content.append(&gtk::Label::builder().label(format!("Cadrage de {connector}")).xalign(0.0).css_classes(["title-4"]).build());
-    let subtitle = gtk::Label::builder().xalign(0.0).css_classes(["dim-label", "caption"]).build();
-    content.append(&subtitle);
-    content.append(&view.widget());
-    let window = adw::Window::builder().title(format!("Cadrage — {connector}")).default_width(760).default_height(860).content(&content).build();
-    window.set_transient_for(Some(&inner.hooks.window));
-
-    let framing = Rc::new(Framing { window: window.clone(), view: view.clone(), tick: RefCell::new(None) });
-    // The size of the wallpaper's picture, once the preview has answered.
-    {
-        let (view, subtitle) = (view.clone(), subtitle.clone());
-        let id = glib::timeout_add_local(Duration::from_millis(250), move || match view.picture() {
-            Some((w, h)) => {
-                subtitle.set_label(&format!("Le fond fait {w} × {h} px."));
-                glib::ControlFlow::Break
-            }
-            None => glib::ControlFlow::Continue,
-        });
-        *framing.tick.borrow_mut() = Some(id);
-    }
-    // The window is closed: the framing that is shown now is the one that is kept.
-    {
-        let (inner, connector, framing) = (inner.clone(), connector.clone(), framing.clone());
-        window.connect_close_request(move |_| {
-            inner.frame_changed(&connector, framing.view.frame());
-            framing.view.stop();
-            if let Some(id) = framing.tick.borrow_mut().take() {
-                id.remove();
-            }
-            inner.framing.borrow_mut().remove(&connector);
-            glib::Propagation::Proceed
-        });
-    }
-    inner.framing.borrow_mut().insert(connector, framing);
-    window.present();
 }
 
 /// The wallpaper a screen can be framed on: its own, or the one Wallora was started with.
@@ -569,19 +582,6 @@ fn framing_wallpaper(connector: &str, setup: Option<&Setup>, started_with: Optio
         return Err(format!("Le fond de {connector} n'existe plus ({}) : il ne peut pas être cadré.", folder.display()));
     }
     Ok(folder)
-}
-
-/// Asks for the folder of a wallpaper.
-fn choose_folder(parent: &adw::ApplicationWindow, on_ok: impl Fn(PathBuf) + 'static) {
-    let dialog = gtk::FileDialog::new();
-    dialog.set_title("Choisir un fond");
-    dialog.select_folder(Some(parent), gio::Cancellable::NONE, move |result| {
-        if let Ok(file) = result
-            && let Some(path) = file.path()
-        {
-            on_ok(path);
-        }
-    });
 }
 
 // ---------- what the page says ----------
@@ -768,11 +768,6 @@ mod tests {
         let started = PathBuf::from("/wallpapers/started");
         assert_eq!(sheet.setups.wallpaper("DP-1", &started), started);
         assert_eq!(sheet.frame("DP-1"), Frame::CENTRED);
-        // The list of the wallpapers it may show starts with the one Wallora was started
-        // with, and that is the one that is selected.
-        let (entries, at) = choices_of(None, &no_library());
-        assert_eq!(entries, [Choice::Current, Choice::Pick]);
-        assert_eq!(at, 0);
 
         // A wallpaper of its own for another screen does not change what this one shows.
         sheet.choose("DP-2", Some(PathBuf::from("/wallpapers/two"))).unwrap();
@@ -971,10 +966,8 @@ mod tests {
         let said = notices(&all, &sheet.setups, None);
         assert_eq!(said.len(), 1);
         assert!(said[0].contains("DP-1") && said[0].contains("n'existe plus"), "{said:?}");
-        // The list still offers it, and says that it is not there any more.
-        let (entries, at) = choices_of(sheet.setups.get("DP-1"), &no_library());
-        assert_eq!(entries[at], Choice::Wallpaper(gone.clone()));
-        assert!(choice_title(&entries[at], &no_library(), None).contains("introuvable"));
+        // Its title is still the name of its folder.
+        assert_eq!(title_of(&no_library(), &gone), "a-wallpaper-that-was-deleted");
         // It cannot be framed…
         assert!(framing_wallpaper("DP-1", sheet.setups.get("DP-1"), None).is_err());
         // …but another wallpaper can be chosen: the page stays usable.
