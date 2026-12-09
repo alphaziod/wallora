@@ -7,6 +7,7 @@
 //! says otherwise, and can be listed with a blurred preview.
 
 mod account;
+mod thumbs;
 mod atomic;
 mod autostart;
 mod bugs;
@@ -1220,18 +1221,10 @@ fn source_label(s: Source) -> String {
     }
 }
 
-/// An animated preview's middle frame: many start with a fade from black (a black first frame).
-fn gif_middle(path: &Path) -> Option<gdk::Texture> {
-    use image::AnimationDecoder;
-    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")) {
-        return None;
-    }
-    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let frames = image::codecs::gif::GifDecoder::new(file).ok()?.into_frames().collect_frames().ok()?;
-    let frame = frames.get(frames.len() / 2)?.buffer();
-    let (w, h) = frame.dimensions();
-    let bytes = glib::Bytes::from(frame.as_raw());
-    Some(gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4).upcast())
+fn texture_of(picture: image::RgbaImage) -> gdk::Texture {
+    let (w, h) = picture.dimensions();
+    let bytes = glib::Bytes::from_owned(picture.into_raw());
+    gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4).upcast()
 }
 
 /// A blurred copy of a preview: shrunk to `BLUR_SIZE` pixels then smoothed, so that nothing of the
@@ -1262,7 +1255,8 @@ fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool) {
     glib::spawn_future_local(async move {
         let p = path.clone();
         let tex = gio::spawn_blocking(move || {
-            let tex = gif_middle(&p).or_else(|| gdk::Texture::from_filename(&p).ok())?;
+            // Shrunk once and kept on disk (see `thumbs`); a format it cannot read goes to GTK.
+            let tex = thumbs::load(&p).map(texture_of).or_else(|| gdk::Texture::from_filename(&p).ok())?;
             if blur { blurred(&tex) } else { Some(tex) }
         })
         .await
