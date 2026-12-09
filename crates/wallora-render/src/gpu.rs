@@ -154,6 +154,9 @@ impl Target {
     }
 }
 
+/// The start of [`Gpu::with_instance`]'s error when no graphics device was found at all.
+pub const NO_ADAPTER: &str = "no graphics adapter";
+
 impl Gpu {
     pub fn new() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -167,7 +170,7 @@ impl Gpu {
             compatible_surface: surface,
             ..Default::default()
         }))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{NO_ADAPTER}: {e}"))?;
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wallora"),

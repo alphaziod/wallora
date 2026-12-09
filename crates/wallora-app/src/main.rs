@@ -118,6 +118,12 @@ fn main() -> glib::ExitCode {
         // SAFETY: first thing in main, before GTK or any other thread starts.
         unsafe { std::env::remove_var("GTK_THEME") };
     }
+    // Every folder of the app is under HOME: without an absolute one, the settings would be
+    // written next to wherever the app was started from and lost at the next start.
+    if !std::env::var_os("HOME").map(std::path::PathBuf::from).is_some_and(|h| h.is_absolute()) {
+        eprintln!("Wallora: HOME is not set to an absolute folder; it is needed for the settings and the library.");
+        return glib::ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = launch::command_line(&args) {
         return glib::ExitCode::from(code as u8);

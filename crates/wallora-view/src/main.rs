@@ -222,6 +222,13 @@ fn still_decision(captured: usize, screens: usize, tries: u32) -> Still {
 
 /// The line the player prints when its first frame is on screen: the words a human reads,
 /// and the token the launcher looks for.
+/// A surface error: with no graphics backend at all (no Vulkan driver, no GL), wgpu fails here
+/// before any adapter is looked for, and that is said as « no graphics adapter ».
+fn surface_error(e: wgpu::CreateSurfaceError) -> String {
+    let e = e.to_string();
+    if e.contains("any enabled backend") { format!("{}: {e}", wallora_render::gpu::NO_ADAPTER) } else { e }
+}
+
 fn first_frame_line(elapsed: Duration, token: Option<&str>) -> String {
     format!("[{:.2} s] first frame on screen (that frame took {:.2} s){}", since_start(), elapsed.as_secs_f32(), wallora_desktop::marker::suffix_of(token))
 }
@@ -323,7 +330,7 @@ fn new_window(
     if gnome_ext {
         window.set_cursor_hittest(false).map_err(|e| format!("cannot make GNOME wallpaper ignore pointer input: {e}"))?;
     }
-    let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+    let surface = instance.create_surface(window.clone()).map_err(surface_error)?;
     let connector = match &key {
         ScreenKey::Connector(connector) => Some(connector.clone()),
         ScreenKey::Position(_, _) => None,
@@ -439,7 +446,7 @@ impl App {
             if self.gnome_ext {
                 window.set_cursor_hittest(false).map_err(|e| format!("cannot make GNOME wallpaper ignore pointer input: {e}"))?;
             }
-            let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+            let surface = instance.create_surface(window.clone()).map_err(surface_error)?;
             made.push((window, surface, connector, key));
         }
         let first = made.first().ok_or("no screen")?;
@@ -1111,6 +1118,9 @@ impl ApplicationHandler for App {
                     self.apply_setups();
                 }
                 Err(e) => {
+                    if e.starts_with(wallora_render::gpu::NO_ADAPTER) {
+                        wallora_desktop::failure::give_up(wallora_desktop::failure::NO_GPU, &e);
+                    }
                     eprintln!("cannot open the window: {e}");
                     el.exit();
                 }

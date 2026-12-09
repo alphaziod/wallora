@@ -240,13 +240,24 @@ fn lock(dir: &Path) -> Result<std::fs::File, String> {
 /// longest launch.
 const LOCK_WAIT_STEPS: u32 = 1200;
 
+/// No graphics device the player can use.
+const NO_GPU: &str = "Aucune carte graphique utilisable (ni Vulkan ni OpenGL) n'a été trouvée : installe le pilote graphique de ta carte (Arch : vulkan-radeon, vulkan-intel ou nvidia-utils · Fedora : mesa-vulkan-drivers · Ubuntu : mesa-vulkan-drivers).";
+/// A Wayland compositor without layer-shell.
+const NO_LAYER_SHELL: &str = "Ce bureau Wayland ne sait pas afficher de fond d'écran (il n'a pas layer-shell). Sous GNOME, active l'extension Wallora ; sinon, ouvre une session X11 ou un bureau qui a layer-shell (KDE, Sway, Hyprland, niri).";
+
 /// What the user is told when the launch lock cannot be taken.
 const LOCK_UNAVAILABLE: &str = "Le verrou de lancement est indisponible : aucun fond ne peut être lancé.";
 
-/// The folder the launch lock lives in: the session's own runtime folder. A shared temporary
-/// folder is not used: another account could hold the file there and make every launch wait.
+/// The folder the launch lock lives in: the session's own runtime folder, else (a session
+/// without one: `startx`, `su`, a container) a folder of the user's own cache. A shared
+/// temporary folder is not used: another account could hold the file there and make every
+/// launch wait.
 fn lock_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir())
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir()).or_else(|| {
+        let d = cache_base().join("wallora");
+        std::fs::create_dir_all(&d).ok()?;
+        d.is_absolute().then_some(d)
+    })
 }
 
 /// The launch lock of `dir`. In a shared `/tmp` the file could be a link to anything: it is
@@ -372,6 +383,13 @@ fn stop_units() {
 /// without having drawn a frame is not a started wallpaper: apply() then leaves the old one
 /// running instead of stopping it and exposing a bare desktop.
 fn start_failure(log: &str, active: bool, marker: &Marker) -> Option<String> {
+    // A player that cannot run on this machine at all says why in one line.
+    if log.contains(wallora_desktop::failure::NO_GPU) {
+        return Some(tr(NO_GPU));
+    }
+    if log.contains(wallora_desktop::failure::NO_LAYER_SHELL) {
+        return Some(tr(NO_LAYER_SHELL));
+    }
     let tail: Vec<&str> = log.lines().rev().take(5).collect();
     let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     if !active {
@@ -509,6 +527,9 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
             // screens on GNOME's own picture for the rest of the session.
             .arg("--property=Restart=on-failure")
             .arg("--property=RestartSec=3s")
+            // A player that cannot run here at all (no graphics device, no layer-shell) exits
+            // with this status: restarting would fail the same way ten times.
+            .arg(format!("--property=RestartPreventExitStatus={}", wallora_desktop::failure::EXIT))
             // A mutter crash takes the Wayland socket with the shell; the default limits
             // (3 starts in 10 s) gave up 9 s before the restarted shell came back and the
             // wallpaper stayed dead until the next apply. The player also waits up to a
@@ -657,6 +678,11 @@ mod tests {
         // A script error that happens to say the words is not a frame on screen: the app
         // looks for the token only the player knows.
         assert!(start_failure("script error: first frame on screen\n", true, &marker).is_some());
+        // A player that cannot run here says why, whatever else the log holds.
+        let no_gpu = format!("loading\n{} (no graphics adapter: none found)\n", wallora_desktop::failure::NO_GPU);
+        assert_eq!(start_failure(&no_gpu, false, &marker), Some(tr(NO_GPU)));
+        let no_ls = format!("{} (missing global)\n", wallora_desktop::failure::NO_LAYER_SHELL);
+        assert_eq!(start_failure(&no_ls, false, &marker), Some(tr(NO_LAYER_SHELL)));
         // The line the player prints, with the token: started.
         let drawn = format!("[1.20 s] first frame on screen (that frame took 0.40 s) [{}]\n", marker.token());
         assert!(start_failure(&drawn, true, &marker).is_none());

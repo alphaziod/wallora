@@ -16,6 +16,7 @@
 //! desktop tells: GNOME with the Wallora extension, and niri through its IPC socket.
 
 pub mod assign;
+pub mod failure;
 pub mod gnome;
 pub mod marker;
 pub mod niri;

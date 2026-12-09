@@ -189,11 +189,15 @@ impl State {
         let surface = match unsafe { self.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(raw_display), raw_window_handle: raw_window }) } {
             Ok(s) => s,
             Err(e) => {
+                // No graphics backend at all (no Vulkan driver, no GL): no screen will ever get one.
+                if e.to_string().contains("any enabled backend") {
+                    wallora_desktop::failure::give_up(wallora_desktop::failure::NO_GPU, &e.to_string());
+                }
                 eprintln!("no GPU surface for a screen: {e}");
                 return;
             }
         };
-        let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).expect("GPU"))));
+        let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).unwrap_or_else(|e| wallora_desktop::failure::give_up(wallora_desktop::failure::NO_GPU, &e)))));
         println!("screen added ({})", gpu.adapter_name);
         // The screen shows the wallpaper the player was started with, until its setup says
         // otherwise.
@@ -887,7 +891,7 @@ fn main() {
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         compositor: CompositorState::bind(&globals, &qh).expect("wl_compositor not available"),
-        layer_shell: LayerShell::bind(&globals, &qh).expect("this compositor has no layer-shell (GNOME needs the Wallora extension)"),
+        layer_shell: LayerShell::bind(&globals, &qh).unwrap_or_else(|e| wallora_desktop::failure::give_up(wallora_desktop::failure::NO_LAYER_SHELL, &e.to_string())),
         viewporter: SimpleGlobal::bind(&globals, &qh).ok(),
         display: NonNull::new(conn.backend().display_ptr() as *mut _).expect("display"),
         instance,
