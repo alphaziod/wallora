@@ -136,9 +136,12 @@ impl Assets {
             wallpaper.parent().filter(|p| !p.as_os_str().is_empty()).map(std::path::Path::to_path_buf)
         };
         let (package, mut dirs) = if wallpaper.is_dir() {
-            match Package::open(wallpaper.join(&pkg)) {
-                Ok(p) => (Some(p), vec![]),
-                Err(_) => (None, vec![wallpaper]),
+            // The package's name comes from the wallpaper's own files: a link that leaves the
+            // wallpaper's folder is not opened, and the folder is read as an extracted one.
+            let pkg = paths::safe_join(&wallpaper, &pkg.to_string_lossy()).and_then(|p| Package::open(p).ok());
+            match pkg {
+                Some(p) => (Some(p), vec![]),
+                None => (None, vec![wallpaper]),
             }
         } else {
             let p = Package::open(&wallpaper).map_err(std::io::Error::other)?;
@@ -319,6 +322,43 @@ mod tests {
         std::fs::write(root.join("outside.json"), "{}").unwrap();
         std::os::unix::fs::symlink(root.join("outside.json"), wallpaper.join("out.json")).unwrap();
         (wallpaper, root)
+    }
+
+    /// A `PKGV` archive holding one file.
+    fn package(name: &str, file: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let text = |out: &mut Vec<u8>, s: &str| {
+            out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        };
+        text(&mut out, "PKGV0024");
+        out.extend_from_slice(&1u32.to_le_bytes());
+        text(&mut out, name);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(file.len() as u32).to_le_bytes());
+        out.extend_from_slice(file);
+        out
+    }
+
+    #[test]
+    fn a_package_that_leaves_the_wallpaper_is_not_opened() {
+        let (wallpaper, root) = scratch("pkg-out");
+        std::fs::write(root.join("outside.pkg"), package("scene.json", b"{}")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside.pkg"), wallpaper.join("scene.pkg")).unwrap();
+        let assets = Assets::open(&wallpaper, None).unwrap();
+        assert!(assets.package.is_none(), "a package that leaves the wallpaper is not opened");
+        assert!(assets.get("plain.json").is_some(), "the folder is read as an extracted one");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_wallpaper_s_own_package_is_opened() {
+        let (wallpaper, root) = scratch("pkg-in");
+        std::fs::write(wallpaper.join("scene.pkg"), package("scene.json", b"{}")).unwrap();
+        let assets = Assets::open(&wallpaper, None).unwrap();
+        assert!(assets.package.is_some(), "the wallpaper's own package is opened");
+        assert!(assets.get("scene.json").is_some(), "a file of the package is read");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
