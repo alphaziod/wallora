@@ -3321,6 +3321,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "wallora-scene",
  "x11rb 0.14.0",
 ]
 
