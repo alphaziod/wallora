@@ -1,4 +1,7 @@
 /target
 
+# Python caches of the desktop crate's test helpers.
+__pycache__/
+
 # Private agent handoff (local paths, journal): never commit.
 /CLAUDE.md
