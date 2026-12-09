@@ -75,6 +75,8 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-monitor { border: 2px solid currentColor; border-radius: 3px; font-size: 9px; font-weight: 700; padding: 0; min-width: 0; min-height: 0; }
 .wallora-screens { padding-bottom: 8px; border-bottom: 1px solid #1f2126; }
 .wallora-screens togglebutton { padding: 2px 10px; min-height: 28px; }
+/* A flat menu next to text lines: its label starts where theirs do. */
+menubutton.wallora-inline > button { padding-left: 0; }
 .wallora-tabs { font-weight: 600; }
 .wallora-filters { background: #0f1013; border-right: 1px solid #1f2126; }
 .wallora-filter-title { font-weight: 650; }
@@ -1313,7 +1315,7 @@ fn inspector() -> Inspector {
         shelf: gtk::MenuButton::builder()
             .label("Collections")
             .tooltip_text("Ranger ce fond dans tes collections")
-            .css_classes(["flat"])
+            .css_classes(["flat", "wallora-inline"])
             .halign(gtk::Align::Start)
             .popover(&gtk::Popover::builder().child(&shelf_box).build())
             .build(),

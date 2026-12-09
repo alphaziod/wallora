@@ -272,6 +272,7 @@ impl FramingView {
 
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, Frame::MAX_ZOOM as f64, 0.1);
         scale.set_draw_value(true);
+        scale.set_value_pos(gtk::PositionType::Right);
         scale.set_hexpand(true);
         scale.set_value(frame.zoom as f64);
         scale.set_tooltip_text(Some("Zoom : la taille de la zone"));
@@ -279,6 +280,7 @@ impl FramingView {
         let info = gtk::Label::builder().xalign(0.0).css_classes(["dim-label", "caption"]).build();
 
         let controls = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(8).build();
+        controls.append(&gtk::Label::builder().label("Zoom").css_classes(["dim-label"]).build());
         controls.append(&scale);
         controls.append(&reset);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
@@ -324,12 +326,6 @@ impl FramingView {
     /// The framing as it is now.
     pub fn frame(&self) -> Frame {
         self.inner.state.borrow().frame
-    }
-
-    /// The size of the wallpaper's picture, once it is known (the stream's header, or the
-    /// still picture).
-    pub fn picture(&self) -> Option<(u32, u32)> {
-        self.inner.state.borrow().picture
     }
 
     /// Stops the preview (the widget being destroyed does it too).
@@ -470,7 +466,7 @@ impl Inner {
         };
         let [_, _, w, h] = crop((pw, ph), self.screen, state.frame);
         let zone = format!("{} × {} px", (w * pw as f32).round() as i32, (h * ph as f32).round() as i32);
-        self.ui.info.set_label(&format!("Écran {sw} × {sh} — zone {zone} du fond ({pw} × {ph})"));
+        self.ui.info.set_label(&format!("Écran {sw} × {sh} px · zone montrée {zone} · fond entier {pw} × {ph} px"));
     }
 
     /// The pointer presses the zone: what it takes hold of is kept until it moves.

@@ -326,7 +326,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         place: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build(),
         subscribe: gtk::Button::builder().label("S'abonner").css_classes(["suggested-action", "pill"]).build(),
         download: gtk::Button::builder().label("Télécharger").css_classes(["pill"]).build(),
-        shelf: gtk::MenuButton::builder().label("Ranger dans une collection").css_classes(["flat"]).halign(gtk::Align::Start).popover(&gtk::Popover::builder().child(&shelf_box).build()).build(),
+        shelf: gtk::MenuButton::builder().label("Ranger dans une collection").css_classes(["flat", "wallora-inline"]).halign(gtk::Align::Start).popover(&gtk::Popover::builder().child(&shelf_box).build()).build(),
         shelf_box,
         steam_page: gtk::Button::builder().label("Voir la page sur Steam").css_classes(["flat"]).halign(gtk::Align::Start).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),

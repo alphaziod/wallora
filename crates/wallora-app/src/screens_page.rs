@@ -179,9 +179,6 @@ struct Framing {
     connector: String,
     /// The view: the live wallpaper, and the zone the screen shows.
     view: Rc<FramingView>,
-    /// The timer that waits for the size of the wallpaper's picture; None once it has
-    /// stopped (removing a stopped timer aborts).
-    tick: Rc<RefCell<Option<glib::SourceId>>>,
     /// The window it is shown in.
     dialog: adw::Dialog,
     /// « Appliquer » was clicked: the zone is written when the window closes.
@@ -483,11 +480,11 @@ impl Inner {
         let question = if vertical {
             format!("{} est vertical : quelle partie du fond veux-tu y voir ?", screen_title(screen))
         } else {
-            format!("Quelle partie du fond {} montre-t-il ?", screen_title(screen))
+            format!("Quelle partie du fond veux-tu voir sur {} ?", screen_title(screen))
         };
         let title = gtk::Label::builder().label(question).xalign(0.0).wrap(true).css_classes(["title-3"]).build();
         let subtitle = gtk::Label::builder()
-            .label(format!("{} · {}. Glisse la zone, tire ses coins, ou zoome à la molette, puis applique.", orientation_label(screen.orientation), details_of(screen, &self.state.borrow().screens)))
+            .label("Glisse la zone, tire ses coins ou zoome à la molette, puis applique.")
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label", "caption"])
@@ -510,7 +507,7 @@ impl Inner {
             .content_height(if vertical { 900 } else { 720 })
             .child(&content)
             .build();
-        let framing = Rc::new(Framing { connector, view: view.clone(), tick: Rc::default(), dialog: dialog.clone(), keep: Cell::new(false) });
+        let framing = Rc::new(Framing { connector, view: view.clone(), dialog: dialog.clone(), keep: Cell::new(false) });
         {
             let framing = framing.clone();
             done.connect_clicked(move |_| {
@@ -523,20 +520,6 @@ impl Inner {
             cancel.connect_clicked(move |_| {
                 dialog.close();
             });
-        }
-        // The size of the wallpaper's picture, once the preview has answered.
-        {
-            let (view, subtitle, tick) = (view.clone(), subtitle.clone(), framing.tick.clone());
-            let id = glib::timeout_add_local(Duration::from_millis(250), move || match view.picture() {
-                Some((w, h)) => {
-                    subtitle.set_label(&format!("{} Le fond fait {w} × {h} px.", subtitle.label()));
-                    // The timer ends here: nobody may remove it any more.
-                    tick.borrow_mut().take();
-                    glib::ControlFlow::Break
-                }
-                None => glib::ControlFlow::Continue,
-            });
-            *framing.tick.borrow_mut() = Some(id);
         }
         // Closed, whichever way: the zone is kept only through « Appliquer ».
         {
@@ -554,9 +537,6 @@ impl Inner {
             self.frame_changed(&framing.connector, framing.view.frame());
         }
         framing.view.stop();
-        if let Some(id) = framing.tick.borrow_mut().take() {
-            id.remove();
-        }
         let mut open = self.framing.borrow_mut();
         if open.as_ref().is_some_and(|o| Rc::ptr_eq(o, framing)) {
             *open = None;
