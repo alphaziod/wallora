@@ -93,6 +93,9 @@ pub struct Gpu {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The command buffers of the frame being drawn, sent together (one submit per frame: a
+    /// submit per layer and pass cost 6 ms of CPU a frame on a wallpaper of 8 layers).
+    batch: std::sync::Mutex<Vec<wgpu::CommandBuffer>>,
     pub adapter_name: String,
     pub max_texture: u32,
     /// Compiled materials, shared by every renderer on this device (one per screen): a
@@ -100,6 +103,31 @@ pub struct Gpu {
     materials: std::sync::Mutex<HashMap<String, Arc<Result<Material, String>>>>,
     /// The YUV → RGBA pass of video frames, built the first time one is shown.
     yuv: std::sync::OnceLock<crate::yuv::Pipe>,
+}
+
+/// WALLORA_CPU_PROFILE: CPU time of the draw path by section, printed when the renderer goes.
+mod cpu_profile {
+    use std::cell::RefCell;
+    pub const NAMES: [&str; 9] = ["material key+lookup", "default textures", "uniforms+buffers", "bind groups", "encode draw", "submit", "begin (uploads)", "sprites", "effects setup"];
+    thread_local!(static SUMS: RefCell<[f64; 9]> = const { RefCell::new([0.0; 9]) });
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("WALLORA_CPU_PROFILE").is_some())
+    }
+    pub fn add(i: usize, t: std::time::Instant) {
+        if on() {
+            SUMS.with(|s| s.borrow_mut()[i] += t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    pub fn print(frames: u64) {
+        if on() && frames > 0 {
+            SUMS.with(|s| {
+                let s = s.borrow();
+                let line: Vec<String> = NAMES.iter().zip(s.iter()).map(|(n, v)| format!("{n} {:.2}", v / frames as f64)).collect();
+                eprintln!("cpu profile per frame (ms): {}", line.join(", "));
+            });
+        }
+    }
 }
 
 /// A render target that can also be sampled.
@@ -110,6 +138,10 @@ struct Target {
     size: (u32, u32),
     format: wgpu::TextureFormat,
     keep_contents: bool,
+    /// The size the shaders are told (`g_Texture*Resolution`, pixel-space passes): an effect
+    /// buffer made smaller than its layer (see `Frame::effect_scale`) still looks like the
+    /// layer's own size to them, so offsets in texels cover the same part of the picture.
+    nominal: Option<(u32, u32)>,
     /// The GPU budget this target is charged to. Shared by its clones (the texture is shared
     /// too): the bytes go back once, when the last of them is freed.
     charge: Option<Arc<Charge>>,
@@ -148,11 +180,18 @@ struct Bound {
     image: (u32, u32),
     /// Sampled with clamped edges: the texture's `ClampUVs` flag, and always for render targets.
     clamp: bool,
+    /// The size the shaders are told, when it is not `size` (see `Target::nominal`).
+    nominal: Option<(u32, u32)>,
 }
 
 impl Target {
     fn bound(&self) -> Bound {
-        Bound { view: self.view.clone(), size: self.size, image: self.size, clamp: true }
+        Bound { view: self.view.clone(), size: self.size, image: self.size, clamp: true, nominal: self.nominal }
+    }
+
+    /// The size the shaders are told.
+    fn shown_size(&self) -> (u32, u32) {
+        self.nominal.unwrap_or(self.size)
     }
 }
 
@@ -181,7 +220,7 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default(), yuv: Default::default() })
+        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default(), yuv: Default::default(), batch: Default::default() })
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
@@ -205,6 +244,14 @@ impl Gpu {
         &self.queue
     }
 
+    /// Sends the commands waiting in the frame's batch.
+    fn flush(&self) {
+        let batch = std::mem::take(&mut *self.batch.lock().unwrap_or_else(|e| e.into_inner()));
+        if !batch.is_empty() {
+            self.queue.submit(batch);
+        }
+    }
+
     fn target_as(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Target {
         let (w, h) = (w.clamp(1, self.max_texture), h.clamp(1, self.max_texture));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -221,7 +268,7 @@ impl Gpu {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Target { texture, view, size: (w, h), format, keep_contents: false, charge: None }
+        Target { texture, view, size: (w, h), format, keep_contents: false, nominal: None, charge: None }
     }
 
     /// A video frame in planar YUV 4:2:0 (`code`: `yuv::YUV_*`), converted to RGBA by the card.
@@ -259,10 +306,12 @@ impl Gpu {
         let [r, g, b] = layers.clear.map(f64::from);
         let mut enc = self.device.create_command_encoder(&Default::default());
         drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
+        self.flush();
         self.queue.submit([enc.finish()]);
         for q in &layers.quads {
             f.draw_layer(q, &target);
         }
+        self.flush();
         (self.read(&target), f.report)
     }
 
@@ -294,6 +343,7 @@ impl Gpu {
             },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
+        self.flush();
         self.queue.submit([enc.finish()]);
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -402,7 +452,7 @@ fn bound_image(vram: &Meter, gpu: &Gpu, i: &crate::layers::Image) -> Option<Boun
     } else {
         gpu.upload(i.width, i.height, &i.rgba)
     };
-    Some(Bound { view, size: (i.width, i.height), image, clamp: i.clamp })
+    Some(Bound { view, size: (i.width, i.height), image, clamp: i.clamp, nominal: None })
 }
 
 /// Layer id in `_rt_imageLayerComposite_<id>_a` / `_b`.
@@ -457,6 +507,13 @@ struct Frame<'a> {
     named: HashMap<String, Option<Bound>>,
     /// Unique effect targets belong to one layer and effect for the life of this renderer.
     effect_targets: HashMap<(i64, usize, String), Target>,
+    /// Render targets kept from frame to frame, with the last frame they were taken: a target
+    /// no one holds any more is taken again instead of making a new texture (making them every
+    /// frame cost milliseconds of CPU and hundreds of MB of fresh memory for big layers).
+    pool: std::cell::RefCell<Vec<(Target, u64)>>,
+    /// Clears of targets taken again from the pool (a new texture starts empty, a reused one
+    /// must too), sent before the next commands.
+    clears: std::cell::RefCell<Option<wgpu::CommandEncoder>>,
     /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`).
     /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`). The targets
     /// are kept until the next frame: they are still on the GPU until then.
@@ -558,8 +615,8 @@ impl<'a> Frame<'a> {
                 ..Default::default()
             }),
             clamp_sampler: d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
-            white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1), clamp: false },
-            black: Bound { view: gpu.upload(1, 1, &[0; 4]), size: (1, 1), image: (1, 1), clamp: false },
+            white: Bound { view: gpu.upload(1, 1, &[255; 4]), size: (1, 1), image: (1, 1), clamp: false, nominal: None },
+            black: Bound { view: gpu.upload(1, 1, &[0; 4]), size: (1, 1), image: (1, 1), clamp: false, nominal: None },
             images: Vec::new(),
             uploads: HashMap::new(),
             pointer: [0.5, 0.5],
@@ -570,6 +627,8 @@ impl<'a> Frame<'a> {
             height: 1,
             named: HashMap::new(),
             effect_targets: HashMap::new(),
+            pool: Default::default(),
+            clears: Default::default(),
             composites: HashMap::new(),
             puppets: HashMap::new(),
             referenced: HashSet::new(),
@@ -596,13 +655,51 @@ impl<'a> Frame<'a> {
 
     /// A render target, charged to the GPU budget (None when it does not fit in it).
     fn target(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<Target> {
+        let (w, h) = (w.clamp(1, self.gpu.max_texture), h.clamp(1, self.gpu.max_texture));
+        let mut pool = self.pool.borrow_mut();
+        // Free: only the pool still holds it (every clone holds the charge).
+        let free = |t: &Target| t.size == (w, h) && t.format == format && t.charge.as_ref().is_some_and(|c| Arc::strong_count(c) == 1);
+        if let Some(entry) = pool.iter_mut().find(|(t, _)| free(t)) {
+            entry.1 = self.frame_no;
+            let t = entry.0.clone();
+            let mut clears = self.clears.borrow_mut();
+            let enc = clears.get_or_insert_with(|| self.gpu.device.create_command_encoder(&Default::default()));
+            drop(pass(enc, &t.view, Some(wgpu::Color::TRANSPARENT)));
+            return Some(t);
+        }
         let mut t = self.gpu.target_as(w, h, format);
         let bytes = t.bytes();
         if !self.vram.take(bytes) {
             return None;
         }
         t.charge = Some(Arc::new(Charge { meter: self.vram.clone(), bytes }));
+        pool.push((t.clone(), self.frame_no));
         Some(t)
+    }
+
+    /// Targets no one took for two frames go back to the budget.
+    fn trim_pool(&self) {
+        let now = self.frame_no;
+        self.pool.borrow_mut().retain(|(t, used)| now - *used <= 2 || t.charge.as_ref().is_some_and(|c| Arc::strong_count(c) > 1));
+    }
+
+    /// How much smaller than its layer an effect buffer can be: the layer is shown at that
+    /// size on the screen, so the pixels beyond it are never seen (a 6000×4000 layer drawn at
+    /// 2560 px wide ran six passes at 24 Mpx each). Steps of 1/8 so a moving layer keeps its
+    /// buffers; 1 when the layer shows at its own size or bigger.
+    fn effect_scale(&self, q: &Quad, main: &Target) -> f32 {
+        // WALLORA_FULL_EFFECTS: effects at their layer's own size, to compare.
+        static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *FULL.get_or_init(|| std::env::var_os("WALLORA_FULL_EFFECTS").is_some()) {
+            return 1.0;
+        }
+        let [a, b, c, d, ..] = q.transform;
+        let model = (a * a + b * b).sqrt().max((c * c + d * d).sqrt());
+        let k = model * main.size.0 as f32 / self.width.max(1) as f32;
+        if !k.is_finite() || k >= 1.0 {
+            return 1.0;
+        }
+        ((k * 8.0).ceil() / 8.0).max(0.125)
     }
 
     /// A render target the frame cannot do without (the screen's own buffers): it is charged
@@ -620,6 +717,7 @@ impl<'a> Frame<'a> {
         self.uploads.clear();
         self.named.clear();
         self.effect_targets.clear();
+        self.pool.borrow_mut().clear();
         self.puppets.clear();
         self.shadow = None;
         self.vram.reset();
@@ -627,8 +725,11 @@ impl<'a> Frame<'a> {
 
     /// Prepares a frame of `layers` at `time`: uploads new pictures, forgets those no longer used.
     fn begin(&mut self, layers: &Layers, time: f32) {
+        let t = std::time::Instant::now();
+        let _done = Defer(move || cpu_profile::add(6, t));
         self.frame_no += 1;
         self.time = time;
+        self.trim_pool();
         self.width = layers.width;
         self.height = layers.height;
         self.composites.clear();
@@ -729,10 +830,16 @@ impl<'a> Frame<'a> {
     }
 
     fn submit(&self, mut encoder: wgpu::CommandEncoder, query: Option<u32>) {
+        let t = std::time::Instant::now();
+        let _done = Defer(move || cpu_profile::add(5, t));
+        let mut batch = self.gpu.batch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(clears) = self.clears.borrow_mut().take() {
+            batch.push(clears.finish());
+        }
         if let (Some(timing), Some(query)) = (&self.timing, query) {
             timing.after_commands(&mut encoder, query);
         }
-        self.gpu.queue.submit([encoder.finish()]);
+        batch.push(encoder.finish());
     }
 
     fn engine(&self) -> HashMap<String, Vec<f32>> {
@@ -827,6 +934,7 @@ impl<'a> Frame<'a> {
         effect_px: Option<(f32, f32)>,
     ) -> bool {
         let Some(assets) = self.assets else { return false };
+        let t_key = std::time::Instant::now();
         let bound: Vec<u32> = textures.keys().copied().collect();
         let (layout, raster) = match &geometry {
             Geometry::Quad(_) => (QUAD_LAYOUT, Raster::default()),
@@ -837,6 +945,8 @@ impl<'a> Frame<'a> {
             let mut shared = self.gpu.materials.lock().unwrap_or_else(|e| e.into_inner());
             shared.entry(key).or_insert_with(|| Arc::new(Material::new(&self.gpu.device, assets, shader, combos, &bound, blend, format, layout, raster))).clone()
         };
+        cpu_profile::add(0, t_key);
+        let t_defaults = std::time::Instant::now();
         // Unbound slots: the texture named by the shader annotation, else white.
         let defaults: Vec<(u32, Option<String>)> = match &*material {
             Err(e) => {
@@ -862,6 +972,8 @@ impl<'a> Frame<'a> {
             all.insert(s, b);
         }
         let Ok(m) = &*material else { return false };
+        cpu_profile::add(1, t_defaults);
+        let t_uniforms = std::time::Instant::now();
         // Effect passes that go through the matrix get the quad in pixels of the target, centred,
         // y up, as in WE: shaders reading `a_Position` themselves (raymarchers) see pixels.
         // Passes writing raw `a_Position` keep the clip-space quad.
@@ -885,8 +997,11 @@ impl<'a> Frame<'a> {
         let names: Vec<(String, String)> = all.keys().map(|s| (format!("g_Texture{s}Resolution"), format!("g_Texture{s}Texel"))).collect();
         let mut owned: HashMap<String, Vec<f32>> = HashMap::new();
         for ((res, texel), b) in names.iter().zip(all.values()) {
-            let (w, h) = (b.size.0 as f32, b.size.1 as f32);
-            owned.insert(res.clone(), vec![w, h, b.image.0 as f32, b.image.1 as f32]);
+            let ((w, h), image) = match b.nominal {
+                Some((nw, nh)) => ((nw as f32, nh as f32), (nw as f32, nh as f32)),
+                None => ((b.size.0 as f32, b.size.1 as f32), (b.image.0 as f32, b.image.1 as f32)),
+            };
+            owned.insert(res.clone(), vec![w, h, image.0, image.1]);
             owned.insert(texel.clone(), vec![1.0 / w, 1.0 / h]);
         }
         // g_TexelSize: size of one texel of the input texture (bloom downsampling, sharpen effects).
@@ -901,6 +1016,8 @@ impl<'a> Frame<'a> {
             let data = m.fill(b, constants, &engine);
             bufs.push((b.binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &data, usage: wgpu::BufferUsages::UNIFORM })));
         }
+        cpu_profile::add(2, t_uniforms);
+        let t_groups = std::time::Instant::now();
         let e0: Vec<_> = bufs.iter().map(|(b, buf)| wgpu::BindGroupEntry { binding: *b, resource: buf.as_entire_binding() }).collect();
         let g0 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group0, entries: &e0 });
         let mut e1 = Vec::new();
@@ -910,6 +1027,8 @@ impl<'a> Frame<'a> {
             e1.push(wgpu::BindGroupEntry { binding: slot * 2 + 1, resource: wgpu::BindingResource::Sampler(self.sampler_for(b)) });
         }
         let g1 = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &m.group1, entries: &e1 });
+        cpu_profile::add(3, t_groups);
+        let _encode = Encode(std::time::Instant::now());
         if let Some((vertices, count, indices, depth)) = mesh {
             // Uploaded once while the same buffers are drawn (models, unchanged script meshes).
             let key = Arc::as_ptr(vertices) as usize;
@@ -1197,7 +1316,7 @@ impl<'a> Frame<'a> {
             }
         }
         self.submit(enc, query);
-        Bound { view: target.view.clone(), size: target.size, image: target.size, clamp: true }
+        Bound { view: target.view.clone(), size: target.size, image: target.size, clamp: true, nominal: None }
     }
 
     /// The 3D pass: models with depth, lit by the scene's directional lights. An orthogonal scene
@@ -1451,7 +1570,7 @@ impl<'a> Frame<'a> {
             engine,
             &fullscreen(),
             dst.format,
-            Some((dst.size.0 as f32, dst.size.1 as f32)),
+            Some((dst.shown_size().0 as f32, dst.shown_size().1 as f32)),
         );
         self.submit(enc, query);
         ok.then_some(()).ok_or("shader refused")
@@ -1461,9 +1580,16 @@ impl<'a> Frame<'a> {
     /// budget does not hold the buffers: the layer is then drawn without its effects).
     fn run_effects(&mut self, q: &Quad, main: &Target) -> Option<Target> {
         let g = self.gpu;
+        // The layer's own size (what the shaders are told), and the buffers' real size.
         let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
-        let first = self.target(w, h, FORMAT)?;
-        let second = self.target(w, h, FORMAT)?;
+        let k = self.effect_scale(q, main);
+        let scaled = |n: u32| ((n as f32 * k).round() as u32).max(1);
+        let nominal = (k < 1.0).then_some((w, h));
+        let (bw, bh) = (scaled(w), scaled(h));
+        let mut first = self.target(bw, bh, FORMAT)?;
+        let mut second = self.target(bw, bh, FORMAT)?;
+        first.nominal = nominal;
+        second.nominal = nominal;
         let buffers = [first, second];
         let mut current = 0;
         let (mut enc, mut query) = self.encoder();
@@ -1500,14 +1626,18 @@ impl<'a> Frame<'a> {
             self.simple(&mut enc, &src.view, uv, &buffers[0].view, FULL, color, Blend::Normal, true);
         }
         self.submit(enc, query);
-        let scene = scene.bound();
+        // The copy is held to the end: a target no one holds goes back to the pool, and the
+        // passes below still read it.
+        let scene_held = scene;
+        let scene = scene_held.bound();
         for chain in &q.effects {
             let mut fbos: HashMap<String, Target> = HashMap::new();
             for f in &chain.fbos {
                 let s = f.scale.max(1.0);
                 let format = if f.float { FLOAT } else { FORMAT };
-                let size = [(w as f32 / s).round() as u32, (h as f32 / s).round() as u32]
+                let size = [(bw as f32 / s).round() as u32, (bh as f32 / s).round() as u32]
                     .map(|n| n.clamp(1, g.max_texture));
+                let shown = nominal.map(|_| [(w as f32 / s).round() as u32, (h as f32 / s).round() as u32].map(|n| n.max(1)));
                 if f.unique {
                     // A unique target belongs to one layer and effect for the life of the renderer.
                     let key = (q.id, chain.index, f.name.clone());
@@ -1522,9 +1652,11 @@ impl<'a> Frame<'a> {
                     }
                     if let Some(target) = self.effect_targets.get_mut(&key) {
                         target.keep_contents = true;
+                        target.nominal = shown.map(|[x, y]| (x, y));
                         fbos.insert(f.name.clone(), target.clone());
                     }
-                } else if let Some(target) = self.target(size[0], size[1], format) {
+                } else if let Some(mut target) = self.target(size[0], size[1], format) {
+                    target.nominal = shown.map(|[x, y]| (x, y));
                     fbos.insert(f.name.clone(), target);
                 }
             }
@@ -1546,12 +1678,15 @@ impl<'a> Frame<'a> {
                 }
             }
         }
+        drop(scene_held);
         let [a, b] = buffers;
         Some(if current == 0 { a } else { b })
     }
 
     /// Draws a particle layer: all its sprites in one call, with our textured-quad shader.
     fn draw_sprites(&mut self, q: &Quad, sprites: &[crate::particles::Sprite], target: &Target) {
+        let t = std::time::Instant::now();
+        let _done = Defer(move || cpu_profile::add(7, t));
         if sprites.is_empty() {
             return;
         }
@@ -1799,6 +1934,11 @@ impl<'a> Renderer<'a> {
         self.frame.timing = crate::timing::GpuTiming::new(self.frame.gpu.device());
     }
 
+    /// WALLORA_CPU_PROFILE: prints the CPU time of the draw path by section, per frame drawn.
+    pub fn print_cpu_profile(&self) {
+        cpu_profile::print(self.frame.frame_no);
+    }
+
     pub fn take_gpu_ms(&mut self) -> Option<f64> {
         self.frame.timing.as_mut()?.take_ms(self.frame.gpu.device(), self.frame.gpu.queue())
     }
@@ -1903,6 +2043,7 @@ impl<'a> Renderer<'a> {
             p.set_bind_group(0, &bind, &[]);
             p.draw(0..3, 0..1);
         }
+        gpu.flush();
         gpu.queue.submit([enc.finish()]);
     }
 
@@ -1945,6 +2086,7 @@ impl<'a> Renderer<'a> {
             self.frame.draw_layer(q, target);
             if self.profile {
                 let cpu = t.elapsed().as_secs_f64() * 1000.0;
+                gpu.flush();
                 let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
                 self.frame.report.layer_ms.push((q.name.clone(), cpu, t.elapsed().as_secs_f64() * 1000.0));
             }
@@ -1975,6 +2117,7 @@ impl<'a> Renderer<'a> {
                 self.frame.draw_scene3d(s, &s.meshes, target, &depth, true);
             }
         }
+        gpu.flush();
         if let Some(timing) = &mut self.frame.timing {
             timing.finish_frame(gpu.device(), gpu.queue());
         }
@@ -2040,6 +2183,22 @@ pub fn we_assets_or_skip(need: &str) -> Option<std::path::PathBuf> {
             None
         }
         None => panic!("no Wallpaper Engine assets ({need} missing): this test would pass without proving anything; set WALLORA_ALLOW_ASSET_SKIP=1 to skip it explicitly"),
+    }
+}
+
+/// Runs a closure when dropped (profiling of functions with several returns).
+struct Defer<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+/// Times the end of a material draw (encoding), when dropped.
+struct Encode(std::time::Instant);
+impl Drop for Encode {
+    fn drop(&mut self) {
+        cpu_profile::add(4, self.0);
     }
 }
 
@@ -2310,6 +2469,15 @@ mod budget_tests {
         drop(kept.clone());
         assert_eq!(renderer.frame.vram.used(), used, "a copy going away gives nothing back");
         drop(kept);
+        // The pool keeps it for the next frames: taken again, it costs nothing more.
+        assert_eq!(renderer.frame.vram.used(), used, "kept by the pool");
+        let again = renderer.frame.target(64, 64, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        assert_eq!(renderer.frame.vram.used(), used, "taken again from the pool, not made anew");
+        drop(again);
+        // Unused for more than two frames: the bytes are given back, once.
+        let mut renderer = renderer;
+        renderer.frame.frame_no += 3;
+        renderer.frame.trim_pool();
         assert_eq!(renderer.frame.vram.used(), 0, "the last one gives the bytes back");
     }
 }
@@ -2416,7 +2584,7 @@ mod yuv_tests {
             assert_eq!(yuv.len(), crate::yuv::frame_bytes(w, h));
             let want = frame(&dir, &["-i", &file], "rgba");
             let texture = gpu.yuv_frame(w, h, &yuv, code);
-            let target = Target { view: texture.create_view(&Default::default()), texture, size: (w, h), format: FORMAT, keep_contents: false, charge: None };
+            let target = Target { view: texture.create_view(&Default::default()), texture, size: (w, h), format: FORMAT, keep_contents: false, nominal: None, charge: None };
             let got = gpu.read(&target);
             let gap = |other: &[u8]| {
                 assert_eq!(got.len(), other.len());

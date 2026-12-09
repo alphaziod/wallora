@@ -204,7 +204,8 @@ pub fn main() {
     // standard error, and never panics when the reader has closed the pipe.
     macro_rules! say {
         ($($t:tt)*) => {
-            if stream { eprintln!($($t)*); } else { println!($($t)*); }
+            if stream { eprintln!($($t)*); } else { renderer.print_cpu_profile();
+    println!($($t)*); }
         };
     }
     let per = |t: f64| t * 1000.0 / drawn.saturating_sub(1).max(1) as f64;
