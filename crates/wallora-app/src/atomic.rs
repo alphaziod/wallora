@@ -3,6 +3,10 @@
 //! a link left where the temporary file goes is never written through.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The counter in the temporary files' names.
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `path` in one step: the bytes go to a temporary file created exclusively (which
 /// never follows a link and never truncates) and renamed over the target (which replaces a
@@ -11,8 +15,6 @@ use std::path::{Path, PathBuf};
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file has no name"))?;
     std::fs::create_dir_all(parent)?;
@@ -101,12 +103,17 @@ mod tests {
         let victim = dir.join("victim");
         std::fs::write(&victim, "keep me").unwrap();
         let name = path.file_name().unwrap();
-        for sequence in 0..64 {
+        // From the counter as it is now: the names this write will try first (other tests
+        // running at the same time move it a little, the links cover far more than that).
+        let next = SEQUENCE.load(Ordering::Relaxed);
+        for sequence in next..next + 64 {
             std::os::unix::fs::symlink(&victim, temporary_name(&path, name, sequence)).unwrap();
         }
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me", "the file a link pointed at is untouched");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        // The taken names were really met and stepped over.
+        assert!(SEQUENCE.load(Ordering::Relaxed) > next + 1, "the write did not meet the links");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

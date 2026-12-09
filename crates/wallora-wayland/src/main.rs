@@ -37,7 +37,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
@@ -625,8 +625,25 @@ impl Wallpaper {
 
 /// Loads a wallpaper folder: its assets, its scene, its values and its scripts. The error
 /// says why it could not be read; the caller decides what to do about it.
-fn load_wallpaper(dir: &Path, shared: Option<PathBuf>) -> Result<Wallpaper, String> {
+/// The assets of the wallpapers opened so far, by folder. They live as long as the player
+/// (the renderers borrow them for good): a wallpaper given back to a screen, or tried again
+/// after a failure, reuses them instead of leaking another copy every time.
+static OPENED: std::sync::Mutex<Option<HashMap<PathBuf, &'static Assets>>> = std::sync::Mutex::new(None);
+
+fn assets_of(dir: &Path, shared: Option<PathBuf>) -> Result<&'static Assets, String> {
+    let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    let opened = opened.get_or_insert_with(HashMap::new);
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if let Some(assets) = opened.get(&key) {
+        return Ok(assets);
+    }
     let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(dir, shared).map_err(|e| e.to_string())?));
+    opened.insert(key, assets);
+    Ok(assets)
+}
+
+fn load_wallpaper(dir: &Path, shared: Option<PathBuf>) -> Result<Wallpaper, String> {
+    let assets = assets_of(dir, shared)?;
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).map_err(|e| format!("project.json: {e}"))?).map_err(|e| format!("project.json: {e}"))?;
     let mut base: Scene = from_slice(&assets.get("scene.json").ok_or("no scene.json")?).map_err(|e| format!("scene.json: {e}"))?;
     wallora_render::scene3d::attach_model_materials(&mut base, assets);

@@ -457,6 +457,8 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     if assets.is_none() && is_scene(&dir) {
         return Err("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders).".into());
     }
+    // The wallpaper applied before: given back as « the last one » if this one cannot start.
+    let before = last();
     write_last(&last_file(), &dir);
 
     let states = [unit_state(UNITS[0]), unit_state(UNITS[1])];
@@ -524,7 +526,19 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
 
     // The unit must be free: `systemd-run` refuses a name the manager still knows.
     free_unit(unit);
-    let marker = start(unit, &dir, &ulog)?;
+    let marker = match start(unit, &dir, &ulog) {
+        Ok(marker) => marker,
+        Err(e) => {
+            // Left running, the unit that showed nothing would start again and again
+            // (Restart=on-failure) above the wallpaper still playing, and the next session
+            // would bring back a wallpaper that does not start.
+            let _ = systemctl(&["stop", &format!("{unit}.service")]).status();
+            if let Some(before) = before {
+                write_last(&last_file(), &before);
+            }
+            return Err(e);
+        }
+    };
     let link = log_path();
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(&ulog, &link);

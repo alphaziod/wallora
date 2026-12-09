@@ -39,8 +39,11 @@ pub struct Setups {
 impl Setups {
     /// The file the setups are read from.
     pub fn path() -> Option<PathBuf> {
+        // A relative XDG_CONFIG_HOME is not valid (XDG): it would name another file for the
+        // app and for the player, which do not run in the same folder.
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         Some(base.join("wallora/screens.json"))
     }
