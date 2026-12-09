@@ -200,6 +200,13 @@ fn x11_binding(screens: &[wallora_desktop::gnome::Screen], pos: (i32, i32), size
     (screen, native)
 }
 
+/// The size whose proportions the picture is cut with: what is seen of it. Under GNOME the
+/// extension stretches the window over its whole screen, and mutter may keep the window at the
+/// work area's size (2560×1400 on a 2560×1440 screen): the screen is what is seen.
+fn seen_size(gnome_ext: bool, window: (u32, u32), screen: Option<(u32, u32)>) -> (u32, u32) {
+    if gnome_ext { screen.unwrap_or(window) } else { window }
+}
+
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
 /// cover crop of `Renderer::present` and the part of the picture the screen shows.
 fn cover_point(scene: (u32, u32), window: (u32, u32), frame: Frame, p: [f32; 2]) -> [f32; 2] {
@@ -325,13 +332,12 @@ impl App {
             return vec![(ScreenKey::Position(0, 0), base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0)))];
         }
         if self.gnome_ext {
-            // Fullscreen on its screen; the extension keeps them minimized and shows their
-            // content as the background. Fullscreen pins each window to its screen's exact
-            // geometry: a plain window is first clamped to the work area (GNOME's panel takes
-            // 32 logical pixels: a 2048×1152 screen gave a 2048×1120 window, 2560×1400 real
-            // pixels on a 2560×1440 screen) and the extension's later resize of a window that
-            // stays on the same screen does not take effect, so the copy then showed bars.
-            // The size comes from GNOME itself (winit's monitor sizes are wrong under GNOME).
+            // One window per screen; the extension keeps them minimized and shows their content
+            // as the background, stretched over the whole screen. A plain window is clamped to
+            // the work area (GNOME's panel takes 32 logical pixels: 2560×1400 real pixels on a
+            // 2560×1440 screen), so the picture is cut with the screen's proportions, not the
+            // window's (see `present` in `redraw`). The size comes from GNOME itself (winit's
+            // monitor sizes are wrong under GNOME).
             let monitors: Vec<_> = el.available_monitors().collect();
             let names: Vec<Option<String>> = monitors.iter().map(|m| m.name()).collect();
             return monitors
@@ -603,7 +609,7 @@ impl App {
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
         // The extension's pointer, when its state changed: the window it is over and the position
-        // there, in the window's pixels — the same values winit gives on the X11 paths.
+        // there, in the screen's true pixels (the window, stretched over the screen, may be smaller).
         if gnome_ext && let Some(source) = &l.pointer {
             let state = source.state();
             if state != l.pointer_last {
@@ -652,7 +658,10 @@ impl App {
             && let Some(w) = l.wins.iter().find(|w| w.window.id() == id)
             && let Some(point) = pointers.get_mut(w.playing)
         {
-            *point = Some(cover_point(l.playing[w.playing].wallpaper(wp).size, (w.config.width, w.config.height), w.frame, p));
+            // The extension gives the pointer in the screen's true pixels, and the window is
+            // stretched over the whole screen: the screen is what the point is a part of.
+            let seen = seen_size(gnome_ext, (w.config.width, w.config.height), w.gnome.as_ref().map(|s| s.native));
+            *point = Some(cover_point(l.playing[w.playing].wallpaper(wp).size, seen, w.frame, p));
         }
         // The scene and the layers of every wallpaper shown: one set for the screens that
         // show it.
@@ -738,12 +747,17 @@ impl App {
                 }
             };
             let view = frame.texture.create_view(&Default::default());
-            w.renderer.present(&view, w.config.format, (w.config.width, w.config.height));
-            w.window.pre_present_notify();
-            l.gpu.queue().present(frame);
             let surface = (w.config.width, w.config.height);
             let pixels = if self.desktop { w.gnome.as_ref().map(|screen| screen.native).or(w.native).unwrap_or(surface) } else { surface };
-            outputs.extend(RenderTarget::screen(&w.renderer, surface, pixels));
+            // The part of the picture is cut with the proportions of what is seen. Under GNOME
+            // the extension stretches the window over its whole screen, and mutter may keep that
+            // window at the work area's size (2560×1400 on a 2560×1440 screen, the panel taken
+            // off): cut for the window, the copy showed the picture's sides squeezed into bars.
+            let shown = seen_size(self.gnome_ext, surface, Some(pixels));
+            w.renderer.present(&view, w.config.format, shown);
+            w.window.pre_present_notify();
+            l.gpu.queue().present(frame);
+            outputs.extend(RenderTarget::screen(&w.renderer, shown, pixels));
             l.frame.presented();
         }
         if l.frame.due() {
@@ -1425,6 +1439,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn under_gnome_the_picture_is_cut_for_the_screen_not_the_clamped_window() {
+        // CITRUS (2719898311): a 1980×1080 scene whose picture is 1920 wide, 30 empty columns
+        // on each side. Rendered to cover a 2560×1440 screen: 2640×1440.
+        let picture = (2640, 1440);
+        let screen = (2560, 1440);
+        let clamped = (2560, 1400);
+        let seen = seen_size(true, clamped, Some(screen));
+        assert_eq!(seen, screen);
+        let uv = Cover::framed(picture, seen, Frame::CENTRED).uv;
+        // 40 picture columns (the 30 empty scene columns) are cut on each side.
+        assert!((uv[0] * picture.0 as f32 - 40.0).abs() < 0.5, "{uv:?}");
+        // Cut for the window instead, the sides stayed in and the copy showed them as bars.
+        let wrong = Cover::framed(picture, clamped, Frame::CENTRED).uv;
+        assert!(wrong[0] * (picture.0 as f32) < 4.0, "{wrong:?}");
+        // Outside GNOME the window is what is seen.
+        assert_eq!(seen_size(false, clamped, Some(screen)), clamped);
+        assert_eq!(seen_size(true, clamped, None), clamped);
+    }
 
     #[test]
     fn an_output_winit_cannot_name_still_gets_a_window() {
