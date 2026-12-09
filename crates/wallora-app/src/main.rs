@@ -13,6 +13,7 @@ mod bugs;
 mod browse;
 mod collections;
 mod filters;
+mod folders;
 mod framing;
 mod launch;
 mod props;

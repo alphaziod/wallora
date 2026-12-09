@@ -251,6 +251,17 @@ pub const ACCENTS: [(&str, [u8; 3]); 9] = [
     ("slate", [0x6f, 0x83, 0x96]),
 ];
 
+/// A string setting of GNOME's interface (`org.gnome.desktop.interface`), as the shell reads it.
+pub fn interface_string(root: &Path, key: &str) -> Option<String> {
+    let out = gsettings(root, None).args(["get", INTERFACE, key]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string())
+}
+
+/// Sets a string setting of GNOME's interface, through the shell's settings service.
+pub fn set_interface_string(root: &Path, bus: &str, key: &str, value: &str) -> bool {
+    gsettings(root, Some(bus)).args(["set", INTERFACE, key, value]).status().is_ok_and(|s| s.success())
+}
+
 /// The accent colour GNOME uses now.
 pub fn accent(root: &Path) -> Option<String> {
     let out = gsettings(root, None).args(["get", INTERFACE, "accent-color"]).output().ok()?;

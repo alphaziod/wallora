@@ -184,6 +184,8 @@ pub fn follow(dir: &Path, id: &str) -> Option<String> {
         let _ = crate::atomic::write_atomic(&p, color.as_bytes());
     }
     set_gtk(Some((&color, fg)));
+    // GNOME's folder icons are blue whatever the accent: they get the colour too.
+    crate::folders::follow(rgb);
     let bus = gnome::bus();
     let shell = bus.as_deref().is_some_and(|b| gnome::set_shell_accent(b, &color));
     // The programs that know GNOME's nine colours only get the closest one.
@@ -215,6 +217,7 @@ pub fn restore() {
         let _ = std::fs::remove_file(p);
     }
     set_gtk(None);
+    crate::folders::restore();
     let bus = gnome::bus();
     if let Some(b) = &bus {
         gnome::set_shell_accent(b, "");
