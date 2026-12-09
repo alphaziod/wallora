@@ -3,7 +3,7 @@
 //! `$XDG_CONFIG_HOME/wallora/bugs.json` is a sorted list of wallpaper ids (a report of them comes later).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn path() -> PathBuf {
     wallora_library::config_dir().join("bugs.json")
@@ -27,11 +27,14 @@ pub fn load() -> BTreeSet<String> {
 pub fn set(id: &str, bugged: bool) {
     let mut all = load();
     if bugged { all.insert(id.to_owned()) } else { all.remove(id) };
-    let path = path();
-    let temp = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(&all).unwrap_or_else(|_| "[]".into());
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| std::fs::write(&temp, text)).and_then(|_| std::fs::rename(&temp, &path));
-    if let Err(e) = written {
+    save_to(&path(), &all);
+}
+
+/// Writes the bugs, in one step: the temporary file is created exclusively and renamed over
+/// the target, so that a link left where it goes is never written through.
+fn save_to(path: &Path, all: &BTreeSet<String>) {
+    let text = serde_json::to_string_pretty(all).unwrap_or_else(|_| "[]".into());
+    if let Err(e) = crate::atomic::write_atomic(path, text.as_bytes()) {
         eprintln!("bugs not saved ({}): {e}", path.display());
     }
 }
@@ -43,5 +46,21 @@ mod tests {
         let all = super::parse(r#"["2", "", "1", "2", 3]"#);
         assert_eq!(all.into_iter().collect::<Vec<_>>(), ["1", "2"]);
         assert!(super::parse("pas du json").is_empty());
+    }
+
+    #[test]
+    fn the_bugs_file_is_not_written_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("wallora-bugs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bugs.json");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        // A link left where the temporary file goes must not be written through.
+        std::os::unix::fs::symlink(&victim, path.with_extension("json.tmp")).unwrap();
+        super::save_to(&path, &std::collections::BTreeSet::from(["1".to_string()]));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(super::parse(&std::fs::read_to_string(&path).unwrap()).into_iter().collect::<Vec<_>>(), ["1"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

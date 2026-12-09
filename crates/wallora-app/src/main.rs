@@ -7,6 +7,7 @@
 //! says otherwise, and can be listed with a blurred preview.
 
 mod account;
+mod atomic;
 mod bugs;
 mod browse;
 mod collections;

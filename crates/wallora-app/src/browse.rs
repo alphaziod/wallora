@@ -143,10 +143,15 @@ fn fetch_preview(id: &str, url: &str) -> Option<PathBuf> {
     if bytes.is_empty() {
         return None;
     }
-    let temp = path.with_extension(format!("tmp{}", std::process::id()));
     std::fs::create_dir_all(path.parent()?).ok()?;
-    std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, &path)).ok()?;
+    write_preview(&path, &bytes).ok()?;
     Some(path)
+}
+
+/// The preview picture, written in one step: the temporary file is created exclusively and
+/// renamed over the target, so that a link left where it goes is never written through.
+fn write_preview(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::atomic::write_atomic(path, bytes)
 }
 
 /// The picture kept at `path`: the first picture of a GIF (cut or not), else the whole picture.
@@ -627,6 +632,22 @@ mod tests {
         std::fs::write(&path, b"not a picture").unwrap();
         assert!(preview_texture(&path, false).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_preview_is_not_written_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("wallora-preview-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("1234");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        // A link left where the temporary file goes must not be written through.
+        std::os::unix::fs::symlink(&victim, path.with_extension(format!("tmp{}", std::process::id()))).unwrap();
+        write_preview(&path, b"picture").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "picture");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

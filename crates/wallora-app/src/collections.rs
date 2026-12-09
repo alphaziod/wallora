@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use wallora_library::Wallpaper;
 
 /// Longest name kept: it has to fit the library menu.
@@ -71,10 +71,13 @@ pub fn load() -> Vec<Collection> {
 /// Writes the collections: a temporary file first, then renamed, so that a crash cannot leave
 /// half a file.
 pub fn save(all: &[Collection]) {
-    let path = path();
-    let temp = path.with_extension("json.tmp");
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| std::fs::write(&temp, to_text(all))).and_then(|_| std::fs::rename(&temp, &path));
-    if let Err(e) = written {
+    save_to(&path(), all);
+}
+
+/// Writes the collections in `path`, in one step: the temporary file is created exclusively
+/// and renamed over the target, so that a link left where it goes is never written through.
+fn save_to(path: &Path, all: &[Collection]) {
+    if let Err(e) = crate::atomic::write_atomic(path, to_text(all).as_bytes()) {
         eprintln!("collections not saved ({}): {e}", path.display());
     }
 }
@@ -213,6 +216,23 @@ mod tests {
         assert_eq!(add_all(&mut all, "anime", &ids(&["6", "7"])), Ok(("Anime".into(), false, 1)));
         assert_eq!(all[1].ids, ["5", "6", "7"]);
         assert_eq!(add_all(&mut all, " ", &[]), Err(NameError::Empty));
+    }
+
+    #[test]
+    fn the_collections_file_is_not_written_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("wallora-collections-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("collections.json");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        // A link left where the temporary file goes must not be written through.
+        std::os::unix::fs::symlink(&victim, path.with_extension("json.tmp")).unwrap();
+        let all = vec![Collection { name: "A".into(), ids: ids(&["1"]) }];
+        save_to(&path, &all);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()), all);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
