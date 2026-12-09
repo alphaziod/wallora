@@ -368,6 +368,7 @@ export default class WalloraExtension extends Extension {
                 for (const w of this._windowSignals.keys()) {
                     if (!w.minimized)
                         w.minimize();
+                    this._hideMinimised(w);
                 }
                 keep = this._windowSignals.size > 0;
             }, 'Wallora: keeping the windows minimised failed');
@@ -375,6 +376,13 @@ export default class WalloraExtension extends Extension {
                 this._minimisedId = 0;
             return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
         });
+    }
+
+    // A minimised Wallora window's picture is never drawn in front of the desktop.
+    _hideMinimised(w) {
+        const actor = w.get_compositor_private?.();
+        if (w.minimized && actor?.visible)
+            actor.hide();
     }
 
     _unwatchMinimised() {
@@ -440,6 +448,12 @@ export default class WalloraExtension extends Extension {
     _manage(w) {
         if (this._windowSignals.has(w))
             return;
+        // The shell is animating the window in (its map effect, which ends by showing the
+        // window's picture at full opacity). Minimised in the middle of it, the window was
+        // shown again by the end of the effect while mutter held it minimised: a picture of
+        // the wallpaper the size of the screen, drawn over every other window, which then
+        // looked gone until something raised them. The effect is ended first.
+        this._relay(() => w.get_compositor_private?.()?.remove_all_transitions?.(), 'Wallora: ending the map effect failed');
         // Placing and minimising a Wallora window runs in the shell's own handlers (a screen
         // unplugged between two reads makes it fail): reported, never thrown at the shell.
         //
@@ -497,6 +511,9 @@ export default class WalloraExtension extends Extension {
         this._relay(() => this._watchPointer());
         this._relay(() => this._watchMinimised());
         place();
+        // Whatever shows a minimised window's picture again (an effect that ends late) is
+        // undone here, then twice a second by the watch: the copies paint it all the same.
+        this._relay(() => this._hideMinimised(w), 'Wallora: hiding a minimised window failed');
         // The copies show the new window now: rebuilding GNOME's backgrounds instead showed its
         // own picture (the still of the wallpaper before) while they were made again.
         for (const copy of this._copies)

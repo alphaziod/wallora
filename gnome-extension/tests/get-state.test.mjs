@@ -199,6 +199,27 @@ actorOld.destroy();
 assert.deepEqual(state().clones, [{monitor: 0, pid: 4545}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4545}], 'the old window closing changes nothing');
 assert.deepEqual(sources(), [actorSwitch], 'the old copy went with its window');
 
+// The shell animates a new window in, and the end of that effect shows its picture again: a
+// window minimised in the middle of it was drawn over every other window. The effect is ended
+// before the window is minimised, and a minimised window's picture shown again is hidden.
+const winMapping = fakeWindow({title: '@wallora@HDMI-1', pid: 4646, monitor: 1});
+const actorMapping = Object.assign(new Actor(), {meta_window: winMapping, visible: true, ended: 0});
+actorMapping.remove_all_transitions = function () { this.ended++; };
+actorMapping.hide = function () { this.visible = false; };
+actorMapping.show = function () { this.visible = true; };
+winMapping.get_compositor_private = () => actorMapping;
+global.window_actors.unshift(actorMapping);
+ext._manage(winMapping);
+assert.equal(actorMapping.ended, 1, 'the map effect is ended before the window is minimised');
+assert.ok(winMapping.minimized, 'the window is minimised');
+assert.equal(actorMapping.visible, false, 'its picture is not drawn in front of the desktop');
+actorMapping.show();
+GLib.runDue();
+assert.equal(actorMapping.visible, false, 'a picture shown again behind the extension\'s back is hidden again');
+assert.ok(winMapping.minimized, 'and the window stays minimised');
+winMapping.emit('unmanaged');
+actorMapping.destroy();
+
 assert.deepEqual(errors, [], 'nothing failed so far');
 
 // A screen unplugged between two reads makes placing throw. The extension reports it and the
