@@ -81,8 +81,8 @@ mod tests {
 
     #[test]
     fn the_entry_runs_the_program_with_apply_whatever_its_path() {
-        let text = entry(Path::new("/home/a b/Wallora 100%.AppImage"));
-        assert!(text.contains("Exec=\"/home/a b/Wallora 100%%.AppImage\" --apply\n"), "{text}");
+        let text = entry(Path::new("/opt/a b/Wallora 100%.AppImage"));
+        assert!(text.contains("Exec=\"/opt/a b/Wallora 100%%.AppImage\" --apply\n"), "{text}");
         assert!(text.starts_with("[Desktop Entry]\nType=Application\n"));
         assert_eq!(exec_quoted(Path::new("/x/$y\"z")), "\"/x/\\\\$y\\\\\"z\"");
     }
