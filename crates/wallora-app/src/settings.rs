@@ -228,7 +228,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     } else {
         for p in missing {
             // What is lost without it, then the package that holds it.
-            let subtitle = format!("{} · {}", tr(p.loses), p.packages);
+            let subtitle = format!("{} · {}", tr(p.loses), tr(p.packages));
             required.add(&adw::ActionRow::builder().title(gtk::glib::markup_escape_text(p.name)).subtitle(gtk::glib::markup_escape_text(&subtitle)).build());
         }
     }

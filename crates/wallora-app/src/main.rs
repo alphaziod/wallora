@@ -1276,7 +1276,7 @@ fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool) {
 
 /// The line under a title: kind, where it comes from, and its rating when it is not for everyone.
 fn meta_line(w: &Wallpaper) -> String {
-    let mut meta = format!("{} · {}", w.kind.label(), source_label(w.source));
+    let mut meta = format!("{} · {}", tr(w.kind.label()), source_label(w.source));
     if w.is_mature() {
         meta.push_str(&format!(" · {}", tr(w.rating.label())));
     }
