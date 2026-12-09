@@ -164,7 +164,45 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         action_rows.push((key, row));
     }
     page.add(&pauses);
+    // Not about another window: a group of its own.
+    let power = adw::PreferencesGroup::builder().title("Énergie").build();
+    {
+        let now = c.get("playbackonbattery").and_then(Value::as_str).unwrap_or("run");
+        let i = ACTIONS.iter().position(|a| a.0 == now).unwrap_or(0);
+        let row = combo("Sur batterie", "Quand l'ordinateur n'est plus branché sur le secteur", &ACTIONS.map(|a| a.1), i);
+        power.add(&row);
+        action_rows.push(("playbackonbattery", row));
+    }
+    page.add(&power);
+
+    // --- the sound the wallpapers carry (Wallora's own keys) ---
+    let sound = adw::PreferencesGroup::builder().title("Son des fonds").description("Le son que certains fonds jouent eux-mêmes (musique, bruitages). Pour un seul fond : « Son du fond » dans ses réglages.").build();
+    let muted = adw::SwitchRow::builder().title("Couper le son de tous les fonds").active(c.get("soundmuted").and_then(Value::as_bool).unwrap_or(false)).build();
+    let volume_now = c.get("soundvolume").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
+    let volume = adw::SpinRow::builder()
+        .title("Volume")
+        .subtitle("En pourcentage du volume prévu par chaque fond")
+        .adjustment(&gtk::Adjustment::new((volume_now * 100.0).round(), 0.0, 100.0, 5.0, 10.0, 0.0))
+        .build();
+    muted.bind_property("active", &volume, "sensitive").invert_boolean().sync_create().build();
+    sound.add(&muted);
+    sound.add(&volume);
+    page.add(&sound);
     drop(c);
+    {
+        let (cfg, changed) = (cfg.clone(), changed.clone());
+        muted.connect_active_notify(move |row| {
+            cfg.borrow_mut().insert("soundmuted".into(), row.is_active().into());
+            changed.set(true);
+        });
+    }
+    {
+        let (cfg, changed) = (cfg.clone(), changed.clone());
+        volume.connect_value_notify(move |row| {
+            cfg.borrow_mut().insert("soundvolume".into(), (row.value().round() / 100.0).into());
+            changed.set(true);
+        });
+    }
 
     // A preset sets its own frame rate; a frame rate typed by hand is kept beside the preset.
     let syncing = Rc::new(Cell::new(false));
