@@ -146,7 +146,7 @@ pub enum Stage {
     Fragment,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Declaration {
     pub ty: String,
     pub name: String,
@@ -154,7 +154,7 @@ pub struct Declaration {
     pub array: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Texture {
     pub slot: u32,
     pub name: String,
@@ -162,6 +162,7 @@ pub struct Texture {
     pub kind: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct StageOutput {
     pub glsl: String,
     pub module: naga::Module,
@@ -169,6 +170,7 @@ pub struct StageOutput {
     pub uniforms: Vec<Declaration>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub vertex: StageOutput,
     pub fragment: StageOutput,

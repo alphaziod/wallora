@@ -112,6 +112,20 @@ pub fn floats(v: &Json) -> Option<Vec<f32>> {
     }
 }
 
+/// Where translated shaders are kept: `WALLORA_SHADER_CACHE` (a folder, or `0` for none), else
+/// `$XDG_CACHE_HOME/wallora/shaders`.
+fn shader_cache() -> Option<std::path::PathBuf> {
+    match std::env::var_os("WALLORA_SHADER_CACHE") {
+        Some(v) if v == "0" => None,
+        Some(v) if !v.is_empty() => Some(v.into()),
+        _ => std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+            .map(|base| base.join("wallora").join("shaders")),
+    }
+}
+
 impl Material {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -143,7 +157,8 @@ impl Material {
             }
             text(format!("shaders/{n}"))
         };
-        let mut program = wallora_shaders::compile(&vs, &fs, &include, combos).map_err(|e| format!("{shader}: {e}"))?;
+        let cache = shader_cache();
+        let mut program = wallora_shaders::cache::compile_cached(&vs, &fs, &include, combos, cache.as_deref()).map_err(|e| format!("{shader}: {e}"))?;
         // A texture slot annotated with a combo (`{"combo":"MASK"}`) switches it on when a texture is bound.
         // Annotations are read from the raw text: older shaders declare the slot inside its own
         // `#if MASK == 1`, so the texture is not in `program.textures` until the combo is on.
@@ -158,7 +173,7 @@ impl Material {
             }
         }
         if &with_textures != combos {
-            program = wallora_shaders::compile(&vs, &fs, &include, &with_textures).map_err(|e| format!("{shader}: {e}"))?;
+            program = wallora_shaders::cache::compile_cached(&vs, &fs, &include, &with_textures, cache.as_deref()).map_err(|e| format!("{shader}: {e}"))?;
         }
 
         // Debugging: WALLORA_DUMP_SHADER=effects/name prints the GLSL given to the GPU.

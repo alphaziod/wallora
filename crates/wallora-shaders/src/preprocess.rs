@@ -14,12 +14,28 @@ pub enum Macro {
 }
 
 /// Comment annotations found while reading the files.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Annotations {
     /// `uniform … name; // {json}`
+    #[serde(with = "as_json_text")]
     pub uniforms: HashMap<String, Json>,
     /// `// [COMBO] {json}`
+    #[serde(with = "as_json_text")]
     pub combos: Vec<Json>,
+}
+
+/// JSON values kept as their text: compact binary formats (the shader cache) cannot hold a value
+/// whose shape is only known when it is read.
+mod as_json_text {
+    use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&serde_json::to_string(value).map_err(serde::ser::Error::custom)?)
+    }
+
+    pub fn deserialize<'de, T: DeserializeOwned, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        serde_json::from_str(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
 }
 
 pub struct Preprocessor<'a> {
