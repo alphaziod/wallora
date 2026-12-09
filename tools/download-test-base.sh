@@ -86,8 +86,17 @@ except (OSError, ValueError):
 if value: c["testlibrary"] = value
 else: c.pop("testlibrary", None)
 os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path + ".tmp", "w") as f: json.dump(c, f, indent=2, ensure_ascii=False)
-os.replace(path + ".tmp", path)
+tmp = path + ".tmp"
+for _ in range(8):
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        break
+    except FileExistsError:
+        os.remove(tmp)          # a stale file, or a link: removed, never written through
+else:
+    raise SystemExit("cannot write " + tmp)
+with os.fdopen(fd, "w") as f: json.dump(c, f, indent=2, ensure_ascii=False)
+os.replace(tmp, path)
 PY
 }
 
@@ -189,6 +198,13 @@ while [ -z "$ACCOUNT" ]; do
 	printf '%s ' "$(t 'Nom de compte Steam :' 'Steam account name:')"
 	read -r ACCOUNT </dev/tty || exit 1
 done
+# The name goes on steamcmd's command line, where a token that starts with a sign is read as a
+# command and one that starts with @ as an option: the same rule the application applies.
+bad_account=0
+case "$ACCOUNT" in ''|+*|-*|@*|*+*|*[[:space:]]*) bad_account=1 ;; esac
+[ "${#ACCOUNT}" -le 64 ] || bad_account=1
+[ "$bad_account" = 0 ] || fail "Le nom de compte n'est pas un nom de compte Steam : ni espace, ni signe +, et il ne commence ni par +, ni par -, ni par @." \
+	"The account name is not a Steam account name: no space, no + sign, and it does not start with +, - or @."
 logged_in() { scmd +login "$ACCOUNT" +quit </dev/null 2>&1 | grep -q -E 'Steam Public\.\.\.OK|Logged in OK'; }
 if ! logged_in; then
 	t "steamcmd va demander le mot de passe, puis le code Steam Guard (appli Steam ou e-mail)." \

@@ -4,7 +4,7 @@
 use adw::prelude::*;
 
 /// Valve's own archive, for systems without a package.
-const MANUAL: &str = "mkdir -p ~/.local/share/steamcmd\ncurl -sqL -o /tmp/steamcmd_linux.tar.gz \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\"\necho \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  /tmp/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf /tmp/steamcmd_linux.tar.gz -C ~/.local/share/steamcmd";
+const MANUAL: &str = "mkdir -p ~/.local/share/steamcmd\nd=$(mktemp -d) && curl -sqL -o \"$d/steamcmd_linux.tar.gz\" \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\" && echo \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  $d/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf \"$d/steamcmd_linux.tar.gz\" -C ~/.local/share/steamcmd";
 
 /// The commands that install steamcmd on a family of systems.
 pub struct Guide {
@@ -37,7 +37,7 @@ pub const GUIDES: [Guide; 7] = [
     Guide {
         name: "Fedora, RHEL, Rocky, AlmaLinux",
         ids: &["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"],
-        commands: "sudo dnf install glibc.i686 libstdc++.i686\nmkdir -p ~/.local/share/steamcmd\ncurl -sqL -o /tmp/steamcmd_linux.tar.gz \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\"\necho \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  /tmp/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf /tmp/steamcmd_linux.tar.gz -C ~/.local/share/steamcmd",
+        commands: "sudo dnf install glibc.i686 libstdc++.i686\nmkdir -p ~/.local/share/steamcmd\nd=$(mktemp -d) && curl -sqL -o \"$d/steamcmd_linux.tar.gz\" \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\" && echo \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  $d/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf \"$d/steamcmd_linux.tar.gz\" -C ~/.local/share/steamcmd",
         note: "Pas de paquet steamcmd : on installe les bibliothèques 32 bits, puis l'archive de Valve dans le dossier où Wallora la cherche.",
     },
     Guide {
@@ -189,6 +189,10 @@ mod tests {
                 assert!(guide.commands.contains("sha256sum -c"), "{}", guide.name);
                 // The digest is checked before the archive is unpacked, not after.
                 assert!(guide.commands.find("sha256sum -c") < guide.commands.find("tar zxf"), "{}", guide.name);
+                // The archive is downloaded in a folder of its own, never at a name another
+                // account could have taken in a shared temporary folder.
+                assert!(!guide.commands.contains("/tmp/"), "{}", guide.name);
+                assert!(guide.commands.contains("mktemp -d"), "{}", guide.name);
                 checked += 1;
             }
         }
