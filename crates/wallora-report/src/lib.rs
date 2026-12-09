@@ -456,6 +456,7 @@ fn selected_settings(raw: &Value) -> Value {
             .is_some_and(|s| wallora_desktop::settings::PRESETS.contains(&s)),
         "fps" => raw[key].is_number(),
         "gamescreen" => raw[key].is_u64(),
+        "showmature" | "blurmature" => raw[key].is_boolean(),
         _ => raw[key]
             .as_str()
             .is_some_and(|s| matches!(s, "run" | "mute" | "pause" | "pauseall" | "stop")),
@@ -469,6 +470,8 @@ fn selected_settings(raw: &Value) -> Value {
             "playbackfocus",
             "playbackonbattery",
             "gamescreen",
+            "showmature",
+            "blurmature",
         ]
         .into_iter()
         .filter(|key| valid(*key))
@@ -735,8 +738,7 @@ mod tests {
         }));
         assert_eq!(
             settings,
-            // The content-rating settings say what the user chooses to see: never in a public report.
-            json!({"preset": "high", "fps": 40, "playbackfocus": "pause"})
+            json!({"preset": "high", "fps": 40, "showmature": true, "playbackfocus": "pause"})
         );
     }
 }

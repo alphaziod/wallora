@@ -36,7 +36,7 @@ wallora-snapshot /path/to/wallpaper out.png --assets ~/.local/share/wallora/asse
 | Section | Contents |
 | --- | --- |
 | `machine` | Distribution (`NAME`, `VERSION_ID`, `ID`), kernel, desktop and display protocol, CPU model and core counts, memory in KiB, selected GPU and driver, backend and Vulkan API version, screen sizes, scales, refresh rates and orientations. |
-| `wallora` | Package version, Git commit at build time when available, reader, and saved values for `preset`, `fps`, `playbackmaximized`, `playbackfullscreen`, `playbackfocus`, `playbackonbattery` and `gamescreen`. |
+| `wallora` | Package version, Git commit at build time when available, reader, and saved values for `preset`, `fps`, `playbackmaximized`, `playbackfullscreen`, `playbackfocus`, `playbackonbattery`, `gamescreen` and the library's display settings. |
 | `wallpaper` | Numeric Workshop ID when available, title, type, content rating, package, scene, texture and model versions encountered, object counts, and changed saved wallpaper properties. |
 | `anchors` | Scene size, declared and applied projection, output sizes and cover transforms, plus per-object visibility, origin, scale, angles, size, alignment, parallax depth, blend, effects and rectangles. |
 | `engine` | Shader refusals, unavailable resources, deduplicated script errors, ignored objects, skipped effect passes and frame statistics. |

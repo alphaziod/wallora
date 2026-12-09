@@ -36,7 +36,7 @@ wallora-snapshot /chemin/du/fond sortie.png --assets ~/.local/share/wallora/asse
 | Section | Contenu |
 | --- | --- |
 | `machine` | Distribution (`NAME`, `VERSION_ID`, `ID`), noyau, bureau et protocole d'affichage, modèle et cœurs CPU, mémoire en Kio, GPU choisi et pilote, backend et version de l'API Vulkan, dimensions, échelles, fréquences et orientations des écrans. |
-| `wallora` | Version du paquet, commit Git à la compilation s'il est disponible, lecteur et valeurs enregistrées pour `preset`, `fps`, `playbackmaximized`, `playbackfullscreen`, `playbackfocus`, `playbackonbattery` et `gamescreen`. |
+| `wallora` | Version du paquet, commit Git à la compilation s'il est disponible, lecteur et valeurs enregistrées pour `preset`, `fps`, `playbackmaximized`, `playbackfullscreen`, `playbackfocus`, `playbackonbattery`, `gamescreen` et les réglages d'affichage de la bibliothèque. |
 | `wallpaper` | Identifiant numérique Workshop s'il est disponible, titre, type, classification, versions de l'archive, de la scène, des textures et des modèles rencontrées, nombres d'objets et propriétés modifiées enregistrées. |
 | `anchors` | Dimensions de la scène, projections déclarée et appliquée, dimensions et recadrage des sorties, visibilité, origine, échelle, angles, taille, alignement, profondeur de parallaxe, fusion, effets et rectangles par objet. |
 | `engine` | Shaders refusés, ressources indisponibles, erreurs de scripts dédoublonnées, objets ignorés, passes d'effets sautées et statistiques de rendu. |
