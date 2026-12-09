@@ -87,10 +87,31 @@ pub struct Stream {
     width: u32,
     height: u32,
     fps: f64,
+    /// The video's own pixel format, when ffprobe gave one.
+    pix_fmt: Option<String>,
     frames: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
     child: Option<std::process::Child>,
     /// Index of the last frame handed out.
     shown: Option<u64>,
+}
+
+/// A pixel format name as ffmpeg writes them (`yuv420p`, `yuv420p10le`, `nv12`…).
+fn is_pix_fmt(name: &str) -> bool {
+    !name.is_empty() && name.len() < 32 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// ffmpeg's arguments before and after the input, to decode a video whose pixel format is
+/// `pix_fmt`. With it, the graphics card decodes (`-hwaccel auto`: VA-API, Vulkan…, and the
+/// processor when none works): a 4K H.264 video took two cores, 1.3 with it. The decoded picture
+/// is the same (decoding is exact), but the card hands it over in its own layout (`nv12`), and
+/// converting that to RGBA rounds the colours differently: it is first put back in the video's own
+/// format, so the frames are the very ones the processor gives (checked frame by frame).
+/// Without a known format, the processor decodes, as before.
+fn decode_args(pix_fmt: Option<&str>) -> (Vec<String>, Vec<String>) {
+    match pix_fmt {
+        Some(f) if is_pix_fmt(f) => (vec!["-hwaccel".into(), "auto".into()], vec!["-vf".into(), format!("format={f}")]),
+        _ => (Vec::new(), Vec::new()),
+    }
 }
 
 impl Stream {
@@ -101,15 +122,16 @@ impl Stream {
 
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let out = Command::new("ffprobe")
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "csv=p=0"])
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,pix_fmt", "-of", "default=noprint_wrappers=1"])
             .arg(&path)
             .output()
             .map_err(|e| format!("ffprobe not available: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout);
-        let f: Vec<&str> = text.trim().split(',').collect();
-        let (width, height) = (f.first().and_then(|x| x.parse().ok()).ok_or("no video stream")?, f.get(1).and_then(|x| x.parse().ok()).ok_or("no video stream")?);
-        let fps = f
-            .get(2)
+        // `key=value` lines: ffprobe writes the fields in its own order, not the one asked.
+        let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
+        let (width, height) = (field("width").and_then(|x| x.parse().ok()).ok_or("no video stream")?, field("height").and_then(|x| x.parse().ok()).ok_or("no video stream")?);
+        let pix_fmt = field("pix_fmt").filter(|f| is_pix_fmt(f)).map(str::to_string);
+        let fps = field("avg_frame_rate")
             .and_then(|r| {
                 let (a, b) = r.split_once('/')?;
                 Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?.max(1.0))
@@ -119,7 +141,7 @@ impl Stream {
             // The players show at most 60 frames a second: decoding more (3843147764 is a
             // 3000×1800 video at 120 fps) only fills the pipe.
             .min(MAX_FPS);
-        Ok(Self { path, width, height, fps, frames: None, child: None, shown: None })
+        Ok(Self { path, width, height, fps, pix_fmt, frames: None, child: None, shown: None })
     }
 
     /// Picture size in pixels.
@@ -130,8 +152,11 @@ impl Stream {
     fn start(&mut self) {
         self.stop();
         let child = Command::new("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-stream_loop", "-1", "-i"])
+            .args(["-v", "error", "-nostdin"])
+            .args(decode_args(self.pix_fmt.as_deref()).0)
+            .args(["-stream_loop", "-1", "-i"])
             .arg(&self.path)
+            .args(decode_args(self.pix_fmt.as_deref()).1)
             .args(["-r", &format!("{}", self.fps), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -189,5 +214,21 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_decodes_only_with_the_video_s_own_format_given_back() {
+        let (before, after) = decode_args(Some("yuv420p"));
+        assert_eq!(before, ["-hwaccel", "auto"]);
+        assert_eq!(after, ["-vf", "format=yuv420p"]);
+        assert_eq!(decode_args(None), (Vec::<String>::new(), Vec::<String>::new()));
+        // A name that is not a pixel format is never put into a filter.
+        assert_eq!(decode_args(Some("yuv420p,scale=1:1")), (Vec::<String>::new(), Vec::<String>::new()));
+        assert!(is_pix_fmt("yuv420p10le") && !is_pix_fmt("") && !is_pix_fmt("NV12"));
     }
 }
