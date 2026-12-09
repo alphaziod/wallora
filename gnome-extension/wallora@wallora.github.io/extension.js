@@ -30,9 +30,7 @@ import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
 import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 
 import {AccentPainter} from './accent.js';
-import {probeBurst, probeEvent, probeStop} from './probe.js';
 
-const pidOf = a => a?.meta_window?.get_pid?.() ?? 0;
 
 const PREFIX = '@wallora@';
 const isWallora = win => win?.title?.startsWith(PREFIX) ?? false;
@@ -102,17 +100,14 @@ class LiveCopy {
         this._bg.layout_manager = new Clutter.BinLayout();
         this._bg.add_child(this._widget);
         this._widget.connect('destroy', () => {
-            probeEvent(`copy gone monitor ${this._bg.monitor} desktop ${takesPresses}`);
             this._cleanup();
         });
-        probeEvent(`copy made monitor ${this._bg.monitor} desktop ${takesPresses}`);
         this._attach();
     }
 
     // `gone`: a window being destroyed, never picked again (it is still listed while it goes).
     _attach(gone = null) {
         const actor = this._find(this._bg.monitor, gone);
-        probeEvent(`attach monitor ${this._bg.monitor} pid ${pidOf(actor)}${gone ? ` (gone ${pidOf(gone)})` : ''}`);
         if (!actor) {
             // Wallora not started yet: look again every second.
             if (!this._pollId) {
@@ -152,7 +147,6 @@ class LiveCopy {
         const actor = this._find(this._bg.monitor);
         if (!actor || actor === this._sourceActor)
             return;
-        probeEvent(`follow monitor ${this._bg.monitor} from pid ${pidOf(this._sourceActor)} to pid ${pidOf(actor)}`);
         this._dropUnder();
         if (this._sourceActor && this._sourceGone)
             this._sourceActor.disconnect(this._sourceGone);
@@ -178,7 +172,6 @@ class LiveCopy {
         const under = this._under;
         if (!under)
             return;
-        probeEvent(`under dropped monitor ${this._bg.monitor} pid ${pidOf(under.actor)}`);
         this._under = null;
         if (under.gone)
             under.actor.disconnect(under.gone);
@@ -225,12 +218,6 @@ class LiveCopy {
                 clone.set_size(m.width * k, m.height * k);
             }
             this._widget.set_clip((wa.x - m.x) * k, (wa.y - m.y) * k, wa.width * k, wa.height * k);
-            const src = this._sourceActor;
-            const sizes = `card ${i} ${Math.round(width)}x${Math.round(height)} screen ${m.width}x${m.height} work ${wa.width}x${wa.height}+${wa.x - m.x}+${wa.y - m.y} window ${src ? `${Math.round(src.width)}x${Math.round(src.height)}` : 'none'}`;
-            if (sizes !== this._lastSizes) {
-                this._lastSizes = sizes;
-                probeEvent(sizes);
-            }
         };
         this._widget.connect('notify::allocation', () => this._placeCard());
         this._placeCard();
@@ -315,23 +302,12 @@ export default class WalloraExtension extends Extension {
                 const old = this.backgroundActor;
                 const result = original.apply(this, args);
                 if (old && old !== this.backgroundActor && old._walloraCopy?.live && this.backgroundActor?._walloraCopy?.live) {
-                    probeEvent(`old background removed at once, monitor ${this._monitorIndex}`);
                     old.remove_all_transitions?.();
                     old.destroy();
                 }
                 return result;
             };
         });
-
-        // The probe: when GNOME makes a new background and when it puts it in place of the old.
-        for (const name of ['_updateBackgroundActor', '_swapBackgroundActor']) {
-            this._injections.overrideMethod(Background.BackgroundManager.prototype, name, original => {
-                return function (...args) {
-                    probeEvent(`${name} monitor ${this._monitorIndex} vignette ${this._vignette}`);
-                    return original.apply(this, args);
-                };
-            });
-        }
 
         // Wallora's windows stay out of every window list.
         this._injections.overrideMethod(Shell.Global.prototype, 'get_window_actors', original => {
@@ -538,8 +514,6 @@ export default class WalloraExtension extends Extension {
     _manage(w) {
         if (this._windowSignals.has(w))
             return;
-        probeEvent(`map ${w.title} pid ${w.get_pid?.()} seq ${w.get_stable_sequence?.()} minimized ${w.minimized}`);
-        probeBurst(Main.layoutManager.monitors);
         // The shell is animating the window in (its map effect, which ends by showing the
         // window's picture at full opacity). Minimised in the middle of it, the window was
         // shown again by the end of the effect while mutter held it minimised: a picture of
@@ -585,13 +559,11 @@ export default class WalloraExtension extends Extension {
         }, 'Wallora: placing a window failed');
         const ids = [
             w.connect('notify::minimized', () => this._relay(() => {
-                probeEvent(`minimized ${w.minimized} ${w.title} pid ${w.get_pid?.()}`);
                 if (!w.minimized)
                     w.minimize();
             }, 'Wallora: keeping a window minimised failed')),
             w.connect('position-changed', place),
             w.connect('unmanaged', () => {
-                probeEvent(`unmanaged ${w.title} pid ${w.get_pid?.()}`);
                 this._windowSignals.delete(w);
                 // The last one is gone: the pointer is nobody's now, and no window is left to
                 // keep down.
@@ -619,7 +591,6 @@ export default class WalloraExtension extends Extension {
     // The wallpaper's theme colour, `#rrggbb`, on the shell's interface; '' gives GNOME's own
     // accent back. Made only when first asked: a shell that never gets a colour is not touched.
     SetAccent(color) {
-        probeEvent(`accent ${color}`);
         this._relay(() => {
             this._accent ??= new AccentPainter();
             this._accent.set(color);
@@ -674,7 +645,6 @@ export default class WalloraExtension extends Extension {
     }
 
     disable() {
-        probeStop();
         this._relay(() => this._accent?.destroy(), 'Wallora: giving the shell its accent back failed');
         this._accent = null;
         this._unwatchPointer();

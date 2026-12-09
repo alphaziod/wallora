@@ -8,11 +8,10 @@ use wallora_desktop::gnome;
 pub const UUID: &str = "wallora@wallora.github.io";
 
 /// The extension's files, as built into the app.
-const FILES: [(&str, &str); 4] = [
+const FILES: [(&str, &str); 3] = [
     ("metadata.json", include_str!("../../../gnome-extension/wallora@wallora.github.io/metadata.json")),
     ("extension.js", include_str!("../../../gnome-extension/wallora@wallora.github.io/extension.js")),
     ("accent.js", include_str!("../../../gnome-extension/wallora@wallora.github.io/accent.js")),
-    ("probe.js", include_str!("../../../gnome-extension/wallora@wallora.github.io/probe.js")),
 ];
 
 /// Where the extension stands on this machine.

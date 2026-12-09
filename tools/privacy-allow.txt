@@ -16,5 +16,4 @@ email	gnome-extension/tests/accent.test.mjs	945d067dd8dde0179d4e9567253031cc916d
 email	crates/wallora-app/src/extension.rs	b33e74a0a170f9bead3d5fd4f7a3d4acccfd51614b9719363a6563ceaba00e88	GNOME extension UUID (path of the extension file the app carries)
 email	crates/wallora-app/src/extension.rs	8466df83dd3dabe83428fb48c6fda8b2c648f6684b53b98511b8a7a316f9e78a	GNOME extension UUID (path of the extension file the app carries)
 email	crates/wallora-app/src/extension.rs	9092cf406eb388e5e0cfa470ada145fb1a7b69c8d294be8a5498815c4eeaf881	GNOME extension UUID (path of the extension file the app carries)
-email	crates/wallora-app/src/extension.rs	aef021ef59ea7028ce6b1c0227698baddb6318dc52329dd3799ae672943604d8	GNOME extension UUID (path of the extension file the app carries)
 email	crates/wallora-app/src/extension.rs	0e5c090029ab91219387415913ffafac09c81956c7bf440889da0c16a8a2503d	GNOME extension UUID (the uuid the app installs)
