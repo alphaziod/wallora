@@ -131,9 +131,22 @@ s'ils manquent ; le script installe steamcmd (l'outil de Valve) s'il manque, et 
 se tape dans steamcmd, jamais dans le script. Ensuite, choisis « Base de test » en haut de la bibliothèque.
 `--uninstall` l'enlève, `--help` liste les options.
 
+## Développé avec l'IA
+
+Wallora est développé avec l'aide de quatre assistants IA :
+
+- **MiniMax**
+- **Codex**
+- **Claude**
+- **Zcode**
+
 ## Mentions légales
 
 Wallora est un projet indépendant et libre sous licence **GPL-3.0-or-later**. Il n'est ni affilié,
 ni soutenu, ni lié à Wallpaper Engine, Kristjan Skutta ou Valve. Il ne contient aucun code ni
 fichier de Wallpaper Engine : il lit les fichiers installés par la copie de l'utilisateur.
 Wallpaper Engine et Steam sont des marques de leurs propriétaires.
+
+Wallora n'est ni affilié, ni soutenu, ni lié à Arch Linux. L'icône représente Arch-chan, un
+personnage créé par des fans, simplement parce que le développeur l'aime bien. Arch Linux et le
+logo Arch Linux sont des marques de leurs propriétaires.

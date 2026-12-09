@@ -145,12 +145,25 @@ never into the script. Then pick "Base de test" at the top of the app's library.
 | `wallora-app` | GTK 4 / libadwaita application |
 | `wallora-view`, `wallora-wayland` | Players |
 
+## Built with AI
+
+Wallora is developed with the help of four AI assistants:
+
+- **MiniMax**
+- **Codex**
+- **Claude**
+- **Zcode**
+
 ## Legal
 
 Wallora is an independent, free project under the **GPL-3.0-or-later** licence. It is not
 affiliated with, endorsed by or connected to Wallpaper Engine, Kristjan Skutta or Valve.
 It contains no code or assets from Wallpaper Engine; it reads the files a user's own copy
 installed. Wallpaper Engine and Steam are trademarks of their owners.
+
+Wallora is not affiliated with, endorsed by or connected to Arch Linux. The icon features
+Arch-chan, a fan-made character, simply because the developer likes her. Arch Linux and the
+Arch Linux logo are trademarks of their owners.
 
 **Keywords**: live wallpaper Linux, animated wallpaper, Wallpaper Engine for Linux,
 Wallpaper Engine Wayland, GNOME live wallpaper, niri, Hyprland, KDE, Steam Workshop
