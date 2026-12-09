@@ -8,13 +8,23 @@
 //! application, which shows the whole picture live): `WLRP1`, then the width and the height of
 //! the frames and the width and the height of the picture itself (four u32, little endian), then
 //! every frame as raw RGBA. It stops when the reader closes the pipe.
+//!
+//! A wallpaper without a scene (the web wallpapers have none) is refused with the reason, the
+//! way the player refuses it: the tool stops and says why, it does not panic.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use wallora_render::{Assets, Cache, Gpu, Layers, Renderer};
 use wallora_scene::{from_slice, Project, Scene};
+
+/// Says why the wallpaper cannot be played and stops, the way the player does: it keeps the
+/// wallpaper it had. A panic here would take the whole tool down.
+fn fail(dir: &Path, error: impl std::fmt::Display) -> ! {
+    eprintln!("wallpaper not loaded ({}): {error}", dir.display());
+    std::process::exit(1);
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,9 +41,14 @@ fn main() {
         }
     };
     let dir = PathBuf::from(dir);
-    let assets = Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper");
-    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
-    let mut base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
+    // The wallpaper is read the way the player reads it: what cannot be read is said, not
+    // panicked on (a web wallpaper has no scene at all).
+    let assets = Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from))
+        .unwrap_or_else(|e| fail(&dir, format!("cannot open the wallpaper: {e}")));
+    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).unwrap_or_else(|e| fail(&dir, format!("project.json: {e}"))))
+        .unwrap_or_else(|e| fail(&dir, format!("project.json: {e}")));
+    let mut base: Scene = from_slice(&assets.get("scene.json").ok_or_else(|| "no scene.json".to_string()).unwrap_or_else(|e| fail(&dir, e)))
+        .unwrap_or_else(|e| fail(&dir, format!("scene.json: {e}")));
     wallora_render::scene3d::attach_model_materials(&mut base, &assets);
     let mut user = project.default_values();
     // WALLORA_VALUES=file.json: the user's own settings (as saved by the app) over the defaults.
