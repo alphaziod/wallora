@@ -85,6 +85,57 @@ fn active(unit: &str) -> bool {
     systemctl(&["is-active", "--quiet", &format!("{unit}.service")]).status().is_ok_and(|s| s.success())
 }
 
+/// What the systemd manager knows of a wallpaper unit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UnitState {
+    /// The manager does not know it: its name is free for `systemd-run`.
+    Free,
+    /// Known, but not running.
+    Stopped,
+    /// Running, or on its way there.
+    Running,
+}
+
+/// The state of `unit` as the manager sees it. A unit it still knows cannot be started again
+/// by `systemd-run` ("A unit with this name already exists"), whether it runs or not.
+fn unit_state(unit: &str) -> UnitState {
+    let name = format!("{unit}.service");
+    let show = |property: &str| {
+        systemctl(&["show", "-p", property, "--value", &name]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if show("LoadState").as_deref() != Some("loaded") {
+        return UnitState::Free;
+    }
+    match show("ActiveState").as_deref() {
+        Some("active") | Some("activating") | Some("reloading") => UnitState::Running,
+        _ => UnitState::Stopped,
+    }
+}
+
+/// The unit to start, and the unit the wallpaper plays now: `systemd-run` refuses a name the
+/// manager already knows, so the unit to start is one it does not know, or one that is freed
+/// before it starts.
+fn pick_unit(states: [UnitState; 2]) -> (usize, Option<usize>) {
+    let playing = states.iter().position(|s| *s == UnitState::Running);
+    let target = match playing {
+        Some(0) => 1,
+        Some(_) => 0,
+        // Nothing runs: the first unit the manager does not know takes the wallpaper.
+        None => states.iter().position(|s| *s == UnitState::Free).unwrap_or(0),
+    };
+    (target, playing)
+}
+
+/// Frees the unit's name: the manager must not know it any more for `systemd-run` to take it
+/// ("A unit with this name already exists"). The unit that plays is never the one freed.
+fn free_unit(unit: &str) {
+    if unit_state(unit) == UnitState::Free {
+        return;
+    }
+    let _ = systemctl(&["stop", &format!("{unit}.service")]).status();
+    let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
+}
+
 /// The wallpaper playing now, if any.
 pub fn playing() -> Option<PathBuf> {
     UNITS.iter().any(|u| active(u)).then(last).flatten()
@@ -176,10 +227,19 @@ fn unit_env(env: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// One launch at a time: quick clicks in the app started several wallpapers.
-fn lock() -> Option<std::fs::File> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    lock_in(&dir)
+/// One launch at a time: quick clicks in the app started several wallpapers. A lock that
+/// cannot be taken stops the launch: two wallpapers must never start at once.
+fn lock(dir: &Path) -> Result<std::fs::File, String> {
+    lock_in(dir).ok_or_else(|| LOCK_UNAVAILABLE.to_string())
+}
+
+/// What the user is told when the launch lock cannot be taken.
+const LOCK_UNAVAILABLE: &str = "Le verrou de lancement est indisponible : aucun fond ne peut être lancé.";
+
+/// The folder the launch lock lives in: the session's own runtime folder, else the temporary
+/// one.
+fn lock_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
 /// The launch lock of `dir`. In a shared `/tmp` the file could be a link to anything: it is
@@ -203,7 +263,18 @@ fn lock_in(dir: &Path) -> Option<std::fs::File> {
 
 /// The wallpaper folder a player process plays: the first argument of its command line.
 fn player_dir(pid: u32) -> Option<PathBuf> {
-    dir_of(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?)
+    player_dir_of(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?)
+}
+
+/// The wallpaper folder a command line plays: only a player's own command line gives one, as
+/// a pid recycled by another program would send the fallback to another program's folder.
+fn player_dir_of(cmdline: &[u8]) -> Option<PathBuf> {
+    let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+    let exe = Path::new(std::str::from_utf8(args.first()?).ok()?);
+    if !is_player(exe, &args) {
+        return None;
+    }
+    dir_of(cmdline)
 }
 
 /// The first argument of a command line (`/proc/<pid>/cmdline`, NUL separated), when it is not
@@ -297,7 +368,9 @@ fn start_failure(log: &str, active: bool) -> Option<String> {
 
 /// Stops the wallpaper and gives GNOME back its own desktop picture.
 pub fn stop() {
-    let _lock = lock();
+    // Stopping is idempotent: a lock that cannot be taken does not keep the wallpaper from
+    // being stopped.
+    let _lock = lock(&lock_dir()).ok();
     stop_units();
     let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
 }
@@ -342,6 +415,14 @@ fn wait_for_still(path: &Path, limit: Duration) -> bool {
     false
 }
 
+/// The wallpaper applied last, written in one step: a file cut short by a crash would be read
+/// as no wallpaper at all, and `--apply` without a folder would then have nothing to play.
+fn write_last(path: &Path, dir: &Path) {
+    if let Err(e) = crate::atomic::write_atomic(path, dir.to_string_lossy().as_bytes()) {
+        eprintln!("last wallpaper not saved ({}): {e}", path.display());
+    }
+}
+
 /// Whether a wallpaper folder is a scene (scenes need Wallpaper Engine's shaders).
 fn is_scene(dir: &Path) -> bool {
     std::fs::read(dir.join("project.json"))
@@ -353,18 +434,24 @@ fn is_scene(dir: &Path) -> bool {
 
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
-    let _lock = lock();
+    apply_in(&lock_dir(), dir)
+}
+
+/// The launch, with the folder the launch lock lives in.
+fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
+    let _lock = lock(lock_dir)?;
     let dir = dir.canonicalize().map_err(|e| format!("Fond introuvable ({}) : {e}", dir.display()))?;
     let desktop = Desktop::detect()?;
     let assets = wallora_library::we_assets();
     if assets.is_none() && is_scene(&dir) {
         return Err("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders).".into());
     }
-    let last = last_file();
-    let _ = std::fs::create_dir_all(last.parent().unwrap_or(&last));
-    let _ = std::fs::write(&last, dir.to_string_lossy().as_bytes());
+    write_last(&last_file(), &dir);
 
-    let (unit, mut old) = if active(UNITS[0]) { (UNITS[1], Some(UNITS[0])) } else { (UNITS[0], Some(UNITS[1])) };
+    let states = [unit_state(UNITS[0]), unit_state(UNITS[1])];
+    let (target, playing) = pick_unit(states);
+    let unit = UNITS[target];
+    let mut old = playing.map(|i| UNITS[i]);
     if !matches!(desktop, Desktop::Gnome { relay: true, .. }) {
         // Without the extension's relay the old wallpaper would stay above the new one.
         stop_units();
@@ -416,6 +503,8 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         }
     };
 
+    // The unit must be free: `systemd-run` refuses a name the manager still knows.
+    free_unit(unit);
     start(unit, &dir, &ulog)?;
     let link = log_path();
     let _ = std::fs::remove_file(&link);
@@ -566,12 +655,12 @@ mod tests {
         // A package install next to a local build (or the dev copy next to the installed one):
         // the player of the other installation is still a wallpaper that must be stopped, or two
         // wallpapers stack on the same screen and the extension picks one of them at random.
-        let other: Vec<&[u8]> = vec![b"/usr/bin/wallora-view", b"/home/x/fond", b"--gnome"];
+        let other: Vec<&[u8]> = vec![b"/usr/bin/wallora-view", b"/wallpapers/fond", b"--gnome"];
         assert!(is_player(Path::new("/usr/bin/wallora-view"), &other), "the other installation's viewer");
-        let other: Vec<&[u8]> = vec![b"/usr/bin/wallora-wayland", b"/home/x/fond"];
+        let other: Vec<&[u8]> = vec![b"/usr/bin/wallora-wayland", b"/wallpapers/fond"];
         assert!(is_player(Path::new("/usr/bin/wallora-wayland"), &other), "the other installation's Wayland player");
         // This installation's own player still counts, and one-off calls still do not.
-        let own: Vec<&[u8]> = vec![b"wallora-view", b"/home/x/fond", b"--gnome"];
+        let own: Vec<&[u8]> = vec![b"wallora-view", b"/wallpapers/fond", b"--gnome"];
         assert!(is_player(&bin("wallora-view"), &own));
         assert!(!is_player(&bin("wallora-view"), &[b"wallora-view", b"--restore-background"]));
         assert!(!is_player(&bin("wallora-wayland"), &[b"wallora-wayland"]));
@@ -581,10 +670,10 @@ mod tests {
     #[test]
     fn the_players_first_argument_is_the_wallpaper_it_plays() {
         // `/proc/<pid>/cmdline`, NUL separated: the folder comes before the options.
-        assert_eq!(dir_of(b"wallora-view /home/x/wallpapers/one --assets /a --gnome "), Some(PathBuf::from("/home/x/wallpapers/one")));
+        assert_eq!(dir_of(b"wallora-view\0/wallpapers/one\0--assets\0/a\0--gnome\0"), Some(PathBuf::from("/wallpapers/one")));
         // Only options, or nothing after the program: no wallpaper to bring back.
-        assert_eq!(dir_of(b"wallora-view --assets /a "), None);
-        assert_eq!(dir_of(b"wallora-view "), None);
+        assert_eq!(dir_of(b"wallora-view\0--assets\0/a\0"), None);
+        assert_eq!(dir_of(b"wallora-view\0"), None);
     }
 
     #[test]
@@ -607,5 +696,74 @@ mod tests {
         assert!(!clones_follow(&state(0, &[]), 137));
         // Extensions before the report send no copies: nothing to check, they pass.
         assert!(clones_follow(&ShellState { monitors: 2, ..Default::default() }, 137));
+    }
+
+    #[test]
+    fn the_unit_started_is_one_the_manager_does_not_know() {
+        // The wallpaper plays on the first unit: the second one takes the new wallpaper.
+        assert_eq!(pick_unit([UnitState::Running, UnitState::Free]), (1, Some(0)));
+        // Nothing plays: a unit the manager does not know takes the wallpaper.
+        assert_eq!(pick_unit([UnitState::Free, UnitState::Free]), (0, None));
+        // The first unit is known but stopped, the second one is free: the free one takes it.
+        assert_eq!(pick_unit([UnitState::Stopped, UnitState::Free]), (1, None));
+        // The wallpaper plays on the second unit: the first one takes the new wallpaper.
+        assert_eq!(pick_unit([UnitState::Free, UnitState::Running]), (0, Some(1)));
+        // Both units run (the fallback brought the old wallpaper back): the new wallpaper takes
+        // the second one, which is freed before it starts.
+        assert_eq!(pick_unit([UnitState::Running, UnitState::Running]), (1, Some(0)));
+    }
+
+    #[test]
+    fn a_launch_that_cannot_lock_does_not_go_through() {
+        // A link where the lock file is: the lock cannot be taken, and no launch goes through.
+        let dir = std::env::temp_dir().join(format!("wallora-launch-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("wallora-launch.lock")).unwrap();
+        let err = apply_in(&dir, Path::new("/nonexistent-wallpaper")).unwrap_err();
+        assert!(err.contains("verrou"), "{err}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_wallpaper_is_written_in_one_step() {
+        let dir = std::env::temp_dir().join(format!("wallora-last-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallpaper");
+        write_last(&path, Path::new("/wallpapers/fond"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "/wallpapers/fond");
+        // A link where the file is is replaced, not written through.
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write_last(&path, Path::new("/wallpapers/other"));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "/wallpapers/other");
+        // No temporary file is left behind.
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.iter().filter(|n| n.ends_with(".tmp")).count(), 0, "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_player_gives_the_folder_to_bring_back() {
+        assert_eq!(player_dir_of(b"wallora-view\0/wallpapers/fond\0--assets\0/a\0--gnome\0"), Some(PathBuf::from("/wallpapers/fond")));
+        // A pid recycled by another program: its folder is not a wallpaper to bring back.
+        assert_eq!(player_dir_of(b"/usr/bin/other\0/wallpapers/other-folder\0"), None);
+        // Options only: no folder to bring back.
+        assert_eq!(player_dir_of(b"wallora-view\0--assets\0/a\0"), None);
+    }
+
+    #[test]
+    fn the_source_stays_readable_by_the_search_tools() {
+        // A NUL byte in the source makes the file "binary" for grep and ripgrep: the most
+        // critical file of the project then goes missing from every search.
+        let source = include_str!("launch.rs");
+        assert!(!source.contains('\0'), "the source holds a NUL byte");
     }
 }

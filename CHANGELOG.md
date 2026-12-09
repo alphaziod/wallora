@@ -25,6 +25,17 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Fixed
 
+#### 2026-12-09
+
+- The wallpaper service to start is one the systemd manager does not know: a unit left active or half loaded by the previous wallpaper made `systemd-run` fail ("A unit with this name already exists"), and no wallpaper could be applied any more until the session ended (`wallora-app`).
+- A launch whose lock cannot be taken does not go through: the wallpaper used to start without its lock, and two of them could start at once (`wallora-app`).
+- The last wallpaper applied is written in one step: a file cut short by a crash was read as no wallpaper at all, and `--apply` without a folder then failed (`wallora-app`).
+- The bugs, the collections and the Workshop previews are written through a temporary file of their own: a link left where it went was written through (`wallora-app`).
+- The launcher's source holds no NUL byte: the file was "binary" for grep and ripgrep, and went missing from every search (`wallora-app`).
+- Two identical screens (a mirror) are matched one by one: the second monitor was always taken for the first one, and a fullscreen window on the second screen paused the wrong one (`wallora-desktop`).
+- The extension's state is read even when it reports no window: the screens, the copies and the overview were lost with it, and the app took the extension for absent (`wallora-desktop`).
+- The wallpaper brought back on the screen that did not follow is read from a player only: a process that had taken the old player's pid gave another program's folder (`wallora-app`).
+
 #### 2026-12-08
 
 - Give the engine's shaders the layer's tint in the 3D pass (`g_Color4`, `g_Color`, `g_Alpha`): the engine's image shaders multiply their texture by it, so an image layer of a 3D scene, and a `perspective: true` one, drew nothing at all (`wallora-render`).
