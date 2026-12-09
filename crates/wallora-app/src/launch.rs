@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use wallora_desktop::gnome;
+use wallora_desktop::marker::Marker;
 
 const UNITS: [&str; 2] = ["wallora", "wallora-b"];
 
@@ -354,13 +355,13 @@ fn stop_units() {
 /// Why `start` failed, if it did. `log` is what the player wrote so far. A unit that is up
 /// without having drawn a frame is not a started wallpaper: apply() then leaves the old one
 /// running instead of stopping it and exposing a bare desktop.
-fn start_failure(log: &str, active: bool) -> Option<String> {
+fn start_failure(log: &str, active: bool, marker: &Marker) -> Option<String> {
     let tail: Vec<&str> = log.lines().rev().take(5).collect();
     let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     if !active {
         return Some(format!("Le fond s'est arrêté au démarrage :\n{tail}"));
     }
-    if !log.contains("first frame on screen") {
+    if !marker.on_screen(log) {
         return Some(format!("Le fond n'a pas affiché sa première image en 10 s :\n{tail}"));
     }
     None
@@ -396,18 +397,12 @@ fn wait_for_clones(bus: &str, pid: u32) -> bool {
     }
 }
 
-/// Whether the player's log says GNOME's own picture is now the wallpaper's still. The line
-/// printed when it could not be set starts with the same words: only the real one counts.
-fn still_is_ready(log: &str) -> bool {
-    log.contains("GNOME desktop picture: still")
-}
-
 /// Waits until the view has made the wallpaper GNOME's own picture (logged when the picture is
 /// written). Best effort: gives up after the limit.
-fn wait_for_still(path: &Path, limit: Duration) -> bool {
+fn wait_for_still(path: &Path, limit: Duration, marker: &Marker) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < limit {
-        if std::fs::read_to_string(path).is_ok_and(|l| still_is_ready(&l)) {
+        if std::fs::read_to_string(path).is_ok_and(|l| marker.still_set(&l)) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -462,12 +457,20 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
 
     let (player, mode, env) = desktop.player();
     // Starts `unit` on `dir` and waits until its first frame is on screen (10 s at most).
-    let start = |unit: &str, dir: &Path, ulog: &Path| -> Result<(), String> {
+    let start = |unit: &str, dir: &Path, ulog: &Path| -> Result<Marker, String> {
         let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
         let _ = std::fs::write(ulog, b"");
+        // The marker of this launch: the token the player prints when its first frame is on
+        // screen. Only the player knows it, so a script error is never taken for a frame.
+        let marker = Marker::new();
+        let mut vars = env.clone();
+        vars.push(marker.env());
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
-            .arg(format!("--property=StandardOutput=truncate:{}", ulog.display()))
+            // Both streams go to the same log, in append mode: two modes on one file would
+            // give the two of them a write position each, and the stdout could overwrite the
+            // errors already written.
+            .arg(format!("--property=StandardOutput=append:{}", ulog.display()))
             .arg(format!("--property=StandardError=append:{}", ulog.display()))
             // A renderer crash (a screen change mid-frame killed one) must not leave the
             // screens on GNOME's own picture for the rest of the session.
@@ -479,7 +482,7 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
             // minute for the socket itself, so starts spread far beyond this window.
             .arg("--property=StartLimitIntervalSec=240")
             .arg("--property=StartLimitBurst=10");
-        c.args(unit_env(&env));
+        c.args(unit_env(&vars));
         c.arg(&player).arg(dir);
         if let Some(a) = &assets {
             c.arg("--assets").arg(a);
@@ -491,21 +494,21 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
         }
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
-            if std::fs::read_to_string(ulog).is_ok_and(|l| l.contains("first frame on screen")) || !active(unit) {
+            if std::fs::read_to_string(ulog).is_ok_and(|l| marker.on_screen(&l)) || !active(unit) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         let text = std::fs::read_to_string(ulog).unwrap_or_default();
-        match start_failure(&text, active(unit)) {
+        match start_failure(&text, active(unit), &marker) {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => Ok(marker),
         }
     };
 
     // The unit must be free: `systemd-run` refuses a name the manager still knows.
     free_unit(unit);
-    start(unit, &dir, &ulog)?;
+    let marker = start(unit, &dir, &ulog)?;
     let link = log_path();
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(&ulog, &link);
@@ -513,7 +516,7 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     // two after the first frame, so stopping the old wallpaper right away exposed the older
     // still: wait for the new one first.
     if matches!(desktop, Desktop::Gnome { relay: true, .. }) {
-        wait_for_still(&ulog, Duration::from_secs(10));
+        wait_for_still(&ulog, Duration::from_secs(10), &marker);
     }
     // The wallpaper the old unit plays, read before it is stopped: brought back on the screen
     // that may not follow the new one.
@@ -588,14 +591,27 @@ mod tests {
 
     #[test]
     fn a_wallpaper_that_drew_nothing_is_not_a_started_wallpaper() {
+        let marker = Marker::new();
         // The unit is up and its first frame is on screen: started.
-        assert!(start_failure("[1.20 s] first frame on screen (that frame took 0.40 s)\n", true).is_none());
+        let drawn = format!("[1.20 s] first frame on screen (that frame took 0.40 s) [{}]\n", marker.token());
+        assert!(start_failure(&drawn, true, &marker).is_none());
         // Up, but nothing drawn within the limit: not started. apply() must then leave the old
         // wallpaper running instead of stopping it and exposing a bare desktop.
-        assert!(start_failure("", true).is_some());
-        assert!(start_failure("[0.30 s] windows created\n", true).is_some());
+        assert!(start_failure("", true, &marker).is_some());
+        assert!(start_failure("[0.30 s] windows created\n", true, &marker).is_some());
         // Stopped: the reason is the stop, with the end of the log.
-        assert!(start_failure("boom\n", false).is_some_and(|e| e.contains("boom")));
+        assert!(start_failure("boom\n", false, &marker).is_some_and(|e| e.contains("boom")));
+    }
+
+    #[test]
+    fn a_script_error_is_not_a_frame_on_screen() {
+        let marker = Marker::new();
+        // A script error that happens to say the words is not a frame on screen: the app
+        // looks for the token only the player knows.
+        assert!(start_failure("script error: first frame on screen\n", true, &marker).is_some());
+        // The line the player prints, with the token: started.
+        let drawn = format!("[1.20 s] first frame on screen (that frame took 0.40 s) [{}]\n", marker.token());
+        assert!(start_failure(&drawn, true, &marker).is_none());
     }
 
     #[test]
@@ -619,9 +635,11 @@ mod tests {
 
     #[test]
     fn a_still_that_could_not_be_set_is_not_taken_for_the_wallpaper() {
-        assert!(still_is_ready("GNOME desktop picture: still of the wallpaper (overview)"));
+        let marker = Marker::new();
+        let still = format!("GNOME desktop picture: still of the wallpaper (overview) [{}]", marker.token());
+        assert!(marker.still_set(&still));
         // The line printed when it failed starts with the same words.
-        assert!(!still_is_ready("GNOME desktop picture not set"));
+        assert!(!marker.still_set(&format!("GNOME desktop picture not set [{}]", marker.token())));
     }
 
     #[test]

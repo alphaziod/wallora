@@ -89,8 +89,9 @@ struct State {
     start: Instant,
     last: Instant,
     frames: u32,
-    /// The first frame has been shown (announced once in the log).
-    shown: bool,
+    /// The "first frame on screen" marker: printed once, when a window has really presented
+    /// an image.
+    frame: wallora_desktop::marker::Frame,
     counted_since: Instant,
     /// Playback rules, started once the screens are known; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
@@ -102,6 +103,12 @@ struct State {
     frame_ms: f64,
     paused_since: Option<Instant>,
     diagnostic: LiveReport,
+}
+
+/// The line the player prints when its first frame is on screen: the words a human reads,
+/// and the token the launcher looks for.
+fn first_frame_line(token: Option<&str>) -> String {
+    format!("first frame on screen{}", wallora_desktop::marker::suffix_of(token))
 }
 
 impl State {
@@ -280,11 +287,12 @@ impl State {
             let surface = (config.width, config.height);
             let pixels = self.output_state.info(&s.output).and_then(|output| ScreenInfo::from_wayland(&output)).map_or(surface, |output| output.pixels);
             outputs.extend(RenderTarget::screen(&s.renderer, surface, pixels));
-            if !self.shown {
-                // Launchers wait for this line before stopping the previous wallpaper.
-                self.shown = true;
-                println!("first frame on screen");
-            }
+            self.frame.presented();
+        }
+        if self.frame.due() {
+            // Launchers wait for this line before stopping the previous wallpaper: it is
+            // printed only once a window has really presented an image.
+            println!("{}", first_frame_line(wallora_desktop::marker::token().as_deref()));
         }
         let screens = self.output_state.outputs().filter_map(|output| ScreenInfo::from_wayland(&self.output_state.info(&output)?)).collect();
         let cpu_ms = begin.elapsed().as_secs_f64() * 1000.0;
@@ -533,7 +541,7 @@ fn main() {
         start: now,
         last: now,
         frames: 0,
-        shown: false,
+        frame: wallora_desktop::marker::Frame::new(),
         counted_since: now,
         playback: None,
         pause: !args.iter().any(|a| a == "--no-pause"),
@@ -592,4 +600,29 @@ fn main() {
     state.screens.clear();
     state.pointer = None;
     drop(event_loop);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_frame_line_carries_the_token_the_launcher_looks_for() {
+        // The player started by hand: the words alone.
+        assert_eq!(first_frame_line(None), "first frame on screen");
+        // Started by the launcher: the token it looks for is in the line.
+        assert_eq!(first_frame_line(Some("wallora-frame-abc")), "first frame on screen [wallora-frame-abc]");
+    }
+
+    #[test]
+    fn the_marker_is_due_only_once_and_only_after_an_image_was_presented() {
+        let mut frame = wallora_desktop::marker::Frame::new();
+        // No window has presented an image: the launcher must not be told the wallpaper is
+        // on screen.
+        assert!(!frame.due());
+        // The first image presented: the marker is due, once.
+        frame.presented();
+        assert!(frame.due());
+        assert!(!frame.due());
+    }
 }

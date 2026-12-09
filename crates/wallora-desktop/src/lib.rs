@@ -16,6 +16,7 @@
 //! desktop tells: GNOME with the Wallora extension, and niri through its IPC socket.
 
 pub mod gnome;
+pub mod marker;
 pub mod niri;
 pub mod session;
 pub mod settings;
@@ -26,6 +27,15 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// The wallpaper the app applied last, as the app writes it in its own configuration (the
+/// "wallpaper" file next to the settings): the player reads it to know that the wallpaper it
+/// shows has been replaced by another one.
+pub fn applied_wallpaper() -> Option<String> {
+    let path = Settings::path()?.parent()?.join("wallpaper");
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
+}
 
 /// Number of programs GameMode is serving now (None: GameMode not reachable).
 pub fn gamemode_clients() -> Option<u32> {

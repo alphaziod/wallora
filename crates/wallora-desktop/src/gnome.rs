@@ -85,6 +85,12 @@ fn shell_env(name: &str) -> Option<String> {
         .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
+/// GNOME Shell's own home folder, as the shell sees it: the still of the wallpaper is
+/// written there, so the shell's user can read it.
+pub fn shell_home() -> Option<PathBuf> {
+    shell_env("HOME").map(PathBuf::from)
+}
+
 /// GNOME Shell's runtime folder (`XDG_RUNTIME_DIR`), reached from here (through
 /// `/proc/<pid>/root` when GNOME runs in a container).
 pub fn runtime_dir() -> Option<PathBuf> {
