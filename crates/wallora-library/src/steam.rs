@@ -232,8 +232,34 @@ pub fn steamcmd_install_dir() -> PathBuf {
     data_dir().join("steam")
 }
 
+/// Whether the account is a name steamcmd can be given after `+login`. The name is one
+/// argument, and steamcmd reads what follows `+login` as a command when it starts with a
+/// sign, its own options starting with `@`: a name that could be one of those is refused.
+/// Everything else Steam could have given goes through, an email address included.
+pub fn plausible_account(account: &str) -> bool {
+    // Steam's own names are at most 32 characters; 64 leaves room without letting
+    // a wall of text through.
+    let mut chars = account.chars();
+    let Some(first) = chars.next() else { return false };
+    !matches!(first, '+' | '-' | '@')
+        && account.len() <= 64
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+}
+
+/// Valve's archive of steamcmd, and the SHA-256 it must have: it is unpacked and then run, so a
+/// download that was tampered with must not become code that runs here. The digest is the one of
+/// the archive Valve serves at that address, checked on 2026-12-09; the Arch package "steamcmd"
+/// pins the same digest for the same address, and so does `tools/download-test-base.sh`. Valve
+/// republishes the archive with every steamcmd release: a new version needs a new digest here.
+pub const STEAMCMD_ARCHIVE_URL: &str = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz";
+pub const STEAMCMD_ARCHIVE_SHA256: &str = "cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c";
+
 /// steamcmd's arguments to download `ids` as `account`, `throttle` in kilobits per second (0: no limit).
-pub fn steamcmd_download_args(account: &str, ids: &[String], throttle: u32) -> Vec<String> {
+/// The account is refused when it is not a name Steam could have given.
+pub fn steamcmd_download_args(account: &str, ids: &[String], throttle: u32) -> Result<Vec<String>, String> {
+    if !plausible_account(account) {
+        return Err("the account name is not a Steam account name".to_owned());
+    }
     let mut args = vec!["+force_install_dir".to_owned(), steamcmd_install_dir().display().to_string(), "+login".to_owned(), account.to_owned()];
     if throttle > 0 {
         args.extend(["+set_download_throttle".to_owned(), throttle.to_string()]);
@@ -242,7 +268,7 @@ pub fn steamcmd_download_args(account: &str, ids: &[String], throttle: u32) -> V
         args.extend(["+workshop_download_item".to_owned(), APP_ID.to_owned(), id.clone()]);
     }
     args.push("+quit".to_owned());
-    args
+    Ok(args)
 }
 
 /// Something steamcmd said that the application acts on.
@@ -488,10 +514,26 @@ mod tests {
 
     #[test]
     fn download_arguments() {
-        let args = steamcmd_download_args("someone", &["12".into(), "34".into()], 8000);
+        let args = steamcmd_download_args("someone", &["12".into(), "34".into()], 8000).unwrap();
         let dir = steamcmd_install_dir().display().to_string();
         assert_eq!(args, ["+force_install_dir", dir.as_str(), "+login", "someone", "+set_download_throttle", "8000", "+workshop_download_item", "431960", "12", "+workshop_download_item", "431960", "34", "+quit"]);
-        assert!(!steamcmd_download_args("someone", &["12".into()], 0).contains(&"+set_download_throttle".to_owned()));
+        assert!(!steamcmd_download_args("someone", &["12".into()], 0).unwrap().contains(&"+set_download_throttle".to_owned()));
+    }
+
+    /// The account goes on steamcmd's command line: only a name Steam could have
+    /// given is accepted there.
+    #[test]
+    fn steam_account_names() {
+        // The "@" in the middle is what a login by address has: it is not refused.
+        for good in ["someone", "Some.One_2", "a", "0123456789", "accname@example", "my-name", "héllo"] {
+            assert!(plausible_account(good), "{good}");
+        }
+        // What steamcmd would read as a command or as one of its own options, and what would
+        // make the name two arguments.
+        for bad in ["", "+quit", "-login", "@sSteamCmdForcePlatformType", "two words", "someone;rm", "a+b", "x\ty", &"a".repeat(65)] {
+            assert!(!plausible_account(bad), "{bad}");
+        }
+        assert!(steamcmd_download_args("+quit", &["12".into()], 0).is_err());
     }
 
     /// The output of a real run with no saved login (2026-12-05), cut where the password is asked.

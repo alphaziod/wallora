@@ -98,10 +98,15 @@ impl Download {
 
     /// `home`: the home folder steamcmd runs with (see `wallora_library::steam::steamcmd_home`).
     fn start_with(mut command: Command, home: &std::path::Path, account: &str, ids: &[String], throttle: u32) -> Result<Self, String> {
+        // The account goes on steamcmd's command line: a name that is not one could be read
+        // as a command, so it is refused before anything starts.
+        if !wallora_library::steam::plausible_account(account) {
+            return Err("le nom de compte n'est pas un nom de compte Steam : ni espace, ni signe +, et il ne commence ni par +, ni par -, ni par @.".into());
+        }
         // The session steamcmd keeps there must not be readable by the machine's other accounts.
         wallora_library::steam::secure_home(home).map_err(|e| e.to_string())?;
         let mut child = command
-            .args(wallora_library::steam::steamcmd_download_args(account, ids, throttle))
+            .args(wallora_library::steam::steamcmd_download_args(account, ids, throttle)?)
             .env("HOME", home)
             // Its own process group: steamcmd is a script that starts the real program, and
             // stopping it must stop both (see `cancel`).
@@ -261,6 +266,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("home-seen")).unwrap().trim(), dir.join("home").display().to_string());
         let args = std::fs::read_to_string(dir.join("args-seen")).unwrap();
         assert!(args.contains("+login someone ") && args.contains("+workshop_download_item 431960 34") && !args.contains("right one"), "{args}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The account goes on steamcmd's command line: a name that could be read as a
+    /// command is refused, and steamcmd does not start.
+    #[test]
+    fn an_account_that_is_not_a_name_is_refused() {
+        let dir = temp("account");
+        let why = match Download::start_with(stand_in(&dir), &dir.join("home"), "+quit", &["12".into()], 0) {
+            Ok(_) => panic!("the account was accepted"),
+            Err(why) => why,
+        };
+        assert!(why.contains("nom de compte Steam"), "{why}");
+        assert!(!dir.join("args-seen").exists(), "steamcmd was started anyway");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

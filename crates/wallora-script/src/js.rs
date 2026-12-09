@@ -4,7 +4,8 @@
 //!
 //! Both get a time limit (`deadline`, shared with the host) and a memory limit.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::alloc::Layout;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,12 @@ pub type Deadline = Arc<Mutex<Instant>>;
 
 /// Memory a wallpaper's scripts may use.
 const MEMORY: usize = 512 << 20;
+
+/// The bytes of the ArrayBuffers a wallpaper's scripts may hold at the same time.
+/// They live outside the heap the cap above bounds, so they need a cap of their
+/// own: a script that allocates them by the gigabyte takes the machine down, and
+/// the unit then restarts the reader in a loop.
+const BUFFER_MEMORY: usize = 256 << 20;
 
 pub enum Js {
     V8(Box<V8>),
@@ -44,6 +51,105 @@ impl Js {
     }
 }
 
+// ---------- the memory of the scripts' buffers ----------
+
+/// The ArrayBuffers of one isolate: the bytes they hold, and the cap.
+struct Buffers {
+    /// The bytes a script may hold in buffers at the same time.
+    limit: usize,
+    /// The bytes the buffers of this isolate hold now.
+    used: AtomicUsize,
+    /// Set when a request was refused: the script asked for more than the cap.
+    refused: AtomicBool,
+}
+
+impl Buffers {
+    /// Takes the given bytes from the budget, or refuses them.
+    fn take(&self, len: usize) -> bool {
+        let mut used = self.used.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = used.checked_add(len) else { return self.refuse() };
+            if next > self.limit {
+                return self.refuse();
+            }
+            match self.used.compare_exchange_weak(used, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(current) => used = current,
+            }
+        }
+    }
+
+    /// The request was too big: the script is told its memory was not granted.
+    fn refuse(&self) -> bool {
+        self.refused.store(true, Ordering::Relaxed);
+        false
+    }
+}
+
+/// The memory of a buffer: a byte at least (a buffer of no length still has
+/// room for its marker), aligned as the C allocator would.
+fn buffer_layout(len: usize) -> Layout {
+    Layout::from_size_align(len.max(1), 16).expect("a buffer's size")
+}
+
+/// V8 asks here for the memory of an ArrayBuffer. The budget is taken first,
+/// so a script cannot hold more than the reader can afford; a request beyond it
+/// is refused, and V8 tells the script its memory was not granted.
+unsafe extern "C" fn allocate(handle: &Buffers, len: usize) -> *mut std::ffi::c_void {
+    if !handle.take(len) {
+        return std::ptr::null_mut();
+    }
+    let data = unsafe { std::alloc::alloc_zeroed(buffer_layout(len)) };
+    if data.is_null() {
+        handle.used.fetch_sub(len, Ordering::Relaxed);
+        return std::ptr::null_mut();
+    }
+    data as *mut std::ffi::c_void
+}
+
+/// The same, for a memory V8 does not need cleared.
+unsafe extern "C" fn allocate_uninitialized(handle: &Buffers, len: usize) -> *mut std::ffi::c_void {
+    if !handle.take(len) {
+        return std::ptr::null_mut();
+    }
+    let data = unsafe { std::alloc::alloc(buffer_layout(len)) };
+    if data.is_null() {
+        handle.used.fetch_sub(len, Ordering::Relaxed);
+        return std::ptr::null_mut();
+    }
+    data as *mut std::ffi::c_void
+}
+
+/// The buffer is gone: its bytes go back to the budget.
+unsafe extern "C" fn free(handle: &Buffers, data: *mut std::ffi::c_void, len: usize) {
+    if !data.is_null() {
+        unsafe { std::alloc::dealloc(data as *mut u8, buffer_layout(len)) };
+    }
+    let _ = handle.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| Some(used.saturating_sub(len)));
+}
+
+/// The allocator is gone: the budget with it.
+unsafe extern "C" fn drop_allocator(handle: *const Buffers) {
+    // SAFETY: the handle is the raw pointer Arc::into_raw gave the allocator.
+    drop(unsafe { Arc::from_raw(handle) });
+}
+
+static BUFFER_VTABLE: v8::RustAllocatorVtable<Buffers> = v8::RustAllocatorVtable {
+    allocate,
+    allocate_uninitialized,
+    free,
+    drop: drop_allocator,
+};
+
+/// The allocator V8 takes the memory of the ArrayBuffers from, and the budget it keeps.
+fn buffer_allocator() -> (v8::SharedPtr<v8::Allocator>, Arc<Buffers>) {
+    let budget = Arc::new(Buffers { limit: BUFFER_MEMORY, used: AtomicUsize::new(0), refused: AtomicBool::new(false) });
+    // SAFETY: the handle stays valid until the allocator drops it, which gives
+    // the Arc back (see drop_allocator).
+    let allocator = unsafe { v8::new_rust_allocator(Arc::into_raw(budget.clone()), &BUFFER_VTABLE) }.into();
+    (allocator, budget)
+}
+
 // ---------- V8 ----------
 
 pub struct V8 {
@@ -52,6 +158,8 @@ pub struct V8 {
     isolate: v8::OwnedIsolate,
     running: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    /// The budget of the scripts' buffers: it tells a refused memory from a timeout.
+    budget: Arc<Buffers>,
     /// Boxed: its address is given to V8's heap-limit callback.
     _handle: Box<v8::IsolateHandle>,
 }
@@ -77,7 +185,13 @@ unsafe extern "C" fn near_heap_limit(data: *mut std::ffi::c_void, current: usize
 impl V8 {
     fn new(deadline: Deadline) -> Self {
         init_v8();
-        let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, MEMORY));
+        // The buffers of the scripts live outside the heap: their own allocator.
+        let (allocator, budget) = buffer_allocator();
+        let mut isolate = v8::Isolate::new(
+            v8::CreateParams::default()
+                .heap_limits(0, MEMORY)
+                .array_buffer_allocator(allocator),
+        );
         let handle = Box::new(isolate.thread_safe_handle());
         isolate.add_near_heap_limit_callback(near_heap_limit, &*handle as *const v8::IsolateHandle as *mut std::ffi::c_void);
         let context = {
@@ -98,11 +212,13 @@ impl V8 {
                 }
             });
         }
-        V8 { context, isolate, running, alive, _handle: handle }
+        V8 { context, isolate, running, alive, budget, _handle: handle }
     }
 
     fn eval(&mut self, code: &str, input: Option<&str>) -> Result<String, String> {
-        let (isolate, context, running) = (&mut self.isolate, &self.context, &self.running);
+        let (isolate, context, running, budget) = (&mut self.isolate, &self.context, &self.running, &self.budget);
+        // Every run starts with a clean slate: a refused memory is told from a timeout.
+        budget.refused.store(false, Ordering::Relaxed);
         let result = {
             v8::scope!(let scope, isolate);
             let context = v8::Local::new(scope, context);
@@ -119,6 +235,11 @@ impl V8 {
             match value {
                 Some(v) if v.is_undefined() => Ok(String::new()),
                 Some(v) => Ok(v.to_rust_string_lossy(tc)),
+                // The memory of the scripts' buffers was refused: the script asked for more
+                // than the reader can afford, and it stops here instead of taking the machine down.
+                None if budget.refused.load(Ordering::Relaxed) => {
+                    Err(format!("not enough memory for the script's buffers ({} MiB allowed)", BUFFER_MEMORY >> 20))
+                }
                 None if tc.has_terminated() => Err("interrupted (time or memory limit)".to_string()),
                 None => {
                     let message = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_else(|| "script failed".into());
@@ -212,5 +333,23 @@ impl Quick {
                 })
                 .collect()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The buffers of the scripts have a cap: the bytes of a buffer that is gone
+    /// go back to the budget.
+    #[test]
+    fn the_buffers_of_the_scripts_have_a_cap() {
+        let budget = Buffers { limit: 100, used: AtomicUsize::new(0), refused: AtomicBool::new(false) };
+        assert!(budget.take(60));
+        assert!(budget.take(40));
+        assert!(!budget.take(1), "the cap is reached");
+        assert!(budget.refused.load(Ordering::Relaxed));
+        budget.used.fetch_sub(100, Ordering::Relaxed);
+        assert!(budget.take(100), "the bytes of a freed buffer go back to the budget");
     }
 }

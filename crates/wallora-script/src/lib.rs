@@ -571,6 +571,36 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(3));
         assert!(!out.errors.is_empty());
     }
+
+    /// A script cannot take the memory of the machine: the buffers it asks for are
+    /// capped, and the script fails instead of taking the reader down.
+    #[test]
+    fn a_script_cannot_exhaust_the_memory() {
+        let src = r#"{"objects": [{"id": 1, "name": "a", "visible": {"value": true, "script":
+            "let n = 0; export function update(v) { if (n++ === 0) globalThis.keep = new ArrayBuffer(1024 * 1024 * 1024); v.x = n; return v; }"}}]}"#;
+        let base: Scene = serde_json::from_str(src).unwrap();
+        let mut host = Host::new(&base, &UserValues::new(), &Options::default()).unwrap().unwrap();
+        let mut scene = base.clone();
+        let out = host.step(&mut scene, 0.1);
+        assert!(!out.errors.is_empty(), "the script should have failed");
+        assert!(out.errors[0].contains("not enough memory"), "{:?}", out.errors);
+        // The reader is still standing: the next frame runs.
+        let mut scene = base.clone();
+        let out = host.step(&mut scene, 0.1);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(scene.objects[0].visible.as_ref().unwrap().value, json!(true));
+    }
+
+    /// A script may hold the buffers it needs: the cap leaves the small ones free.
+    #[test]
+    fn a_script_may_hold_a_buffer() {
+        let src = r#"{"objects": [{"id": 1, "name": "a", "visible": {"value": true, "script":
+            "export function update(v) { globalThis.keep = new ArrayBuffer(1024 * 1024); v.x = globalThis.keep.byteLength; return v; }"}}]}"#;
+        let mut scene: Scene = serde_json::from_str(src).unwrap();
+        let out = apply(&mut scene, &UserValues::new(), &Options { time: 0.0, fps: 1, ..Default::default() });
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(scene.objects[0].visible.as_ref().unwrap().value, json!(true));
+    }
 }
 
 #[cfg(test)]
