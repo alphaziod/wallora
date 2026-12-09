@@ -276,6 +276,8 @@ impl State {
                 // new one, and the pictures of the old one go with it.
                 screen.renderer = Renderer::new(gpu, Some(wallpaper.assets));
                 screen.renderer.enable_timing();
+                // A new renderer starts centred: the screen's framing is given again.
+                screen.renderer.set_framing(screen.frame);
                 screen.folder = shown.folder.clone();
             }
             if screen.frame != shown.frame {
@@ -443,11 +445,16 @@ impl State {
 
     /// Starts the playback rules once every screen has its name (outputs come after start-up).
     fn start_playback(&mut self) {
-        if !self.pause || self.playback.is_some() || self.screens.is_empty() {
+        if !self.pause || self.screens.is_empty() {
             return;
         }
         let names: Option<Vec<String>> = self.screens.iter().map(|s| self.output_state.info(&s.output).and_then(|i| i.name)).collect();
         let Some(names) = names else { return };
+        // The rules index the screens: they start again only when the screens changed (a
+        // screen plugged in after the start was never paused).
+        if self.playback.is_some() && names == self.connectors {
+            return;
+        }
         let settings = self.settings.clone();
         self.playback = Some(match wallora_desktop::niri::socket() {
             Some(socket) => wallora_desktop::Playback::start_niri(settings, names.clone(), socket),

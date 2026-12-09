@@ -129,11 +129,17 @@ struct Live {
     pointer_seen: bool,
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
+    /// The screens the playback rules were started with, by connector (GNOME with the
+    /// extension): they index `playback`, and it is started again when they change.
+    playback_screens: Vec<String>,
     paused_since: Option<Instant>,
     /// Frames drawn since the start.
     drawn: u64,
-    /// GNOME's own desktop picture was set from the wallpaper.
+    /// GNOME's own desktop picture was set from what the screens show now.
     picture_set: bool,
+    /// The frame count from which the still may be taken: two seconds after the last change
+    /// of what a screen shows, so that the new wallpaper has settled.
+    picture_from: u64,
     /// The moment of the next try when the still could not be written yet.
     picture_retry: Option<Instant>,
     /// How many times the still was tried without every screen being captured.
@@ -153,6 +159,16 @@ struct Live {
     /// The moment the screens are looked at again: the compositor may say a screen
     /// appeared before the reader knows it (winit learns of the new output later).
     retry: Option<Instant>,
+}
+
+impl Live {
+    /// What the screens show changed: GNOME's still is taken again once it has settled.
+    fn picture_again(&mut self) {
+        self.picture_set = false;
+        self.picture_from = self.drawn;
+        self.picture_retry = None;
+        self.picture_tries = 0;
+    }
 }
 
 /// What to do with GNOME's still after a capture attempt.
@@ -516,10 +532,12 @@ impl App {
             pointer,
             pointer_last: Default::default(),
             pointer_seen: false,
-            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors)),
+            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors.clone())),
+            playback_screens: connectors,
             paused_since: None,
             drawn: 0,
             picture_set: false,
+            picture_from: 0,
             picture_retry: None,
             picture_tries: 0,
             frame: wallora_desktop::marker::Frame::new(),
@@ -587,6 +605,17 @@ impl App {
         }
         // The windows of the screens that went away are closed.
         l.wins = kept;
+        // Screens came or went: GNOME's still must show the screens there are now.
+        l.picture_again();
+        // The playback rules index the screens: with other screens, they start again (a
+        // screen unplugged would have paused its neighbour, one plugged in never paused).
+        if self.gnome_ext && l.playback.is_some() {
+            let connectors: Vec<String> = l.wins.iter().filter_map(|w| w.connector.clone()).collect();
+            if connectors != l.playback_screens {
+                l.playback = Some(wallora_desktop::Playback::start(self.settings.clone(), Vec::new(), connectors.clone()));
+                l.playback_screens = connectors;
+            }
+        }
         let reported: Vec<ScreenInfo> = l.wins.iter().filter_map(|w| w.gnome.as_ref().map(ScreenInfo::from_gnome)).collect();
         if !reported.is_empty() {
             l.screens = reported;
@@ -770,7 +799,7 @@ impl App {
         // without the extension, between two wallpapers with it, and everywhere if a copy
         // failed to follow. It gets a still of the wallpaper once it has settled, so it is
         // never an old one (a still left by an earlier wallpaper).
-        if self.desktop && !l.picture_set && l.drawn as f32 >= self.max_fps * 2.0 && l.picture_retry.is_none_or(|at| begin >= at) {
+        if self.desktop && !l.picture_set && l.drawn.saturating_sub(l.picture_from) as f32 >= self.max_fps * 2.0 && l.picture_retry.is_none_or(|at| begin >= at) {
             let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?, w.frame))).collect();
             match still_decision(shots.len(), l.wins.len(), l.picture_tries) {
                 Still::Write => {
@@ -1113,6 +1142,7 @@ impl App {
                 }
             }
         }
+        let mut again = false;
         for ((w, (_, frame)), index) in l.wins.iter_mut().zip(&asked).zip(&shown) {
             let Some(index) = *index else { continue };
             if w.playing != index {
@@ -1121,11 +1151,15 @@ impl App {
                 let wallpaper = l.playing[index].wallpaper(wp);
                 w.renderer = Renderer::new(l.gpu, Some(wallpaper.assets));
                 w.renderer.enable_timing();
+                // A new renderer starts centred: the screen's framing is given again.
+                w.renderer.set_framing(w.frame);
                 w.playing = index;
+                again = true;
                 println!("wallpaper changed on {}: {}", connector_of(w).unwrap_or("a screen"), wallpaper.title);
             }
             if w.frame != *frame {
                 w.frame = *frame;
+                again = true;
                 // The framing only changes the rectangle copied at the presentation: the next
                 // image shows the new part of the picture.
                 w.renderer.set_framing(*frame);
@@ -1133,6 +1167,9 @@ impl App {
                     println!("framing changed on {connector}");
                 }
             }
+        }
+        if again {
+            l.picture_again();
         }
         // The wallpapers no screen shows any more are unloaded. The one the player was
         // started with stays: it is the default of the screens that have no setup.
