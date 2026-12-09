@@ -58,9 +58,6 @@ const DBUS_XML = `
     <method name="SetAccent">
       <arg type="s" direction="in" name="color"/>
     </method>
-    <method name="SetFixedOverview">
-      <arg type="b" direction="in" name="fixed"/>
-    </method>
     <signal name="Pointer">
       <arg type="s" name="json"/>
     </signal>
@@ -204,48 +201,6 @@ class LiveCopy {
     // The window the copy shows (null while Wallora is not started or between two windows),
     // and the screen this background belongs to: GetState reports them, so Wallora can tell
     // when a copy did not follow (the screen then keeps GNOME's own, older picture).
-    // The wallpaper at its own size and place on the screen `m` (stage coordinates), whatever
-    // size and place the copy has now: the copy shows the part of it that lies over the copy,
-    // and hides the rest. The copy may be scaled by its parents (the overview's animations):
-    // the scale is undone too.
-    placeFixed(m) {
-        if (!m)
-            return;
-        const [wx, wy] = this._widget.get_transformed_position();
-        const [tw] = this._widget.get_transformed_size();
-        const k = this._widget.width > 0 ? tw / this._widget.width : 0;
-        if (!(k > 0) || !Number.isFinite(wx) || !Number.isFinite(wy))
-            return;
-        this._widget.clip_to_allocation = true;
-        // A BinLayout squeezes a child with a fixed position back into its own box (measured on
-        // the desktop: the wallpaper came out whole, squeezed into the card, a little shifted).
-        // A FixedLayout gives each child exactly its own position and size.
-        if (!(this._widget.layout_manager instanceof Clutter.FixedLayout))
-            this._widget.layout_manager = new Clutter.FixedLayout();
-        for (const clone of [this._clone, this._under?.clone]) {
-            if (!clone)
-                continue;
-            clone.set_size(m.width / k, m.height / k);
-            clone.set_position((m.x - wx) / k, (m.y - wy) / k);
-        }
-        this._fixed = true;
-    }
-
-    // Back to filling the copy (the desktop, and the overview with the setting off).
-    placeFilling() {
-        if (!this._fixed)
-            return;
-        this._fixed = false;
-        this._widget.clip_to_allocation = false;
-        this._widget.layout_manager = new Clutter.BinLayout();
-        for (const clone of [this._clone, this._under?.clone]) {
-            if (!clone)
-                continue;
-            clone.fixed_position_set = false;
-            clone.set_size(-1, -1);
-        }
-    }
-
     // Whether the copy shows a Wallora window now.
     get live() {
         return this._clone !== null;
@@ -269,13 +224,6 @@ export default class WalloraExtension extends Extension {
         this._injections = new InjectionManager();
         this._copies = new Set();
         this._windowSignals = new Map();
-        // « Fond fixe dans la vue d'ensemble » (Wallora's settings, on unless turned off): when
-        // the overview opens, the wallpaper is not shrunk into the workspace card. It keeps its
-        // size and its place on the screen, still playing, and the card shows the part of it
-        // that lies under the card — what lies outside is hidden, not cut away: when the card
-        // grows back to the whole screen, the whole wallpaper is there as it was.
-        this._fixedOverview = true;
-        this._placeId = 0;
         // The cursor and the wallpaper's presses, reported to Wallora while one of its windows
         // exists (`_watchPointer`, which the windows already there ask for below — before the
         // D-Bus service exists: what cannot be sent yet waits on the next tick).
@@ -303,7 +251,6 @@ export default class WalloraExtension extends Extension {
             }
             return found;
         };
-        this._findWindowActor = findWindowActor;
 
         // A live copy in every background GNOME creates: desktop, overview, workspace previews.
         // The desktop's backgrounds are the ones without the overview's vignette.
@@ -312,9 +259,6 @@ export default class WalloraExtension extends Extension {
                 const bg = original.call(this);
                 const copy = new LiveCopy(bg, findWindowActor, !this._vignette);
                 bg._walloraCopy = copy;
-                // The overview's workspace backgrounds are the ones whose position GNOME does
-                // not control (it shrinks them with the workspace).
-                copy.card = this._controlPosition === false;
                 self._copies.add(copy);
                 copy._widget.connect('destroy', () => self._copies.delete(copy));
                 copy._widget.connect('button-press-event', (_widget, event) => self._relay(() => self._walloraPress(event)));
@@ -404,12 +348,6 @@ export default class WalloraExtension extends Extension {
         this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_XML, this);
         this._dbus.export(Gio.DBus.session, '/org/wallora/Shell');
         this._nameId = Gio.bus_own_name_on_connection(Gio.DBus.session, 'org.wallora.Shell', Gio.BusNameOwnerFlags.NONE, null, null);
-
-        // The fixed wallpaper of the overview: made now, and again when the screens change.
-        this._overviewIds = [
-            Main.overview.connect('showing', () => this._relay(() => this._placeCards())),
-            Main.overview.connect('hidden', () => this._relay(() => this._releaseCards())),
-        ];
 
         this._reloadBackgrounds();
     }
@@ -642,50 +580,6 @@ export default class WalloraExtension extends Extension {
     // live copy shows (the Wallora window's process, 0 when the copy waits for one).
     // The wallpaper's theme colour, `#rrggbb`, on the shell's interface; '' gives GNOME's own
     // accent back. Made only when first asked: a shell that never gets a colour is not touched.
-    // org.wallora.Shell.SetFixedOverview: the setting « Fond fixe dans la vue d'ensemble ».
-    SetFixedOverview(fixed) {
-        this._relay(() => {
-            this._fixedOverview = Boolean(fixed);
-            if (Main.overview.visible)
-                this._placeCards();
-            else
-                this._releaseCards();
-        }, 'Wallora: setting the overview background failed');
-    }
-
-    // While the overview is open, the workspace cards' copies are placed again before every
-    // frame: the cards move and change size while the overview opens and closes.
-    _placeCards() {
-        if (!this._fixedOverview) {
-            this._releaseCards();
-            return;
-        }
-        const place = () => {
-            for (const copy of this._copies) {
-                if (copy.card)
-                    copy.placeFixed(Main.layoutManager.monitors[copy.monitor]);
-            }
-        };
-        place();
-        if (this._placeId)
-            return;
-        this._placeId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
-            this._relay(place, 'Wallora: placing the overview background failed');
-            return GLib.SOURCE_CONTINUE;
-        });
-    }
-
-    // The overview closed (or the setting is off): the cards' copies fill their card again.
-    _releaseCards() {
-        if (this._placeId)
-            global.compositor.get_laters().remove(this._placeId);
-        this._placeId = 0;
-        for (const copy of this._copies) {
-            if (copy.card)
-                copy.placeFilling();
-        }
-    }
-
     SetAccent(color) {
         probeEvent(`accent ${color}`);
         this._relay(() => {
@@ -726,7 +620,7 @@ export default class WalloraExtension extends Extension {
         // accent: this version paints the wallpaper's exact colour (SetAccent).
         // pointer: this version reports the pointer (the shell keeps an older one until the
         // next login, so a player can tell why the cursor stays dead).
-        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true, pointer: true, accent: true, fixedOverview: true});
+        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true, pointer: true, accent: true});
     }
 
     _reloadBackgrounds() {
@@ -743,10 +637,6 @@ export default class WalloraExtension extends Extension {
 
     disable() {
         probeStop();
-        for (const id of this._overviewIds ?? [])
-            Main.overview.disconnect(id);
-        this._overviewIds = [];
-        this._releaseCards();
         this._relay(() => this._accent?.destroy(), 'Wallora: giving the shell its accent back failed');
         this._accent = null;
         this._unwatchPointer();

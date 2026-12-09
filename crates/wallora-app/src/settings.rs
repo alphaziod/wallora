@@ -303,27 +303,6 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         }
     });
     desktop.add(&accent);
-    // GNOME only: what its overview does with the wallpaper.
-    if wallora_desktop::session::desktop_name() == Some("GNOME") {
-        let fixed = adw::SwitchRow::builder()
-            .title(tr("Fond fixe dans la vue d'ensemble"))
-            .subtitle(tr("Le fond reste en plein écran, exactement comme sur le bureau, quand la vue d'ensemble s'ouvre : elle se pose par-dessus"))
-            .active(wallora_desktop::gnome::fixed_overview_wanted())
-            .build();
-        // Saved and given to the extension at once.
-        fixed.connect_active_notify(|row| {
-            let on = row.is_active();
-            let mut cfg = load();
-            cfg.insert("fixedoverview".into(), on.into());
-            save(&cfg);
-            gtk::gio::spawn_blocking(move || {
-                if let Some(bus) = wallora_desktop::gnome::bus() {
-                    wallora_desktop::gnome::set_fixed_overview(&bus, on);
-                }
-            });
-        });
-        desktop.add(&fixed);
-    }
     let start = adw::SwitchRow::builder()
         .title(tr("Lancer le fond à l'ouverture de session"))
         .subtitle(tr("Le dernier fond appliqué reprend tout seul quand tu te connectes, sans ouvrir Wallora"))

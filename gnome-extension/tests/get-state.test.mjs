@@ -45,7 +45,7 @@ globalThis.global = Object.assign(new Shell.Global(), {
     },
     workspace_manager: {get_active_workspace: () => ACTIVE},
     window_manager: {connect_after() { return 1; }, disconnect() {}},
-    compositor: {get_laters: () => ({add: (_t, fn) => laters.push(fn), remove: () => {}})},
+    compositor: {get_laters: () => ({add: (_t, fn) => laters.push(fn)})},
     window_actors: [],
 });
 
@@ -150,7 +150,7 @@ assert.deepEqual(state().monitors, MONITORS, 'every screen, with its geometry an
 assert.deepEqual(state().windows, WINDOWS, 'the windows that can cover a screen, and only those');
 assert.deepEqual(state().clones, CLONES, 'each copy shows the newest Wallora window of its screen; the screen without one waits');
 assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [1000], 'the copy with no Wallora window on its screen looks again every second');
-assert.deepEqual(Object.keys(state()).sort(), ['accent', 'clones', 'fixedOverview', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
+assert.deepEqual(Object.keys(state()).sort(), ['accent', 'clones', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
 assert.equal(state().relay, true, 'this version switches wallpapers without a gap');
 assert.equal(state().pointer, true, 'this version reports the pointer');
 assert.equal(state().overview, false, 'the overview is closed');
@@ -218,35 +218,6 @@ plain._updateBackgroundActor();
 assert.notEqual(plainOld.destroyed, true, 'a background without Wallora fades out as GNOME does');
 plain.fadeEnds();
 assert.equal(plainOld.destroyed, true, 'and goes when its fade ends');
-
-// « Fond fixe dans la vue d'ensemble »: in the overview's workspace card, the wallpaper keeps
-// its size and place on the screen: the card shows the part of it under the card, the rest is
-// hidden (not cut away, not shrunk).
-const card = new BackgroundManager({monitor: 0, controlPosition: false});
-const cardCopy = card.backgroundActor._walloraCopy;
-assert.equal(cardCopy.card, true, 'the overview card is told from the desktop');
-assert.equal(desktop.backgroundActor._walloraCopy.card, false, 'the desktop is not a card');
-// The card: 600×400 laid out, drawn at half scale at (100, 50) on a 1920×1080 screen at (0, 0).
-Object.assign(cardCopy._widget, {width: 600, get_transformed_position: () => [100, 50], get_transformed_size: () => [300, 200]});
-const SCREEN0 = {x: 0, y: 0, width: 1920, height: 1080};
-Main.layoutManager.monitors = [SCREEN0];
-const placed = () => {
-    const c = cardCopy._clone;
-    return {size: c._size, position: c._position, clip: cardCopy._widget.clip_to_allocation, fixed: cardCopy._widget.layout_manager?.constructor?.name === 'FixedLayout'};
-};
-Main.overview.visible = true;
-Main.overview.emit('showing');
-assert.deepEqual(placed(), {size: [3840, 2160], position: [-200, -100], clip: true, fixed: true},
-    'the whole screen\'s wallpaper, its scale undone, at the screen\'s place: the card shows what lies under it');
-assert.equal(ext._placeId > 0, true, 'placed again before every frame while the overview is open');
-ext.SetFixedOverview(false);
-assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false, fixed: false}, 'setting off: the copy fills its card again');
-ext.SetFixedOverview(true);
-assert.deepEqual(placed().size, [3840, 2160], 'setting on again');
-Main.overview.visible = false;
-Main.overview.emit('hidden');
-assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false, fixed: false}, 'the overview closed: the copy fills its card');
-assert.equal(ext._placeId, 0, 'nothing runs before the frames any more');
 
 // The shell animates a new window in, and the end of that effect shows its picture again: a
 // window minimised in the middle of it was drawn over every other window. The effect is ended

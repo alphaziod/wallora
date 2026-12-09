@@ -88,29 +88,6 @@ pub fn set_shell_accent(bus: &str, color: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// « Fond fixe dans la vue d'ensemble » (key `fixedoverview` of Wallora's settings): on unless
-/// the user turned it off.
-pub fn fixed_overview_wanted() -> bool {
-    crate::settings::Settings::path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["fixedoverview"].as_bool())
-        .unwrap_or(true)
-}
-
-/// Tells the extension whether the wallpaper stays fixed when the overview opens. Only for an
-/// extension that says it can (an older one, kept until the next login, cannot).
-pub fn set_fixed_overview(bus: &str, fixed: bool) -> bool {
-    if !shell_state(bus).is_some_and(|s| s["fixedOverview"] == Value::Bool(true)) {
-        return false;
-    }
-    Command::new("busctl")
-        .arg(format!("--address={bus}"))
-        .args(["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "SetFixedOverview", "b", if fixed { "true" } else { "false" }])
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 /// The extension's state, as the shell's own: none when it is not the shell's.
 fn shell_state(bus: &str) -> Option<Value> {
     let v = trusted_state(bus)?;

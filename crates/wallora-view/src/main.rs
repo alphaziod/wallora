@@ -1484,15 +1484,6 @@ fn main() {
     let (wp, project) = open_wallpaper(&dir, assets).unwrap_or_else(|e| refuse(&dir, &e));
     let gnome_ext = args.iter().any(|a| a == "--gnome");
     let desktop = gnome_ext || args.iter().any(|a| a == "--desktop");
-    // « Fond fixe dans la vue d'ensemble »: the extension starts with it on at every login; the
-    // user's choice is given to it here, by the wallpaper that starts at login too.
-    if gnome_ext {
-        std::thread::spawn(|| {
-            if let Some(bus) = wallora_desktop::gnome::bus() {
-                wallora_desktop::gnome::set_fixed_overview(&bus, wallora_desktop::gnome::fixed_overview_wanted());
-            }
-        });
-    }
     let settings = wallora_desktop::Settings::load();
     let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { settings.fps } else { 60.0 });
     if desktop {
