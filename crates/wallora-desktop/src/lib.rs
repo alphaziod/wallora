@@ -19,6 +19,7 @@ pub mod assign;
 pub mod gnome;
 pub mod marker;
 pub mod niri;
+pub mod programs;
 pub mod screens;
 pub mod session;
 pub mod settings;
