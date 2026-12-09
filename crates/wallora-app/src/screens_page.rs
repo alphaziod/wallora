@@ -453,7 +453,9 @@ impl Inner {
     /// window over the library: the wallpaper, live, and the part of it that the screen shows.
     fn open_framing(self: &Rc<Self>, screen: &Screen, folder: Option<PathBuf>) {
         let connector = screen.connector.clone();
-        if let Some(open) = self.framing.borrow_mut().take() {
+        // Taken out before it is closed: closing runs `framing_closed`, which looks at it too.
+        let open = self.framing.borrow_mut().take();
+        if let Some(open) = open {
             open.dialog.close();
         }
         *self.default.borrow_mut() = crate::launch::playing();
