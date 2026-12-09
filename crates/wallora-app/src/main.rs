@@ -17,6 +17,7 @@ mod launch;
 mod props;
 mod report;
 mod screens;
+mod accent;
 mod screens_page;
 mod settings;
 mod steam;
@@ -79,6 +80,18 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-filters checkbutton label { font-size: 0.93em; }
 .wallora-filters button.caption { padding: 2px 8px; min-height: 22px; }
 ";
+
+/// GNOME's accent follows the theme colour of the wallpaper just applied (off the main thread:
+/// it runs `gsettings`), and the bottom bar says so.
+fn follow_accent(bar: &Bar, w: &Wallpaper) {
+    let (dir, id, bar) = (w.dir.clone(), w.id.clone(), bar.clone());
+    glib::spawn_future_local(async move {
+        if let Ok(Some(said)) = gio::spawn_blocking(move || accent::follow(&dir, &id)).await {
+            let now = bar.label.label();
+            bar.label.set_label(&format!("{now} · {said}"));
+        }
+    });
+}
 
 /// The label of the apply button, for the screen the library applies to.
 fn apply_label(target: Option<&str>) -> String {
@@ -771,6 +784,7 @@ fn build(app: &adw::Application) {
                     Ok(()) => {
                         bar.label.set_label(&format!("{connector} : « {} » appliqué.", w.title));
                         screen_bar.ask_framing(Some(connector), &w.dir);
+                        follow_accent(&bar, &w);
                     }
                     Err(e) => bar.label.set_label(&failed(&format!("« {} » n'a pas pu être appliqué sur {connector}", w.title), &e)),
                 }
@@ -799,6 +813,7 @@ fn build(app: &adw::Application) {
                     Ok(_) => {
                         set_playing(&bar, Some(&w.title));
                         screen_bar.ask_framing(target.as_deref(), &w.dir);
+                        follow_accent(&bar, &w);
                     }
                     Err(e) => bar.label.set_label(&failed(&format!("« {} » n'a pas pu démarrer", w.title), &e)),
                 }

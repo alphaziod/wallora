@@ -207,10 +207,77 @@ fn gsettings(root: &Path, bus: Option<&str>) -> Command {
         // Reading goes through GNOME's own settings file, writing through its bus.
         c.env("XDG_CONFIG_HOME", root.join(Path::new(&home).strip_prefix("/").unwrap_or(Path::new(&home))).join(".config"));
     }
+    // The shell's own settings database: a session may keep its settings apart
+    // (`DCONF_PROFILE`), and a program started outside it would read another one.
+    if let Some(profile) = shell_env("DCONF_PROFILE").filter(|p| p.starts_with('/')) {
+        let inside = root.join(profile.trim_start_matches('/'));
+        if inside.is_file() {
+            c.env("DCONF_PROFILE", inside);
+        }
+    }
     if let Some(b) = bus {
         c.env("DBUS_SESSION_BUS_ADDRESS", b);
     }
     c
+}
+
+const INTERFACE: &str = "org.gnome.desktop.interface";
+
+/// GNOME's accent colours (`accent-color`, GNOME 47 and later), with the colour each one is.
+pub const ACCENTS: [(&str, [u8; 3]); 9] = [
+    ("blue", [0x35, 0x84, 0xe4]),
+    ("teal", [0x21, 0x90, 0xa4]),
+    ("green", [0x3a, 0x94, 0x4a]),
+    ("yellow", [0xc8, 0x88, 0x00]),
+    ("orange", [0xed, 0x5b, 0x00]),
+    ("red", [0xe6, 0x2d, 0x42]),
+    ("pink", [0xd5, 0x61, 0x99]),
+    ("purple", [0x91, 0x41, 0xac]),
+    ("slate", [0x6f, 0x83, 0x96]),
+];
+
+/// The accent colour GNOME uses now.
+pub fn accent(root: &Path) -> Option<String> {
+    let out = gsettings(root, None).args(["get", INTERFACE, "accent-color"]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string()).filter(|a| ACCENTS.iter().any(|(n, _)| n == a))
+}
+
+/// Sets GNOME's accent colour (one of `ACCENTS`).
+pub fn set_accent(root: &Path, bus: &str, name: &str) -> bool {
+    ACCENTS.iter().any(|(n, _)| *n == name) && gsettings(root, Some(bus)).args(["set", INTERFACE, "accent-color", name]).status().is_ok_and(|s| s.success())
+}
+
+/// The accent colour closest to `rgb` (0 to 1): by hue, and slate for a grey, a near-black
+/// or a near-white colour, which have no hue to speak of.
+pub fn nearest_accent([r, g, b]: [f32; 3]) -> &'static str {
+    let hsv = |[r, g, b]: [f32; 3]| {
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let d = max - min;
+        let h = if d <= f32::EPSILON {
+            0.0
+        } else if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        (h, if max <= 0.0 { 0.0 } else { d / max }, max)
+    };
+    let (h, s, v) = hsv([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
+    if s < 0.3 || v < 0.12 {
+        return "slate";
+    }
+    let mut best = ("slate", f32::MAX);
+    for (name, c) in ACCENTS.iter().filter(|(n, _)| *n != "slate") {
+        let (ch, _, _) = hsv(c.map(|x| x as f32 / 255.0));
+        let d = (ch - h).abs();
+        let d = d.min(360.0 - d);
+        if d < best.1 {
+            best = (name, d);
+        }
+    }
+    best.0
 }
 
 /// The desktop picture GNOME shows now.
@@ -824,6 +891,23 @@ pub fn native_size(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wallpaper_colour_gives_the_closest_gnome_accent() {
+        let c = |r: u8, g: u8, b: u8| nearest_accent([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]);
+        // GNOME's own colours give themselves back.
+        for (name, [r, g, b]) in ACCENTS {
+            assert_eq!(c(r, g, b), name);
+        }
+        assert_eq!(c(0xff, 0x00, 0x00), "red");
+        assert_eq!(c(0x00, 0xa0, 0xff), "blue");
+        assert_eq!(c(0xff, 0x40, 0xa0), "pink");
+        assert_eq!(c(0x20, 0xc0, 0x40), "green");
+        // Black (Cyberpunk 2077's « Couleur du thème »), white and grey have no hue.
+        assert_eq!(c(0, 0, 0), "slate");
+        assert_eq!(c(255, 255, 255), "slate");
+        assert_eq!(c(128, 128, 128), "slate");
+    }
 
     #[test]
     fn shell_start_age_from_stat() {

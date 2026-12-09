@@ -200,6 +200,25 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         });
     }
 
+    // --- desktop: what the wallpaper changes outside itself ---
+    let desktop = adw::PreferencesGroup::builder().title("Bureau").build();
+    let accent = adw::SwitchRow::builder()
+        .title("Couleur d'accent depuis le fond")
+        .subtitle("GNOME prend la couleur du thème du fond (la plus proche de ses neuf couleurs), et retrouve la sienne à l'arrêt")
+        .active(crate::accent::enabled())
+        .build();
+    // Saved as soon as it is switched, like the language: nothing to restart.
+    accent.connect_active_notify(|row| {
+        let mut cfg = load();
+        cfg.insert(crate::accent::KEY.into(), row.is_active().into());
+        save(&cfg);
+        if !row.is_active() {
+            gtk::gio::spawn_blocking(crate::accent::restore);
+        }
+    });
+    desktop.add(&accent);
+    page.add(&desktop);
+
     dialog.add(&page);
 
     // --- library: mature content ---
@@ -250,6 +269,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
             // The language row saves on its own: keep its choice over the copy read at opening.
             if let Some(language) = load().get("language").cloned() {
                 cfg.borrow_mut().insert("language".into(), language);
+            }
+            if let Some(accent) = load().get(crate::accent::KEY).cloned() {
+                cfg.borrow_mut().insert(crate::accent::KEY.into(), accent);
             }
             save(&cfg.borrow());
             on_change(what);

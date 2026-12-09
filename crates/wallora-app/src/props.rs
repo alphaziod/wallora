@@ -14,6 +14,10 @@ use wallora_scene::{Project, Property};
 
 struct State {
     id: String,
+    /// The wallpaper's folder.
+    dir: std::path::PathBuf,
+    /// The theme colour GNOME's accent last followed (`schemecolor`).
+    scheme_sent: Option<Json>,
     defaults: Map<String, Json>,
     values: Map<String, Json>,
     /// (condition, row) for showing/hiding rows as values change.
@@ -47,7 +51,8 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
             values.insert(k, v);
         }
     }
-    let state = Rc::new(RefCell::new(State { id: w.id.clone(), defaults, values, conditional: Vec::new(), save: None }));
+    let scheme_sent = values.get("schemecolor").cloned();
+    let state = Rc::new(RefCell::new(State { id: w.id.clone(), dir: w.dir.clone(), scheme_sent, defaults, values, conditional: Vec::new(), save: None }));
 
     // Header: title + reset.
     let head = gtk::Box::builder().spacing(8).margin_top(8).build();
@@ -114,6 +119,17 @@ fn set(state: &Rc<RefCell<State>>, key: &str, value: Json) {
         let changed: Map<String, Json> = s.values.iter().filter(|(k, v)| s.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
         if let Err(e) = wallora_library::save_user_values(&s.id, &changed) {
             eprintln!("settings of {} not saved: {e}", s.id);
+        }
+        // The theme colour of the wallpaper playing now: GNOME's accent follows it.
+        let scheme = s.values.get("schemecolor").cloned();
+        if scheme.is_some() && scheme != s.scheme_sent {
+            s.scheme_sent = scheme;
+            if crate::launch::playing().is_some_and(|p| p == s.dir) {
+                let (dir, id) = (s.dir.clone(), s.id.clone());
+                glib::spawn_future_local(async move {
+                    let _ = gio::spawn_blocking(move || crate::accent::follow(&dir, &id)).await;
+                });
+            }
         }
     }));
 }

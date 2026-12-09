@@ -382,6 +382,7 @@ pub fn stop() {
     let _lock = lock_dir().and_then(|dir| lock(&dir).ok());
     stop_units();
     let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
+    crate::accent::restore();
 }
 
 /// Whether the extension reports a live copy of `pid`'s wallpaper on every screen. Extensions
