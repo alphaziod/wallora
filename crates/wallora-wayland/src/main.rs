@@ -1,11 +1,16 @@
 //! wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--no-pause]
 //!
 //! Shows a scene wallpaper as the desktop background on Wayland compositors with the layer-shell
-//! protocol (niri, Sway, Hyprland, KDE Plasma…): one background surface per screen, all playing
-//! the same scene. The pointer reaches the wallpaper where no window covers it. Drawing pauses
-//! on a screen hidden by a fullscreen window (read from niri's IPC socket under niri; elsewhere
-//! while a game runs under GameMode), unless --no-pause. The wallpaper's properties set in the
-//! app are read at start and followed while it plays.
+//! protocol (niri, Sway, Hyprland, KDE Plasma…): one background surface per screen. Each screen
+//! shows the wallpaper of its setup (`~/.config/wallora/screens.json`) and the part of the
+//! picture that setup asks for; the screens without a setup of their own show the wallpaper the
+//! player was started with. The setups are followed while it plays, without a restart. The
+//! pointer reaches the wallpaper where no window covers it. Drawing pauses on a screen hidden by
+//! a fullscreen window (read from niri's IPC socket under niri; elsewhere while a game runs under
+//! GameMode), unless --no-pause. The wallpaper's properties set in the app are read at start and
+//! followed while it plays.
+
+mod wallpapers;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use smithay_client_toolkit::{
@@ -31,12 +36,14 @@ use smithay_client_toolkit::{
         WaylandSurface,
     },
 };
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
+use wallora_desktop::assign::Setups;
 use wallora_render::{Assets, Cache, Gpu, Layers, Renderer, diagnostics::Cover};
 use wallora_report::{Frame as DiagnosticFrame, LiveReport, Reader, RenderTarget, ScreenInfo};
-use wallora_scene::{from_slice, Project, Scene, UserValues};
+use wallora_scene::{from_slice, framing::Frame, Project, Scene, UserValues};
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
@@ -53,6 +60,46 @@ struct Screen {
     renderer: Renderer<'static>,
     /// Size in logical pixels (from the compositor).
     logical: (u32, u32),
+    /// The wallpaper the screen shows now: the key of its folder.
+    folder: PathBuf,
+    /// The part of the picture the screen shows.
+    frame: Frame,
+}
+
+/// One wallpaper folder: what the screens that show it share.
+struct Wallpaper {
+    /// The folder, as it was named: its own name is the wallpaper's id.
+    dir: PathBuf,
+    /// The project of the wallpaper: its title, its default values.
+    project: Project,
+    /// The assets of the wallpaper: its files, and the pictures they hold.
+    assets: &'static Assets,
+    /// The scene, before it is animated.
+    base: Scene,
+    /// The wallpaper's own defaults, under the values saved in the app.
+    defaults: UserValues,
+    /// The values in use: the defaults with the user's saved values on top.
+    user: UserValues,
+    /// Wallpaper id (its folder name), where the app saves its values.
+    id: String,
+    /// When the saved values were last read (their file's modification time).
+    values_seen: Option<std::time::SystemTime>,
+    /// When the saved values were last looked at.
+    values_checked: Instant,
+    /// The size of the scene, in pixels.
+    scene_size: (u32, u32),
+    /// What is kept between the frames (decoded pictures, video streams…).
+    cache: Cache,
+    /// The scripts of the wallpaper.
+    host: Option<wallora_script::Host>,
+    /// The scripts could not be started: the reason.
+    script_error: Option<String>,
+}
+
+/// What changed in the values of a wallpaper: the scripts start again, and may fail to.
+struct Reloaded {
+    /// The scripts could not start again.
+    error: Option<String>,
 }
 
 struct State {
@@ -72,19 +119,29 @@ struct State {
     left: bool,
     right: bool,
 
-    assets: &'static Assets,
-    base: Scene,
-    user: UserValues,
-    /// The wallpaper's own defaults, under the values saved in the app.
-    defaults: UserValues,
-    /// Wallpaper id (its folder name), where the app saves its values.
-    id: String,
-    values_seen: Option<std::time::SystemTime>,
-    values_checked: Instant,
-    scene_size: (u32, u32),
+    /// The wallpapers shown, by the key of their folder: the one the player was started
+    /// with, and the ones the screens are assigned.
+    wallpapers: BTreeMap<PathBuf, Wallpaper>,
+    /// The folders that could not be loaded: the player says it once for each of them.
+    failed: BTreeSet<PathBuf>,
+    /// The folders the screens show now.
+    shown: BTreeSet<PathBuf>,
+    /// The folder of the wallpaper the player was started with, as it was named.
+    started: PathBuf,
+    /// The same folder, by its real path: the key of that wallpaper.
+    started_key: PathBuf,
+    /// The assets folder the wallpapers share (`--assets`).
+    shared: Option<PathBuf>,
+    /// The setups of the screens, as they were read from the file.
+    setups: Setups,
+    /// When the setups file was last read (its modification time).
+    setups_seen: Option<std::time::SystemTime>,
+    /// When the setups file was last looked at.
+    setups_checked: Instant,
+    /// Whether the screens must be given their wallpaper again: one came or went, or the
+    /// setups file was written again.
+    plan_dirty: bool,
     settings: wallora_desktop::Settings,
-    cache: Cache,
-    host: Option<wallora_script::Host>,
     audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
     start: Instant,
     last: Instant,
@@ -135,9 +192,149 @@ impl State {
         };
         let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).expect("GPU"))));
         println!("screen added ({})", gpu.adapter_name);
-        let mut renderer = Renderer::new(gpu, Some(self.assets));
+        // The screen shows the wallpaper the player was started with, until its setup says
+        // otherwise.
+        let Some(assets) = self.wallpapers.get(&self.started_key).map(|w| w.assets) else { return };
+        let mut renderer = Renderer::new(gpu, Some(assets));
         renderer.enable_timing();
-        self.screens.push(Screen { output, layer, viewport, surface, config: None, renderer, logical: (0, 0) });
+        self.screens.push(Screen { output, layer, viewport, surface, config: None, renderer, logical: (0, 0), folder: self.started_key.clone(), frame: Frame::CENTRED });
+        // The new screen must be given the wallpaper of its setup.
+        self.plan_dirty = true;
+    }
+
+    /// The name of a screen: the output's name, or its number when the compositor gives
+    /// none. It is the key of the screen's setup.
+    fn connector(&self, screen: &Screen) -> String {
+        match self.output_state.info(&screen.output) {
+            Some(info) => info.name.clone().unwrap_or_else(|| format!("output-{}", info.id)),
+            None => format!("output-{}", screen.output.id().protocol_id()),
+        }
+    }
+
+    /// Reads the setups file when it was written again, and gives the screens the wallpaper
+    /// of their setup. The file is looked at once a second, and read again only when its
+    /// date changed.
+    fn refresh_plan(&mut self) {
+        if self.setups_checked.elapsed() >= Duration::from_secs(1) {
+            self.setups_checked = Instant::now();
+            let stamp = Setups::stamp();
+            if wallpapers::must_read(self.setups_seen, stamp) {
+                self.setups_seen = stamp;
+                self.setups = Setups::load();
+                self.plan_dirty = true;
+            }
+        }
+        if self.plan_dirty {
+            self.plan_dirty = false;
+            self.apply_plan();
+        }
+    }
+
+    /// Gives each screen the wallpaper of its setup, framed as it says, and unloads the
+    /// wallpapers no screen shows any more.
+    fn apply_plan(&mut self) {
+        let connectors: Vec<String> = self.screens.iter().map(|s| self.connector(s)).collect();
+        // The folders the screens ask for.
+        let wanted = wallpapers::wanted(&self.setups, &connectors, &self.started);
+        // The wallpapers that are not loaded yet.
+        for (connector, folder) in &wanted {
+            if self.wallpapers.contains_key(folder) {
+                continue;
+            }
+            // The folder as the setup names it: its own name is the wallpaper's id.
+            let named = self.setups.wallpaper(connector, &self.started).to_path_buf();
+            match load_wallpaper(&named, self.shared.clone()) {
+                Ok(wallpaper) => {
+                    if let Some(error) = &wallpaper.script_error {
+                        eprintln!("scripts not started: {error}");
+                    }
+                    println!("wallpaper loaded: {}", wallpaper.project.title);
+                    self.wallpapers.insert(folder.clone(), wallpaper);
+                }
+                Err(error) => {
+                    // The screen keeps the wallpaper the player was started with, and the
+                    // player says it once.
+                    if self.failed.insert(folder.clone()) {
+                        eprintln!("wallpaper not loaded ({}): {error}", folder.display());
+                    }
+                }
+            }
+        }
+        // What each screen shows now: the wallpaper of its setup, or the one the player was
+        // started with when it could not be loaded.
+        let plan = wallpapers::plan(&self.setups, &wanted, &self.started_key, &|folder| self.wallpapers.contains_key(folder));
+        // The screens that show the same wallpaper share it: one set of layers for them all.
+        self.shown = wallpapers::groups(&plan).into_iter().map(|(folder, _)| folder).collect();
+        for (screen, shown) in self.screens.iter_mut().zip(&plan) {
+            if screen.folder != shown.folder {
+                let Some(wallpaper) = self.wallpapers.get(&shown.folder) else { continue };
+                let Some(gpu) = self.gpu else { continue };
+                // The renderer draws the pictures of one wallpaper: it starts again with the
+                // new one, and the pictures of the old one go with it.
+                screen.renderer = Renderer::new(gpu, Some(wallpaper.assets));
+                screen.renderer.enable_timing();
+                screen.folder = shown.folder.clone();
+            }
+            if screen.frame != shown.frame {
+                screen.frame = shown.frame;
+                // The framing only changes the rectangle copied at the presentation: the
+                // next image shows the new part of the picture.
+                screen.renderer.set_framing(shown.frame);
+                println!("framing changed on {}", shown.connector);
+            }
+        }
+        // The wallpapers no screen shows any more are unloaded. The one the player was
+        // started with stays: it is the default of the screens that have no setup.
+        let started_key = self.started_key.clone();
+        let shown = self.shown.clone();
+        self.wallpapers.retain(|folder, _| shown.contains(folder) || *folder == started_key);
+    }
+
+    /// The pointer, in the coordinates of the scene of the wallpaper under it: the wallpapers
+    /// of the other screens do not see it.
+    fn pointer_points(&self) -> BTreeMap<PathBuf, Option<[f32; 2]>> {
+        let mut out = BTreeMap::new();
+        let Some((id, x, y)) = self.cursor else { return out };
+        let Some(screen) = self.screens.iter().find(|s| s.layer.wl_surface().id().protocol_id() == id) else { return out };
+        let Some(wallpaper) = self.wallpapers.get(&screen.folder) else { return out };
+        // The point of the scene, through the part of the picture the screen shows.
+        let point = cover_point(wallpaper.scene_size, screen.logical, screen.frame, [x, y]);
+        out.insert(screen.folder.clone(), Some(point));
+        out
+    }
+
+    /// The scene of every wallpaper shown, animated, and its layers: built once for the
+    /// screens that show it.
+    fn build_layers(&mut self, time: f32, dt: f32, spectrum: Option<&wallora_audio::Bands>, pointers: &BTreeMap<PathBuf, Option<[f32; 2]>>) -> Vec<(PathBuf, Scene, Layers)> {
+        let mut built = Vec::new();
+        for (folder, wallpaper) in self.wallpapers.iter_mut() {
+            // No screen shows this wallpaper: nothing is built for it.
+            if !self.shown.contains(folder) {
+                continue;
+            }
+            let mut scene = wallpaper.base.clone();
+            scene.animate(&wallpaper.user, time as f64);
+            wallpaper.cache.pointer = pointers.get(folder).copied().flatten();
+            if let Some(h) = wallpaper.host.as_mut() {
+                if let Some(b) = spectrum {
+                    let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
+                    h.set_audio(&spectra);
+                }
+                let [nx, ny] = wallpaper.cache.pointer.unwrap_or([0.5, 0.5]);
+                let (w, hh) = (wallpaper.scene_size.0 as f32, wallpaper.scene_size.1 as f32);
+                h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], self.left, self.right);
+                let outcome = h.step(&mut scene, dt);
+                if *folder == self.started_key {
+                    self.diagnostic.scripts(&outcome.errors);
+                }
+                for e in outcome.errors.iter().take(3) {
+                    eprintln!("script error: {}", e.chars().take(160).collect::<String>());
+                }
+            }
+            let layers = Layers::build_with(&scene, wallpaper.assets, &wallpaper.user, time, &mut wallpaper.cache);
+            built.push((folder.clone(), scene, layers));
+        }
+        built
     }
 
     /// Buffer size in real pixels: the output's current mode, turned like the screen, when it
@@ -246,30 +443,24 @@ impl State {
         self.connectors = names;
     }
 
-    /// Rereads the user's values when the app changed them (checked twice a second). Scripts are
-    /// started again so that values they read at start-up follow too.
+    /// Rereads the user's values of every wallpaper when the app changed them (checked twice
+    /// a second). The scripts are started again, so that the values they read at start-up
+    /// follow too.
     fn reload_values(&mut self) {
-        if self.values_checked.elapsed() < Duration::from_millis(500) {
-            return;
-        }
-        self.values_checked = Instant::now();
-        let seen = values_mtime(&self.id);
-        if seen == self.values_seen {
-            return;
-        }
-        self.values_seen = seen;
-        let user = with_saved_values(&self.defaults, &self.id);
-        if user == self.user {
-            return;
-        }
-        self.user = user;
-        println!("properties changed");
-        if self.host.is_some() {
-            let opts = wallora_script::Options { width: self.scene_size.0, height: self.scene_size.1, ..Default::default() };
-            self.host = wallora_script::Host::new(&self.base, &self.user, &opts).unwrap_or_else(|error| {
-                self.diagnostic.scripts(&[error]);
-                None
-            });
+        for (folder, wallpaper) in self.wallpapers.iter_mut() {
+            let Some(reloaded) = wallpaper.reload_values() else { continue };
+            if *folder == self.started_key {
+                println!("properties changed");
+            } else {
+                println!("properties changed: {}", wallpaper.id);
+            }
+            if let Some(error) = reloaded.error {
+                if *folder == self.started_key {
+                    self.diagnostic.scripts(&[error]);
+                } else {
+                    eprintln!("scripts not started: {error}");
+                }
+            }
         }
     }
 
@@ -280,6 +471,9 @@ impl State {
         }
         self.start_playback();
         self.reload_values();
+        // The setups of the screens are followed: a wallpaper or a framing written again
+        // takes effect without a restart.
+        self.refresh_plan();
         let begin = Instant::now();
         // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
         // The first second is always drawn, so a wallpaper started behind a fullscreen window
@@ -297,33 +491,15 @@ impl State {
         let dt = (begin - self.last).as_secs_f32().clamp(1e-3, 0.1);
         self.last = begin;
 
-        let mut scene = self.base.clone();
-        scene.animate(&self.user, time as f64);
         let spectrum = self.audio.as_mut().map(|(capture, analyzer)| {
             analyzer.push(&capture.take());
             analyzer.bands(dt)
         });
-        // The pointer, in scene coordinates, from the screen it is over.
-        let pointer = self.cursor.and_then(|(id, x, y)| {
-            let s = self.screens.iter().find(|s| s.layer.wl_surface().id().protocol_id() == id)?;
-            Some(cover_point(self.scene_size, s.logical, [x, y]))
-        });
-        self.cache.pointer = pointer;
-        if let Some(h) = self.host.as_mut() {
-            if let Some(b) = &spectrum {
-                let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
-                h.set_audio(&spectra);
-            }
-            let [nx, ny] = pointer.unwrap_or([0.5, 0.5]);
-            let (w, hh) = (self.scene_size.0 as f32, self.scene_size.1 as f32);
-            h.set_pointer([nx * w, ny * hh], [nx * w, (1.0 - ny) * hh], self.left, self.right);
-            let outcome = h.step(&mut scene, dt);
-            self.diagnostic.scripts(&outcome.errors);
-            for e in outcome.errors.iter().take(3) {
-                eprintln!("script error: {}", e.chars().take(160).collect::<String>());
-            }
-        }
-        let layers = Layers::build_with(&scene, self.assets, &self.user, time, &mut self.cache);
+        // The pointer, on the screen it is over: the wallpaper of that screen sees it.
+        let pointers = self.pointer_points();
+        // The scene and the layers of every wallpaper shown: one set for the screens that
+        // show it.
+        let built = self.build_layers(time, dt, spectrum.as_ref(), &pointers);
         let mut outputs = Vec::new();
         let mut gpu_ms = None;
         let (playback, connectors) = (&self.playback, &self.connectors);
@@ -335,10 +511,12 @@ impl State {
             if !warming_up && index.is_some_and(|i| playback.as_ref().is_some_and(|p| p.paused(i))) {
                 continue;
             }
+            // The wallpaper this screen shows, and the layers built for it.
+            let Some((_, _, layers)) = built.iter().find(|(folder, _, _)| *folder == s.folder) else { continue };
             if let Some(b) = &spectrum {
                 s.renderer.set_audio(b.uniforms());
             }
-            s.renderer.set_pointer(pointer);
+            s.renderer.set_pointer(pointers.get(&s.folder).copied().flatten());
             let (ww, wh) = (config.width as f32, config.height as f32);
             // At most the screen's own resolution (`renderscale` can only lower it).
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
@@ -347,7 +525,7 @@ impl State {
             if let Some(sample) = s.renderer.take_gpu_ms() {
                 *gpu_ms.get_or_insert(0.0) += sample;
             }
-            self.diagnostic.rendered(s.renderer.render(&layers, tw, th, time).1);
+            self.diagnostic.rendered(s.renderer.render(layers, tw, th, time).1);
             let frame = match s.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 _ => {
@@ -370,9 +548,13 @@ impl State {
         }
         let screens = self.output_state.outputs().filter_map(|output| ScreenInfo::from_wayland(&self.output_state.info(&output)?)).collect();
         let cpu_ms = begin.elapsed().as_secs_f64() * 1000.0;
-        self.diagnostic.frame(self.assets, gpu, &self.user, DiagnosticFrame {
-            scene, layers, outputs, screens, cpu_ms, gpu_ms,
-        });
+        // The report describes the wallpaper the player was started with.
+        let primary = self.wallpapers.get(&self.started_key);
+        if let (Some(wallpaper), Some((_, scene, layers))) = (primary, built.into_iter().find(|(folder, _, _)| *folder == self.started_key)) {
+            self.diagnostic.frame(wallpaper.assets, gpu, &wallpaper.user, DiagnosticFrame {
+                scene, layers, outputs, screens, cpu_ms, gpu_ms,
+            });
+        }
         self.drawn += 1;
         self.frames += 1;
         self.frame_ms += cpu_ms;
@@ -383,6 +565,72 @@ impl State {
             self.counted_since = Instant::now();
         }
     }
+}
+
+impl Wallpaper {
+    /// Rereads the user's values when the app changed them (checked twice a second). The
+    /// scripts are started again, so that the values they read at start-up follow too.
+    fn reload_values(&mut self) -> Option<Reloaded> {
+        if self.values_checked.elapsed() < Duration::from_millis(500) {
+            return None;
+        }
+        self.values_checked = Instant::now();
+        let seen = values_mtime(&self.id);
+        if seen == self.values_seen {
+            return None;
+        }
+        self.values_seen = seen;
+        let user = with_saved_values(&self.defaults, &self.id);
+        if user == self.user {
+            return None;
+        }
+        self.user = user;
+        let mut error = None;
+        if self.host.is_some() {
+            let opts = wallora_script::Options { width: self.scene_size.0, height: self.scene_size.1, ..Default::default() };
+            self.host = wallora_script::Host::new(&self.base, &self.user, &opts).unwrap_or_else(|e| {
+                error = Some(e);
+                None
+            });
+        }
+        Some(Reloaded { error })
+    }
+}
+
+/// Loads a wallpaper folder: its assets, its scene, its values and its scripts. The error
+/// says why it could not be read; the caller decides what to do about it.
+fn load_wallpaper(dir: &Path, shared: Option<PathBuf>) -> Result<Wallpaper, String> {
+    let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(dir, shared).map_err(|e| e.to_string())?));
+    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut base: Scene = from_slice(&assets.get("scene.json").ok_or("no scene.json")?).map_err(|e| e.to_string())?;
+    wallora_render::scene3d::attach_model_materials(&mut base, assets);
+    let defaults = project.default_values();
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let user = with_saved_values(&defaults, &id);
+    let values_seen = values_mtime(&id);
+    let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
+    let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let scene_size = (dim("width").max(1), dim("height").max(1));
+    let opts = wallora_script::Options { width: scene_size.0, height: scene_size.1, ..Default::default() };
+    let (host, script_error) = match wallora_script::Host::new(&base, &user, &opts) {
+        Ok(host) => (host, None),
+        Err(error) => (None, Some(error)),
+    };
+    Ok(Wallpaper {
+        dir: dir.to_path_buf(),
+        project,
+        assets,
+        base,
+        defaults,
+        user,
+        id,
+        values_seen,
+        values_checked: Instant::now(),
+        scene_size,
+        cache: Cache::live(),
+        host,
+        script_error,
+    })
 }
 
 /// The defaults with the user's saved values on top (only for properties the wallpaper has).
@@ -401,14 +649,16 @@ fn values_mtime(id: &str) -> Option<std::time::SystemTime> {
 }
 
 /// A point on a screen (logical pixels) as a point of the scene, 0..1 from the top left, through
-/// the cover crop (the scene fills the screen, keeping its proportions).
-fn cover_point(scene: (u32, u32), screen: (u32, u32), p: [f32; 2]) -> [f32; 2] {
-    Cover::new(scene, screen).unproject(p)
+/// the part of the picture the screen shows (the frame the setup asks for).
+fn cover_point(picture: (u32, u32), screen: (u32, u32), frame: Frame, p: [f32; 2]) -> [f32; 2] {
+    Cover::framed(picture, screen, frame).unproject(p)
 }
 
 impl LayerShellHandler for State {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         self.screens.retain(|s| &s.layer != layer);
+        // The screens that are left must be given their wallpaper again.
+        self.plan_dirty = true;
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _serial: u32) {
@@ -444,10 +694,14 @@ impl OutputHandler for State {
         let Some(i) = self.screens.iter().position(|s| s.output == output) else { return };
         self.configure_screen(i);
         self.report_screens();
+        // The name of the output may have appeared since: its setup is looked up again.
+        self.plan_dirty = true;
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.screens.retain(|s| s.output != output);
         self.report_screens();
+        // The screens that are left must be given their wallpaper again.
+        self.plan_dirty = true;
     }
 }
 
@@ -519,26 +773,23 @@ fn main() {
         std::process::exit(2);
     };
     let dir = PathBuf::from(dir);
-    let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from)).expect("open wallpaper")));
-    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).expect("project.json")).expect("project.json");
-    let mut base: Scene = from_slice(&assets.get("scene.json").expect("scene.json")).expect("scene.json");
-    wallora_render::scene3d::attach_model_materials(&mut base, assets);
-    let defaults = project.default_values();
-    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let user = with_saved_values(&defaults, &id);
-    let values_seen = values_mtime(&id);
-    let size = base.general.get("orthogonalprojection").map(|l| l.value.clone());
-    let dim = |k: &str| size.as_ref().and_then(|s| s.get(k)).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let scene_size = (dim("width").max(1), dim("height").max(1));
+    let shared: Option<PathBuf> = opt("--assets").map(PathBuf::from);
+    // The wallpaper the player was started with: the default of every screen that has no
+    // setup of its own.
+    let started = load_wallpaper(&dir, shared.clone()).expect("open wallpaper");
+    let started_key = wallpapers::key(&dir);
+    let title = started.project.title.clone();
+    let mut diagnostic = LiveReport::new(&started.dir, &started.project, started.assets, Reader::Wayland);
+    if let Some(error) = &started.script_error {
+        eprintln!("scripts not started: {error}");
+        diagnostic.scripts(std::slice::from_ref(error));
+    }
     let settings = wallora_desktop::Settings::load();
     let fps: f32 = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(settings.fps);
-    let opts = wallora_script::Options { width: scene_size.0, height: scene_size.1, ..Default::default() };
-    let mut diagnostic = LiveReport::new(&dir, &project, assets, Reader::Wayland);
-    let host = wallora_script::Host::new(&base, &user, &opts).unwrap_or_else(|e| {
-        eprintln!("scripts not started: {e}");
-        diagnostic.scripts(&[e]);
-        None
-    });
+    // The setups of the screens: read before the date of the file, so that a file written
+    // again in between is read once more.
+    let setups_seen = Setups::stamp();
+    let setups = Setups::load();
     let audio = if args.iter().any(|a| a == "--no-audio") {
         None
     } else {
@@ -590,17 +841,17 @@ fn main() {
         cursor: None,
         left: false,
         right: false,
-        assets,
-        base,
-        user,
-        defaults,
-        id,
-        values_seen,
-        values_checked: now,
-        scene_size,
+        wallpapers: BTreeMap::from([(started_key.clone(), started)]),
+        failed: BTreeSet::new(),
+        shown: BTreeSet::new(),
+        started: dir.clone(),
+        started_key: started_key.clone(),
+        shared,
+        setups,
+        setups_seen,
+        setups_checked: now,
+        plan_dirty: true,
         settings: settings.clone(),
-        cache: Cache::live(),
-        host,
         audio,
         start: now,
         last: now,
@@ -617,9 +868,9 @@ fn main() {
         diagnostic,
     };
     if fps >= wallora_desktop::settings::SCREEN_RATE {
-        println!("{} — fps of the fastest screen", project.title);
+        println!("{title} — fps of the fastest screen");
     } else {
-        println!("{} — {} fps", project.title, fps);
+        println!("{title} — {fps} fps");
     }
 
     if let Err(error) = wallora_report::watch_shutdown() {
@@ -659,7 +910,10 @@ fn main() {
             break;
         }
     }
-    state.diagnostic.finish(state.assets, &state.user);
+    // The report is about the wallpaper the player was started with.
+    if let Some(wallpaper) = state.wallpapers.get(&state.started_key) {
+        state.diagnostic.finish(wallpaper.assets, &wallpaper.user);
+    }
     // The GPU surfaces talk to the compositor while they are destroyed: they go before the
     // Wayland connection (held by the event loop, which would otherwise be dropped first).
     state.screens.clear();
@@ -677,6 +931,25 @@ mod tests {
         assert_eq!(first_frame_line(None), "first frame on screen");
         // Started by the launcher: the token it looks for is in the line.
         assert_eq!(first_frame_line(Some("wallora-frame-abc")), "first frame on screen [wallora-frame-abc]");
+    }
+
+    #[test]
+    fn the_pointer_goes_through_the_part_of_the_picture_the_screen_shows() {
+        // A landscape picture on a portrait screen: the screen shows a strip of it.
+        let picture = (1920, 1080);
+        let screen = (1080, 1920);
+        // The middle of the screen is the middle of the picture, when the screen shows the
+        // middle of the picture.
+        let centred = cover_point(picture, screen, Frame::CENTRED, [540.0, 960.0]);
+        assert!((centred[0] - 0.5).abs() < 1e-5 && (centred[1] - 0.5).abs() < 1e-5, "{centred:?}");
+        // The screen shows the left of the picture: the same point of the screen is further
+        // left in the picture.
+        let left = cover_point(picture, screen, Frame { x: 0.0, y: 0.5, zoom: 1.0 }, [540.0, 960.0]);
+        assert!((left[0] - 0.158_203_13).abs() < 1e-5, "{left:?}");
+        assert!((left[1] - 0.5).abs() < 1e-5, "{left:?}");
+        // The screen shows the right of the picture: the point is further right in it.
+        let right = cover_point(picture, screen, Frame { x: 1.0, y: 0.5, zoom: 1.0 }, [540.0, 960.0]);
+        assert!((right[0] - 0.841_796_9).abs() < 1e-5, "{right:?}");
     }
 
     #[test]
