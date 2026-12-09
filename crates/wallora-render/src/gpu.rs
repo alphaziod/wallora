@@ -5,7 +5,7 @@
 //! `previous` (and other bound textures) into the other buffer of a ping-pong pair or into a named
 //! render target; the result replaces the layer's texture when it is placed in the scene.
 
-use crate::assets::Assets;
+use crate::assets::{Assets, Meter, VRAM_BUDGET};
 use crate::layers::{decode_texture, Blend, EffectPass, Layers, MeshDraw, Quad};
 use crate::material::{Material, Raster, Vertex as MatVertex, DEPTH_FORMAT, QUAD_LAYOUT};
 use wallora_scene::VertexAttribute;
@@ -71,6 +71,8 @@ pub struct Report {
     pub effect_passes: usize,
     pub effect_passes_skipped: usize,
     pub particle_sprites: usize,
+    /// Layers left out because their picture did not fit in the GPU budget.
+    pub refused_layers: usize,
     pub errors: Vec<String>,
     pub shader_refusals: std::collections::BTreeSet<(String, String)>,
     pub skipped_effects: std::collections::BTreeSet<(i64, String, usize, &'static str)>,
@@ -106,6 +108,28 @@ struct Target {
     size: (u32, u32),
     format: wgpu::TextureFormat,
     keep_contents: bool,
+    /// The GPU budget this target is charged to: the bytes go back when it is freed.
+    charge: Option<Arc<Meter>>,
+}
+
+impl Target {
+    /// The bytes this target takes on the GPU.
+    fn bytes(&self) -> u64 {
+        let bpp = match self.format {
+            wgpu::TextureFormat::Rgba16Float => 8,
+            _ => 4,
+        };
+        self.size.0 as u64 * self.size.1 as u64 * bpp
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        // The target is freed: the bytes it took go back to the budget.
+        if let Some(meter) = &self.charge {
+            meter.give_back(self.bytes());
+        }
+    }
 }
 
 /// A texture to bind (views are reference-counted handles, cheap to clone).
@@ -172,10 +196,6 @@ impl Gpu {
         &self.queue
     }
 
-    fn target(&self, w: u32, h: u32) -> Target {
-        self.target_as(w, h, FORMAT)
-    }
-
     fn target_as(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Target {
         let (w, h) = (w.clamp(1, self.max_texture), h.clamp(1, self.max_texture));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -192,7 +212,7 @@ impl Gpu {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Target { texture, view, size: (w, h), format, keep_contents: false }
+        Target { texture, view, size: (w, h), format, keep_contents: false, charge: None }
     }
 
     fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
@@ -220,7 +240,7 @@ impl Gpu {
     pub fn render(&self, layers: &Layers, width: u32, height: u32, assets: Option<&Assets>, time: f32) -> (Vec<u8>, Report) {
         let mut f = Frame::new(self, assets);
         f.begin(layers, time);
-        let target = self.target(width, height);
+        let target = f.needed_target(width, height, FORMAT);
         let [r, g, b] = layers.clear.map(f64::from);
         let mut enc = self.device.create_command_encoder(&Default::default());
         drop(pass(&mut enc, &target.view, Some(wgpu::Color { r, g, b, a: 1.0 })));
@@ -351,9 +371,13 @@ fn fullscreen() -> [MatVertex; 6] {
     [v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)]
 }
 
-fn bound_image(gpu: &Gpu, i: &crate::layers::Image) -> Bound {
+/// The picture of an image, uploaded to the GPU (None when it does not fit in the budget).
+fn bound_image(vram: &Meter, gpu: &Gpu, i: &crate::layers::Image) -> Option<Bound> {
+    if !vram.take(i.rgba.len() as u64) {
+        return None;
+    }
     let image = ((i.width as f32 * i.uv[2]).round() as u32, (i.height as f32 * i.uv[3]).round() as u32);
-    Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image, clamp: i.clamp }
+    Some(Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image, clamp: i.clamp })
 }
 
 /// Layer id in `_rt_imageLayerComposite_<id>_a` / `_b`.
@@ -390,7 +414,7 @@ struct Frame<'a> {
     width: u32,
     height: u32,
     /// Pictures already on the GPU, by address of the shared picture, with the last frame used.
-    uploads: HashMap<usize, (Arc<crate::layers::Image>, Bound, u64)>,
+    uploads: HashMap<usize, (Arc<crate::layers::Image>, Option<Bound>, u64)>,
     /// Audio spectrum uniforms (`g_AudioSpectrum16Left` …) of this frame; silent when empty.
     audio: Vec<(String, Vec<f32>)>,
     /// Pointer, 0..1 with y up, this frame and the last.
@@ -409,9 +433,11 @@ struct Frame<'a> {
     /// Unique effect targets belong to one layer and effect for the life of this renderer.
     effect_targets: HashMap<(i64, usize, String), Target>,
     /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`).
-    composites: HashMap<i64, Bound>,
+    /// Results of layers other layers read (`_rt_imageLayerComposite_<id>_a`). The targets
+    /// are kept until the next frame: they are still on the GPU until then.
+    composites: HashMap<i64, Target>,
     /// Posed puppets drawn flat, by layer id.
-    puppets: HashMap<i64, Bound>,
+    puppets: HashMap<i64, Target>,
     referenced: HashSet<i64>,
     /// Model and script meshes on the GPU, by address of their shared vertices, with the last frame used.
     mesh_buffers: HashMap<usize, MeshBuffers>,
@@ -426,6 +452,15 @@ struct Frame<'a> {
     sprite3d: HashMap<wgpu::TextureFormat, [wgpu::RenderPipeline; 3]>,
     report: Report,
     timing: Option<crate::timing::GpuTiming>,
+    /// The bytes this renderer may keep on the GPU (its pictures and its render targets).
+    /// Each screen has its own copy of the wallpaper's textures, so the budget is the
+    /// renderer's: a wallpaper shown on several screens takes one budget per screen.
+    vram: Arc<Meter>,
+    /// The wallpaper this renderer draws (its number, `Assets::id`): another wallpaper frees
+    /// the textures of the first one and the budget starts again.
+    wallpaper: Option<u64>,
+    /// The pictures that did not fit in the budget: the layers that show them are left out.
+    refused: HashSet<usize>,
 }
 
 impl<'a> Frame<'a> {
@@ -528,7 +563,40 @@ impl<'a> Frame<'a> {
             simple_pipeline_layout: layout,
             report: Report::default(),
             timing: None,
+            vram: Arc::new(Meter::new(VRAM_BUDGET)),
+            wallpaper: None,
+            refused: HashSet::new(),
         }
+    }
+
+    /// A render target, charged to the GPU budget (None when it does not fit in it).
+    fn target(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<Target> {
+        let mut t = self.gpu.target_as(w, h, format);
+        let bytes = t.bytes();
+        if !self.vram.take(bytes) {
+            return None;
+        }
+        t.charge = Some(self.vram.clone());
+        Some(t)
+    }
+
+    /// A render target the frame cannot do without (the screen's own buffers): it is charged
+    /// to the budget but always made.
+    fn needed_target(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Target {
+        let mut t = self.gpu.target_as(w, h, format);
+        self.vram.force(t.bytes());
+        t.charge = Some(self.vram.clone());
+        t
+    }
+
+    /// Frees every picture and target: another wallpaper starts the budget again.
+    fn forget(&mut self) {
+        self.uploads.clear();
+        self.named.clear();
+        self.effect_targets.clear();
+        self.puppets.clear();
+        self.shadow = None;
+        self.vram.reset();
     }
 
     /// Prepares a frame of `layers` at `time`: uploads new pictures, forgets those no longer used.
@@ -540,6 +608,14 @@ impl<'a> Frame<'a> {
         self.composites.clear();
         self.puppets.clear();
         self.report = Report::default();
+        self.refused.clear();
+        // Another wallpaper: the textures of the first one are freed and the budget starts again.
+        if let Some(assets) = self.assets
+            && self.wallpaper != Some(assets.id())
+        {
+            self.forget();
+        }
+        self.wallpaper = self.assets.map(|assets| assets.id());
         self.referenced = layers
             .quads
             .iter()
@@ -550,17 +626,36 @@ impl<'a> Frame<'a> {
             .collect();
         let n = self.frame_no;
         let gpu = self.gpu;
+        let vram = self.vram.clone();
         self.images = layers
             .images
             .iter()
-            .map(|img| {
+            .enumerate()
+            .map(|(index, img)| {
                 let key = Arc::as_ptr(img) as usize;
-                let e = self.uploads.entry(key).or_insert_with(|| (img.clone(), bound_image(gpu, img), n));
+                let e = self.uploads.entry(key).or_insert_with(|| (img.clone(), bound_image(&vram, gpu, img), n));
                 e.2 = n;
-                e.1.clone()
+                match &e.1 {
+                    Some(b) => b.clone(),
+                    None => {
+                        // The picture does not fit in the GPU budget: the layer that shows it is
+                        // left out, as an unreadable texture would be.
+                        self.refused.insert(index);
+                        self.black.clone()
+                    }
+                }
             })
             .collect();
-        self.uploads.retain(|_, e| e.2 == n);
+        // The pictures that are not used any more leave the GPU: their bytes go back.
+        self.uploads.retain(|_, e| {
+            if e.2 == n {
+                return true;
+            }
+            if e.1.is_some() {
+                vram.give_back(e.0.rgba.len() as u64);
+            }
+            false
+        });
         // Meshes unused for a few frames leave the GPU.
         self.mesh_buffers.retain(|_, e| e.4 + 2 >= n);
     }
@@ -569,7 +664,7 @@ impl<'a> Frame<'a> {
     /// (`_rt_imageLayerComposite_<id>_a`), else a texture by name.
     fn target_texture(&mut self, name: &str) -> Option<Bound> {
         match composite_id(name) {
-            Some(id) => self.composites.get(&id).cloned(),
+            Some(id) => self.composites.get(&id).map(|t| t.bound()),
             None => self.named(name),
         }
     }
@@ -577,15 +672,25 @@ impl<'a> Frame<'a> {
     /// A texture by name (`materials/<name>.tex`), loaded once.
     fn named(&mut self, name: &str) -> Option<Bound> {
         if !self.named.contains_key(name) {
-            let loaded = self
-                .assets
-                .and_then(|assets| {
-                    let bytes = assets.get(&format!("materials/{name}.tex"))?;
-                    decode_texture(&bytes, self.time)
+            let loaded = match self.assets {
+                Some(assets) => assets.get(&format!("materials/{name}.tex")).and_then(|bytes| {
+                    let image = decode_texture(&bytes, self.time)
                         .map_err(|_| assets.issue("texture", name, "texture could not be decoded"))
-                        .ok()
-                })
-                .map(|img| bound_image(self.gpu, &img));
+                        .ok()?;
+                    // The decoded picture is charged to the wallpaper's memory budget while it is
+                    // decoded, and given back once it is on the GPU.
+                    let ram = assets.ram();
+                    let size = image.rgba.len() as u64;
+                    if !ram.take(size) {
+                        assets.budget_full("texture", name);
+                        return None;
+                    }
+                    let bound = bound_image(&self.vram, self.gpu, &image);
+                    ram.give_back(size);
+                    bound
+                }),
+                None => None,
+            };
             self.named.insert(name.to_string(), loaded);
         }
         self.named[name].clone()
@@ -982,7 +1087,7 @@ impl<'a> Frame<'a> {
         let target = match target {
             Some((t, _)) => t.clone(),
             None => {
-                let texture = gpu.target_as(SHADOW_SIZE, SHADOW_SIZE, SHADOW_FORMAT);
+                let texture = self.needed_target(SHADOW_SIZE, SHADOW_SIZE, SHADOW_FORMAT);
                 let depth = gpu.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("shadow depth"),
                     size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
@@ -1293,7 +1398,7 @@ impl<'a> Frame<'a> {
             } else if name == "_rt_FullFrameBuffer" {
                 Some(scene.clone())
             } else if let Some(id) = composite_id(name) {
-                if id == layer { Some(input.bound()) } else { self.composites.get(&id).cloned() }
+                if id == layer { Some(input.bound()) } else { self.composites.get(&id).map(|t| t.bound()) }
             } else if let Some(t) = fbo(fbos, name) {
                 (!std::ptr::eq(t, dst)).then(|| t.bound())
             } else if name.starts_with("_rt_") {
@@ -1326,15 +1431,18 @@ impl<'a> Frame<'a> {
         ok.then_some(()).ok_or("shader refused")
     }
 
-    /// Runs a layer's effects; returns the buffer holding the result.
-    fn run_effects(&mut self, q: &Quad, main: &Target) -> Target {
+    /// Runs a layer's effects; returns the buffer holding the result (None when the GPU
+    /// budget does not hold the buffers: the layer is then drawn without its effects).
+    fn run_effects(&mut self, q: &Quad, main: &Target) -> Option<Target> {
         let g = self.gpu;
         let (w, h) = (q.size[0].abs().round().max(1.0) as u32, q.size[1].abs().round().max(1.0) as u32);
-        let buffers = [g.target(w, h), g.target(w, h)];
+        let first = self.target(w, h, FORMAT)?;
+        let second = self.target(w, h, FORMAT)?;
+        let buffers = [first, second];
         let mut current = 0;
         let (mut enc, mut query) = self.encoder();
         // The scene drawn so far, for composition layers and `_rt_FullFrameBuffer`.
-        let scene = g.target(main.size.0, main.size.1);
+        let scene = self.target(main.size.0, main.size.1, FORMAT)?;
         let extent = wgpu::Extent3d { width: main.size.0, height: main.size.1, depth_or_array_layers: 1 };
         enc.copy_texture_to_texture(main.texture.as_image_copy(), scene.texture.as_image_copy(), extent);
         if q.passthrough && !q.copy_background {
@@ -1368,26 +1476,32 @@ impl<'a> Frame<'a> {
         self.submit(enc, query);
         let scene = scene.bound();
         for chain in &q.effects {
-            let fbos: HashMap<String, Target> = chain
-                .fbos
-                .iter()
-                .map(|f| {
-                    let s = f.scale.max(1.0);
-                    let format = if f.float { FLOAT } else { FORMAT };
-                    let size = [(w as f32 / s).round() as u32, (h as f32 / s).round() as u32]
-                        .map(|n| n.clamp(1, g.max_texture));
-                    if !f.unique {
-                        return (f.name.clone(), g.target_as(size[0], size[1], format));
+            let mut fbos: HashMap<String, Target> = HashMap::new();
+            for f in &chain.fbos {
+                let s = f.scale.max(1.0);
+                let format = if f.float { FLOAT } else { FORMAT };
+                let size = [(w as f32 / s).round() as u32, (h as f32 / s).round() as u32]
+                    .map(|n| n.clamp(1, g.max_texture));
+                if f.unique {
+                    // A unique target belongs to one layer and effect for the life of the renderer.
+                    let key = (q.id, chain.index, f.name.clone());
+                    let stale = self.effect_targets.get(&key).is_none_or(|t| t.size != (size[0], size[1]) || t.format != format);
+                    if stale {
+                        let target = self.target(size[0], size[1], format);
+                        match target {
+                            Some(t) => { self.effect_targets.insert(key.clone(), t); }
+                            // No room on the GPU: the pass finds no target and is skipped.
+                            None => continue,
+                        }
                     }
-                    let target = self.effect_targets.entry((q.id, chain.index, f.name.clone()))
-                        .or_insert_with(|| g.target_as(size[0], size[1], format));
-                    if target.size != (size[0], size[1]) || target.format != format {
-                        *target = g.target_as(size[0], size[1], format);
+                    if let Some(target) = self.effect_targets.get_mut(&key) {
+                        target.keep_contents = true;
+                        fbos.insert(f.name.clone(), target.clone());
                     }
-                    target.keep_contents = true;
-                    (f.name.clone(), target.clone())
-                })
-                .collect();
+                } else if let Some(target) = self.target(size[0], size[1], format) {
+                    fbos.insert(f.name.clone(), target);
+                }
+            }
             for (index, p) in chain.passes.iter().enumerate() {
                 let (input, output) = (&buffers[current], &buffers[1 - current]);
                 match self.effect_pass(p, &fbos, input, output, q.id, &scene) {
@@ -1407,7 +1521,7 @@ impl<'a> Frame<'a> {
             }
         }
         let [a, b] = buffers;
-        if current == 0 { a } else { b }
+        Some(if current == 0 { a } else { b })
     }
 
     /// Draws a particle layer: all its sprites in one call, with our textured-quad shader.
@@ -1448,12 +1562,15 @@ impl<'a> Frame<'a> {
     /// The picture a layer shows before effects: its texture, or its posed puppet drawn flat.
     fn layer_image(&mut self, q: &Quad) -> (Bound, [f32; 4]) {
         let Some(mesh) = &q.puppet else { return (self.images[q.image].clone(), q.uv) };
-        if let Some(b) = self.puppets.get(&q.id) {
-            return (b.clone(), [0.0, 0.0, 1.0, 1.0]);
+        if let Some(t) = self.puppets.get(&q.id) {
+            return (t.bound(), [0.0, 0.0, 1.0, 1.0]);
         }
         let (w, h) = (q.size[0].max(1.0), q.size[1].max(1.0));
         let k = (4096.0 / w.max(h)).min(1.0);
-        let target = self.gpu.target((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32);
+        let Some(target) = self.target((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32, FORMAT) else {
+            // No room on the GPU for the puppet: the layer's own picture is drawn.
+            return (self.images[q.image].clone(), q.uv);
+        };
         let verts: Vec<Vertex> = mesh
             .indices
             .iter()
@@ -1484,12 +1601,19 @@ impl<'a> Frame<'a> {
             self.submit(enc, query);
         }
         let b = target.bound();
-        self.puppets.insert(q.id, b.clone());
+        // The target is kept: it is still on the GPU until the next frame.
+        self.puppets.insert(q.id, target);
         (b, [0.0, 0.0, 1.0, 1.0])
     }
 
     /// Places a layer in the scene.
     fn draw_layer(&mut self, q: &Quad, target: &Target) {
+        if q.meshes.is_empty() && self.refused.contains(&q.image) {
+            // The picture does not fit in the GPU budget: the layer is left out, as a layer
+            // with an unreadable texture is.
+            self.report.refused_layers += 1;
+            return;
+        }
         if !q.meshes.is_empty() {
             let view = ortho(self.width as f32, self.height as f32, false);
             for mesh in &q.meshes {
@@ -1505,9 +1629,10 @@ impl<'a> Frame<'a> {
         if q.passthrough && !buffered {
             return;
         }
-        let effected = buffered.then(|| self.run_effects(q, target));
+        let effected = if buffered { self.run_effects(q, target) } else { None };
         if let Some(t) = &effected {
-            self.composites.insert(q.id, t.bound());
+            // The target is kept: it is still on the GPU until the next frame.
+            self.composites.insert(q.id, t.clone());
         }
         if q.offscreen {
             return;
@@ -1571,7 +1696,8 @@ impl<'a> Frame<'a> {
         // Blend modes read the scene drawn so far (`_rt_FullFrameBuffer`): give them a copy of it.
         let _scene_copy;
         if q.combos.get("BLENDMODE").is_some_and(|&m| m != 0) {
-            let copy = self.gpu.target(target.size.0, target.size.1);
+            // The copy of the scene is always made: the blend mode reads it.
+            let copy = self.needed_target(target.size.0, target.size.1, FORMAT);
             let size = wgpu::Extent3d { width: target.size.0, height: target.size.1, depth_or_array_layers: 1 };
             enc.copy_texture_to_texture(target.texture.as_image_copy(), copy.texture.as_image_copy(), size);
             textures.insert(4, copy.bound());
@@ -1751,7 +1877,8 @@ impl<'a> Renderer<'a> {
     pub fn render(&mut self, layers: &Layers, width: u32, height: u32, time: f32) -> (&wgpu::TextureView, &Report) {
         let gpu = self.frame.gpu;
         if self.target.as_ref().is_none_or(|t| t.size != (width, height)) {
-            self.target = Some(gpu.target(width, height));
+            // The screen's own picture is always made: nothing could be drawn without it.
+            self.target = Some(self.frame.needed_target(width, height, FORMAT));
         }
         let target = self.target.as_ref().expect("target");
         self.frame.begin(layers, time);
@@ -1771,7 +1898,7 @@ impl<'a> Renderer<'a> {
             if split > 0 {
                 let (now, rest) = pending.split_at(split);
                 pending = rest;
-                let depth = Self::depth_view(&mut self.depth, gpu, target.size);
+                let depth = Self::depth_view(&mut self.depth, gpu, target.size, &self.frame.vram);
                 self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), now, target, &depth, !depth_cleared);
                 depth_cleared = true;
             }
@@ -1784,21 +1911,21 @@ impl<'a> Renderer<'a> {
             }
         }
         if !pending.is_empty() {
-            let depth = Self::depth_view(&mut self.depth, gpu, target.size);
+            let depth = Self::depth_view(&mut self.depth, gpu, target.size, &self.frame.vram);
             self.frame.draw_scene3d(among.expect("a flat scene's perspective layers"), pending, target, &depth, !depth_cleared);
         }
         if let Some(s) = layers.scene3d.as_ref().filter(|s| !s.no_clear) {
             let size = target.size;
-            let depth = Self::depth_view(&mut self.depth, gpu, size);
+            let depth = Self::depth_view(&mut self.depth, gpu, size, &self.frame.vram);
             if s.hdr {
                 let levels = s.bloom.map_or(0, |b| b.iterations) as usize;
                 if self.hdr.as_ref().is_none_or(|(t, l)| t.size != size || l.len() != levels) {
-                    let scene = gpu.target_as(size.0, size.1, HDR_FORMAT);
+                    let scene = self.frame.needed_target(size.0, size.1, HDR_FORMAT);
                     let mut list = Vec::new();
                     let (mut w, mut h) = size;
                     for _ in 0..levels {
                         (w, h) = ((w / 2).max(1), (h / 2).max(1));
-                        list.push(gpu.target_as(w, h, HDR_FORMAT));
+                        list.push(self.frame.needed_target(w, h, HDR_FORMAT));
                     }
                     self.hdr = Some((scene, list));
                 }
@@ -1816,8 +1943,13 @@ impl<'a> Renderer<'a> {
     }
 
     /// The depth buffer of the 3D passes, the size of the target (made again when it changes).
-    fn depth_view(depth: &mut Option<(wgpu::TextureView, (u32, u32))>, gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
+    fn depth_view(depth: &mut Option<(wgpu::TextureView, (u32, u32))>, gpu: &Gpu, size: (u32, u32), vram: &Meter) -> wgpu::TextureView {
         if depth.as_ref().is_none_or(|d| d.1 != size) {
+            // The depth buffer is always made: the 3D passes cannot do without it.
+            if let Some((_, old)) = depth.as_ref() {
+                vram.give_back(old.0 as u64 * old.1 as u64 * 4);
+            }
+            vram.force(size.0 as u64 * size.1 as u64 * 4);
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("depth"),
                 size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
@@ -1892,7 +2024,7 @@ mod presentation_tests {
         let layers = Layers::build(&scene, &assets, &wallora_scene::UserValues::new(), 0.0);
         let mut renderer = Renderer::new(&gpu, None);
         renderer.render(&layers, 40, 20, 0.0);
-        let output = gpu.target(20, 20);
+        let output = gpu.target_as(20, 20, FORMAT);
         let cover: Cover = renderer.cover(output.size).unwrap();
         assert_eq!(cover.uv, [0.25, 0.0, 0.5, 1.0]);
         let bounds = layers.pixel_bounds(cover, true)[0].unwrap();
@@ -2020,6 +2152,57 @@ mod shadow_tests {
 }
 
 #[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::layers::Image;
+
+    /// A picture of 100×100 pixels (40 000 bytes).
+    fn picture() -> Arc<Image> {
+        Arc::new(Image { width: 100, height: 100, rgba: vec![0; 40_000], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false })
+    }
+
+    /// A scene of `count` pictures, and nothing else.
+    fn scene(count: usize) -> Layers {
+        Layers {
+            width: 32,
+            height: 32,
+            clear: [0.0; 3],
+            images: (0..count).map(|_| picture()).collect(),
+            quads: Vec::new(),
+            skipped: Vec::new(),
+            visibility: Vec::new(),
+            ignored: Vec::new(),
+            scene3d: None,
+        }
+    }
+
+    #[test]
+    fn a_picture_that_does_not_fit_in_the_gpu_budget_is_refused() {
+        let Some(gpu) = gpu_or_skip() else { return };
+        let mut renderer = Renderer::new(&gpu, None);
+        // The real budget is 4 GiB; the test uses a small one. The screen's own picture (4 KiB)
+        // is always made and does not count against it.
+        renderer.frame.vram.set_limit(100_000);
+        let _ = renderer.render(&scene(3), 32, 32, 0.0);
+        assert_eq!(renderer.frame.refused.len(), 1, "the picture that does not fit is refused");
+        assert!(renderer.frame.vram.used() <= 100_000, "the refused picture is not counted");
+    }
+
+    #[test]
+    fn the_gpu_budget_is_given_back_when_a_picture_leaves_the_gpu() {
+        let Some(gpu) = gpu_or_skip() else { return };
+        let mut renderer = Renderer::new(&gpu, None);
+        renderer.frame.vram.set_limit(10_000_000);
+        let _ = renderer.render(&scene(1), 32, 32, 0.0);
+        let used = renderer.frame.vram.used();
+        assert!(used > 40_000, "the picture is counted");
+        // The next frame does not show it any more: it leaves the GPU and its bytes go back.
+        let _ = renderer.render(&scene(0), 32, 32, 0.0);
+        assert!(renderer.frame.vram.used() < used, "the bytes of the picture that left the GPU go back");
+    }
+}
+
+#[cfg(test)]
 mod regression_tests {
     use super::*;
 
@@ -2053,9 +2236,9 @@ mod regression_tests {
     #[test]
     fn copy_effect_pass_fills_the_named_history_buffer() {
         let Some(gpu) = gpu_or_skip() else { return; };
-        let input = gpu.target(4, 4);
-        let output = gpu.target(4, 4);
-        let history = gpu.target(4, 4);
+        let input = gpu.target_as(4, 4, FORMAT);
+        let output = gpu.target_as(4, 4, FORMAT);
+        let history = gpu.target_as(4, 4, FORMAT);
         let mut clear = gpu.device.create_command_encoder(&Default::default());
         drop(pass(&mut clear, &input.view, Some(wgpu::Color { r: 0.0, g: 0.25, b: 1.0, a: 1.0 })));
         gpu.queue.submit([clear.finish()]);

@@ -1,6 +1,6 @@
 //! Turns a scene into a flat list of textured quads (image layers only, no effects yet).
 
-use crate::assets::Assets;
+use crate::assets::{Assets, Meter};
 use crate::diagnostics::{Bounds, Cover};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -509,7 +509,10 @@ fn text_layer(o: &Object, assets: &Assets, user: &UserValues, cache: &mut Cache,
                 return Err("font unreadable");
             };
             let (w, h, rgba) = crate::text::render(&font, &layout);
-            let i = cache.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false });
+            let Some(i) = cache.push(Image { width: w, height: h, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false }, assets) else {
+                assets.budget_full("text", &font_name);
+                return Err("memory budget full");
+            };
             cache.texts.insert(key, i);
             i
         }
@@ -602,7 +605,11 @@ pub(crate) fn particle_picture(cache: &mut Cache, assets: &Assets, system: &crat
             .flat_map(|p| if src.format == 9 { [255, 255, 255, p[0]] } else { [p[0], p[0], p[0], p[1]] })
             .collect();
         let converted = Image { rgba, format: 0, frames: src.frames.clone(), ..*src };
-        image = cache.push(converted);
+        let Some(converted) = cache.push(converted, assets) else {
+            assets.budget_full("particle", &tex);
+            return Err("memory budget full");
+        };
+        image = converted;
         cache.names.insert(converted_name, Some(image));
     }
     let img = cache.images[image].clone();
@@ -681,22 +688,74 @@ pub struct Cache {
     /// Point the parallax camera looks at, in scene pixels (y up), smoothed between frames.
     camera: Option<[f32; 2]>,
     last_time: Option<f32>,
+    /// The wallpaper whose pictures this cache holds (its number, `Assets::id`).
+    wallpaper: Option<u64>,
+    /// The memory budget of that wallpaper: the bytes of the pictures kept here are counted
+    /// in it, and given back when they are freed.
+    ram: Option<Arc<Meter>>,
 }
 
 impl Cache {
     pub fn live() -> Self {
-        Self { live: true, ..Default::default() }
+        let mut cache = Self::default();
+        cache.live = true;
+        cache
     }
 
-    fn push(&mut self, img: Image) -> usize {
+    /// Keeps a decoded picture, if the wallpaper's memory budget allows it (None when it
+    /// does not: the picture is then refused, as an unreadable texture is).
+    fn push(&mut self, img: Image, assets: &Assets) -> Option<usize> {
+        self.wallpaper(assets);
+        let bytes = img.rgba.len() as u64;
+        let meter = self.ram.as_ref().expect("the wallpaper's budget");
+        if !meter.take(bytes) {
+            return None;
+        }
         self.images.push(Arc::new(img));
-        self.images.len() - 1
+        Some(self.images.len() - 1)
+    }
+
+    /// Ties the cache to the wallpaper it holds: another wallpaper frees the pictures of the
+    /// first one (their bytes go back to its budget) and the budget starts again.
+    fn wallpaper(&mut self, assets: &Assets) {
+        if self.wallpaper == Some(assets.id()) {
+            return;
+        }
+        self.forget();
+        self.wallpaper = Some(assets.id());
+        self.ram = Some(assets.ram().clone());
+    }
+
+    /// Frees every picture the cache holds, and gives their bytes back to the budget.
+    fn forget(&mut self) {
+        if let Some(meter) = &self.ram {
+            meter.give_back(self.images.iter().map(|i| i.rgba.len() as u64).sum());
+        }
+        self.images.clear();
+        self.names.clear();
+        self.videos.clear();
+        self.texts.clear();
+        self.models.clear();
+        self.model_meshes.clear();
+        self.runs.clear();
     }
 
     /// Moves every streamed video to the frame of `time`.
-    fn tick(&mut self, time: f32) {
+    fn tick(&mut self, time: f32, assets: &Assets) {
+        self.wallpaper(assets);
         for (&i, v) in &mut self.videos {
             if let Some((width, height, rgba)) = v.frame_at(time as f64) {
+                let old = self.images[i].rgba.len() as u64;
+                let new = rgba.len() as u64;
+                let Some(meter) = &self.ram else { continue };
+                if new > old {
+                    // The new frame is bigger: it must fit in what is left of the budget.
+                    if !meter.take(new - old) {
+                        continue;
+                    }
+                } else if new < old {
+                    meter.give_back(old - new);
+                }
                 self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false });
             }
         }
@@ -764,6 +823,15 @@ impl Cache {
     }
 }
 
+impl Drop for Cache {
+    fn drop(&mut self) {
+        // The pictures go away with the cache: their bytes go back to the wallpaper's budget.
+        if let Some(meter) = &self.ram {
+            meter.give_back(self.images.iter().map(|i| i.rgba.len() as u64).sum());
+        }
+    }
+}
+
 pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) -> Option<usize> {
     if let Some(&i) = cache.names.get(name) {
         return i;
@@ -783,10 +851,15 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
             match crate::video::Stream::open(path.into()) {
                 Ok(mut st) => {
                     let first = st.frame_at(time as f64);
-                    let i = cache.push(match first {
+                    let Some(i) = cache.push(match first {
                         Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
                         None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
-                    });
+                    }, assets) else {
+                        assets.budget_full("video", name);
+                        // The video is not tried again while the budget is full.
+                        cache.names.insert(name.to_string(), None);
+                        return None;
+                    };
                     cache.videos.insert(i, st);
                     cache.names.insert(name.to_string(), Some(i));
                     return Some(i);
@@ -815,10 +888,15 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
                 match stream {
                     Some(mut st) => {
                         let first = st.frame_at(time as f64);
-                        let i = cache.push(match first {
+                        let Some(i) = cache.push(match first {
                             Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
                             None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
-                        });
+                        }, assets) else {
+                            assets.budget_full("video", name);
+                            // The video is not tried again while the budget is full.
+                            cache.names.insert(name.to_string(), None);
+                            return None;
+                        };
                         cache.videos.insert(i, st);
                         cache.names.insert(name.to_string(), Some(i));
                         return Some(i);
@@ -834,7 +912,18 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
         let kind = if name.starts_with(crate::assets::VIDEO_FILE) { "video" } else { "texture" };
         assets.issue(kind, name, "texture or video could not be decoded");
     }
-    let i = img.ok().map(|i| cache.push(i));
+    let i = match img {
+        Ok(image) => match cache.push(image, assets) {
+            Some(i) => Some(i),
+            None => {
+                // The picture does not fit in the wallpaper's memory budget: it is refused,
+                // as an unreadable texture is.
+                assets.budget_full("texture", name);
+                None
+            }
+        },
+        Err(_) => None,
+    };
     cache.names.insert(name.to_string(), i);
     i
 }
@@ -964,7 +1053,8 @@ impl Layers {
 
     /// Same, keeping what can be kept in `cache` (live playback: call once per frame).
     pub fn build_with(scene: &Scene, assets: &Assets, user: &UserValues, time: f32, cache: &mut Cache) -> Self {
-        cache.tick(time);
+        cache.wallpaper(assets);
+        cache.tick(time, assets);
         let general = |k: &str| scene.general.get(k);
         let (width, height) = general("orthogonalprojection")
             .and_then(|l| {
@@ -1285,6 +1375,52 @@ impl Layers {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    /// A decoded picture of `bytes` bytes.
+    fn picture(bytes: usize) -> Image {
+        Image { width: 10, height: 10, rgba: vec![0; bytes], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false }
+    }
+
+    #[test]
+    fn a_wallpaper_that_fills_its_memory_budget_is_refused() {
+        let assets = Assets::test_files(&[], None);
+        // The real budget is 4 GiB; the test uses a small one.
+        assets.ram().set_limit(1000);
+        let mut cache = Cache::default();
+        assert!(cache.push(picture(400), &assets).is_some(), "the first picture fits");
+        assert!(cache.push(picture(400), &assets).is_some(), "the second picture fits");
+        assert!(cache.push(picture(400), &assets).is_none(), "the third picture does not fit in the budget");
+        assert_eq!(assets.ram().used(), 800, "the refused picture is not counted");
+    }
+
+    #[test]
+    fn the_memory_budget_is_given_back_when_the_pictures_are_freed() {
+        let assets = Assets::test_files(&[], None);
+        assets.ram().set_limit(1000);
+        let mut cache = Cache::default();
+        cache.push(picture(400), &assets);
+        assert_eq!(assets.ram().used(), 400, "the picture is counted");
+        drop(cache);
+        assert_eq!(assets.ram().used(), 0, "the bytes of a freed picture go back to the budget");
+    }
+
+    #[test]
+    fn another_wallpaper_starts_the_memory_budget_again() {
+        let first = Assets::test_files(&[], None);
+        let second = Assets::test_files(&[], None);
+        first.ram().set_limit(1000);
+        second.ram().set_limit(1000);
+        let mut cache = Cache::default();
+        assert!(cache.push(picture(400), &first).is_some());
+        assert!(cache.push(picture(400), &first).is_some());
+        assert!(cache.push(picture(400), &first).is_none(), "the budget of the first wallpaper is full");
+        // Another wallpaper: the pictures of the first one are freed and the budget starts again.
+        cache.wallpaper(&second);
+        assert_eq!(second.ram().used(), 0, "the second wallpaper starts at zero");
+        assert!(cache.push(picture(400), &second).is_some(), "the second wallpaper has its own budget");
+        assert!(cache.push(picture(400), &second).is_some());
+        assert!(cache.push(picture(400), &second).is_none(), "the budget of the second wallpaper is full too");
+    }
 
     #[test]
     fn user_picture_replaces_the_texture_of_its_slot() {

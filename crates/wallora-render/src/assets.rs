@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use wallora_formats::{paths, Package};
 use crate::diagnostics::Resources;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct Assets {
     package: Option<Package>,
@@ -18,6 +19,99 @@ pub struct Assets {
     scene_file: Option<String>,
     auto_projection: bool,
     diagnostics: OnceLock<Mutex<Resources>>,
+    /// The bytes this wallpaper may keep in memory (its decoded pictures), and what it keeps.
+    ram: Arc<Meter>,
+    /// This wallpaper's number: two wallpapers have two numbers, so a cache or a renderer
+    /// that outlives one of them can tell that the wallpaper changed.
+    id: u64,
+    /// Whether the memory budget has already been said out loud (once per wallpaper).
+    said: AtomicBool,
+}
+
+/// Bytes of decoded pictures a wallpaper may keep in memory (RAM).
+///
+/// The reference corpus (the 93 wallpapers of the Steam workshop 431960, played offscreen on
+/// 2026-12-09) peaks at 1 122 MiB of resident memory for one wallpaper (3219908813), the
+/// average being 203 MiB. This budget leaves every wallpaper of the corpus untouched, while a
+/// wallpaper that declares dozens of 500 MiB textures (each of them under the per-texture
+/// ceiling of `wallora-formats`) cannot take the machine down.
+pub const RAM_BUDGET: u64 = 4 << 30;
+
+/// Bytes a wallpaper may keep on the GPU (VRAM).
+///
+/// Same corpus, same day: the peak of GPU memory is 2 673 MiB for one wallpaper (1204132490)
+/// on a card with 16 GiB. This budget leaves every wallpaper of the corpus untouched. Each
+/// screen keeps its own copy of the textures, so a wallpaper shown on several screens takes
+/// one budget per screen.
+pub const VRAM_BUDGET: u64 = 4 << 30;
+
+/// A counter of bytes, with the limit it may not pass.
+///
+/// The counter is shared by everything that holds the bytes of one wallpaper (the pictures a
+/// cache keeps, the textures a renderer uploads), so the limit applies to their sum.
+pub struct Meter {
+    used: AtomicU64,
+    limit: AtomicU64,
+}
+
+impl Meter {
+    pub fn new(limit: u64) -> Self {
+        Self { used: AtomicU64::new(0), limit: AtomicU64::new(limit) }
+    }
+
+    /// Takes `bytes` when they fit in the limit; false (and nothing taken) when they do not.
+    pub fn take(&self, bytes: u64) -> bool {
+        let mut used = self.used.load(Ordering::Relaxed);
+        loop {
+            if used.saturating_add(bytes) > self.limit.load(Ordering::Relaxed) {
+                return false;
+            }
+            match self.used.compare_exchange_weak(used, used + bytes, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(current) => used = current,
+            }
+        }
+    }
+
+    /// Takes `bytes` whatever the limit: a buffer the renderer cannot do without (the
+    /// screen's own picture) is always made, and the budget may be passed by it.
+    pub fn force(&self, bytes: u64) {
+        self.used.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Gives back the bytes of something that was freed.
+    pub fn give_back(&self, bytes: u64) {
+        let used = self.used.load(Ordering::Relaxed);
+        self.used.fetch_sub(bytes.min(used), Ordering::Relaxed);
+    }
+
+    /// The bytes taken so far.
+    pub fn used(&self) -> u64 {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// The limit the counter may not pass.
+    pub fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    /// Changes the limit (the tests use a small one).
+    pub fn set_limit(&self, limit: u64) {
+        self.limit.store(limit, Ordering::Relaxed);
+    }
+
+    /// Zeroes the counter: a new wallpaper starts at zero.
+    pub fn reset(&self) {
+        self.used.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Numbers the wallpapers: two wallpapers have two numbers, so a cache or a renderer that
+/// outlives one of them can tell that the wallpaper changed.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Texture name of a video file played as a texture (`VIDEO_FILE` + absolute path).
@@ -51,7 +145,7 @@ impl Assets {
             (Some(p), vec![])
         };
         dirs.extend(shared);
-        let mut this = Self { package, dirs, root, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new() };
+        let mut this = Self { package, dirs, root, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new(), ram: Arc::new(Meter::new(RAM_BUDGET)), id: next_id(), said: AtomicBool::new(false) };
         if let Some(fixed) = this.get(scene_file).and_then(|b| auto_projection(&b)) {
             this.virtual_files.insert(scene_file.to_string(), fixed);
             this.auto_projection = true;
@@ -98,7 +192,7 @@ impl Assets {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string().into_bytes()))
         .collect();
-        Self { package: None, dirs: shared.into_iter().collect(), root: Some(dir.clone()), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new() }
+        Self { package: None, dirs: shared.into_iter().collect(), root: Some(dir.clone()), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new(), ram: Arc::new(Meter::new(RAM_BUDGET)), id: next_id(), said: AtomicBool::new(false) }
     }
 
     pub fn enable_diagnostics(&self) {
@@ -124,6 +218,25 @@ impl Assets {
     pub(crate) fn issue(&self, kind: &'static str, path: &str, reason: &'static str) {
         if let Some(log) = self.diagnostics.get() {
             log.lock().unwrap().issue(kind, path, reason);
+        }
+    }
+
+    /// The bytes this wallpaper may keep in memory, and what it keeps.
+    pub fn ram(&self) -> &Arc<Meter> {
+        &self.ram
+    }
+
+    /// This wallpaper's number: two wallpapers have two numbers.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Says that the wallpaper's memory budget is full: the pictures that do not fit are left
+    /// out, and the log says it once (not once per picture).
+    pub(crate) fn budget_full(&self, kind: &'static str, path: &str) {
+        self.issue(kind, path, "the wallpaper's memory budget is full");
+        if !self.said.swap(true, Ordering::Relaxed) {
+            eprintln!("wallpaper: memory budget full, the pictures that do not fit are left out");
         }
     }
 
@@ -185,6 +298,9 @@ impl Assets {
             scene_file: None,
             auto_projection: false,
             diagnostics: OnceLock::new(),
+            ram: Arc::new(Meter::new(RAM_BUDGET)),
+            id: next_id(),
+            said: AtomicBool::new(false),
         }
     }
 }
