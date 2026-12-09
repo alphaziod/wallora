@@ -744,7 +744,7 @@ impl Cache {
     fn tick(&mut self, time: f32, assets: &Assets) {
         self.wallpaper(assets);
         for (&i, v) in &mut self.videos {
-            if let Some((width, height, rgba)) = v.frame_at(time as f64) {
+            if let Some((width, height, rgba, format)) = v.frame_at(time as f64) {
                 let old = self.images[i].rgba.len() as u64;
                 let new = rgba.len() as u64;
                 let Some(meter) = &self.ram else { continue };
@@ -756,7 +756,7 @@ impl Cache {
                 } else if new < old {
                     meter.give_back(old - new);
                 }
-                self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false });
+                self.images[i] = Arc::new(Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format, clamp: false });
             }
         }
     }
@@ -852,7 +852,7 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
                 Ok(mut st) => {
                     let first = st.frame_at(time as f64);
                     let Some(i) = cache.push(match first {
-                        Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
+                        Some((width, height, rgba, format)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format, clamp: false },
                         None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
                     }, assets) else {
                         assets.budget_full("video", name);
@@ -889,7 +889,7 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
                     Some(mut st) => {
                         let first = st.frame_at(time as f64);
                         let Some(i) = cache.push(match first {
-                            Some((width, height, rgba)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
+                            Some((width, height, rgba, format)) => Image { width, height, rgba, uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format, clamp: false },
                             None => Image { width: 1, height: 1, rgba: vec![0; 4], uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: false },
                         }, assets) else {
                             assets.budget_full("video", name);

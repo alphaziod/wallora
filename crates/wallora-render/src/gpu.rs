@@ -98,6 +98,8 @@ pub struct Gpu {
     /// Compiled materials, shared by every renderer on this device (one per screen): a
     /// shader is translated and compiled once, not once per screen.
     materials: std::sync::Mutex<HashMap<String, Arc<Result<Material, String>>>>,
+    /// The YUV → RGBA pass of video frames, built the first time one is shown.
+    yuv: std::sync::OnceLock<crate::yuv::Pipe>,
 }
 
 /// A render target that can also be sampled.
@@ -179,7 +181,7 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default() })
+        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default(), yuv: Default::default() })
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
@@ -220,6 +222,12 @@ impl Gpu {
         });
         let view = texture.create_view(&Default::default());
         Target { texture, view, size: (w, h), format, keep_contents: false, charge: None }
+    }
+
+    /// A video frame in planar YUV 4:2:0 (`code`: `yuv::YUV_*`), converted to RGBA by the card.
+    fn yuv_frame(&self, w: u32, h: u32, data: &[u8], code: u32) -> wgpu::Texture {
+        let pipe = self.yuv.get_or_init(|| crate::yuv::Pipe::new(&self.device, FORMAT));
+        pipe.convert(&self.device, &self.queue, w, h, data, code)
     }
 
     fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
@@ -378,13 +386,23 @@ fn fullscreen() -> [MatVertex; 6] {
     [v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)]
 }
 
+/// The bytes an image takes once on the GPU: a YUV video frame becomes an RGBA texture there.
+fn gpu_bytes(i: &crate::layers::Image) -> u64 {
+    if crate::yuv::is_yuv(i.format) { i.width as u64 * i.height as u64 * 4 } else { i.rgba.len() as u64 }
+}
+
 /// The picture of an image, uploaded to the GPU (None when it does not fit in the budget).
 fn bound_image(vram: &Meter, gpu: &Gpu, i: &crate::layers::Image) -> Option<Bound> {
-    if !vram.take(i.rgba.len() as u64) {
+    if !vram.take(gpu_bytes(i)) {
         return None;
     }
     let image = ((i.width as f32 * i.uv[2]).round() as u32, (i.height as f32 * i.uv[3]).round() as u32);
-    Some(Bound { view: gpu.upload(i.width, i.height, &i.rgba), size: (i.width, i.height), image, clamp: i.clamp })
+    let view = if crate::yuv::is_yuv(i.format) {
+        gpu.yuv_frame(i.width, i.height, &i.rgba, i.format).create_view(&Default::default())
+    } else {
+        gpu.upload(i.width, i.height, &i.rgba)
+    };
+    Some(Bound { view, size: (i.width, i.height), image, clamp: i.clamp })
 }
 
 /// Layer id in `_rt_imageLayerComposite_<id>_a` / `_b`.
@@ -660,7 +678,7 @@ impl<'a> Frame<'a> {
                 return true;
             }
             if e.1.is_some() {
-                vram.give_back(e.0.rgba.len() as u64);
+                vram.give_back(gpu_bytes(&e.0));
             }
             false
         });
@@ -2344,5 +2362,76 @@ mod regression_tests {
         let mut frame = Frame::new(&gpu, None);
         assert!(frame.effect_pass(&copy, &targets, &input, &output, 1, &input.bound()).is_ok());
         assert_eq!(gpu.read(&history), [0, 64, 255, 255].repeat(16));
+    }
+}
+
+#[cfg(test)]
+mod yuv_tests {
+    use super::*;
+    use std::process::Command;
+
+    /// One frame of a synthetic video, as ffmpeg writes it in `pix_fmt`.
+    fn frame(dir: &std::path::Path, input: &[&str], pix_fmt: &str) -> Vec<u8> {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin"])
+            .args(input)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
+            .current_dir(dir)
+            .output()
+            .expect("ffmpeg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    }
+
+    #[test]
+    fn the_card_converts_video_frames_as_ffmpeg_does() {
+        let Some(gpu) = gpu_or_skip() else { return };
+        let dir = std::env::temp_dir().join(format!("wallora-yuv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Both matrices and both ranges (odd sizes stay with ffmpeg: `video::Stream::open`).
+        for (w, h, matrix, range, pix, code) in [
+            (320, 180, "bt601", "tv", "yuv420p", crate::yuv::YUV_601_TV),
+            (322, 182, "bt709", "tv", "yuv420p", crate::yuv::YUV_709_TV),
+            (320, 180, "bt709", "pc", "yuvj420p", crate::yuv::YUV_709_PC),
+            (318, 178, "bt601", "pc", "yuvj420p", crate::yuv::YUV_601_PC),
+        ] {
+            let file = format!("t-{w}-{matrix}-{range}.mkv");
+            let made = Command::new("ffmpeg")
+                .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", &format!("testsrc2=size={w}x{h}:rate=1"), "-frames:v", "1"])
+                .args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range={range},format={pix}")])
+                .args(["-colorspace", if matrix == "bt709" { "bt709" } else { "smpte170m" }, "-color_range", range, "-c:v", "ffv1", &file])
+                .current_dir(&dir)
+                .status()
+                .expect("ffmpeg");
+            assert!(made.success());
+            let probe = Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", "stream=pix_fmt,color_space,color_range", "-of", "default=noprint_wrappers=1", &file])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&probe.stdout);
+            let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
+            assert_eq!(crate::yuv::code(field("pix_fmt").unwrap(), field("color_space"), field("color_range")), Some(code), "{text}");
+            let yuv = frame(&dir, &["-i", &file], pix);
+            assert_eq!(yuv.len(), crate::yuv::frame_bytes(w, h));
+            let want = frame(&dir, &["-i", &file], "rgba");
+            let texture = gpu.yuv_frame(w, h, &yuv, code);
+            let target = Target { view: texture.create_view(&Default::default()), texture, size: (w, h), format: FORMAT, keep_contents: false, charge: None };
+            let got = gpu.read(&target);
+            let gap = |other: &[u8]| {
+                assert_eq!(got.len(), other.len());
+                let diffs: Vec<i32> = got.iter().zip(other).map(|(a, b)| (*a as i32 - *b as i32).abs()).collect();
+                (diffs.iter().max().copied().unwrap_or(0), diffs.iter().sum::<i32>() as f64 / diffs.len() as f64)
+            };
+            // The exact formula: only the GPU's own float rounding may differ.
+            let (worst, mean) = gap(&crate::yuv::reference(w, h, &yuv, code));
+            println!("{w}x{h} {matrix} {range}: vs exact formula worst {worst}, mean {mean:.4}");
+            assert!(worst <= 1 && mean < 0.01, "{w}x{h} {matrix} {range} vs the formula: worst {worst}, mean {mean}");
+            // ffmpeg's fast conversion approximates that formula by up to 3 steps.
+            let (worst, mean) = gap(&want);
+            println!("{w}x{h} {matrix} {range}: vs ffmpeg worst {worst}, mean {mean:.3}");
+            assert!(worst <= 3 && mean < 0.7, "{w}x{h} {matrix} {range} vs ffmpeg: worst {worst}, mean {mean}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

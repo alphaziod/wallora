@@ -89,6 +89,9 @@ pub struct Stream {
     fps: f64,
     /// The video's own pixel format, when ffprobe gave one.
     pix_fmt: Option<String>,
+    /// `Image::format` of the frames handed out: a `yuv::YUV_*` code when the graphics card
+    /// converts them (planar 4:2:0 as ffmpeg decodes it), 0 for RGBA converted by ffmpeg.
+    format: u32,
     frames: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
     child: Option<std::process::Child>,
     /// Index of the last frame handed out.
@@ -122,7 +125,7 @@ impl Stream {
 
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let out = Command::new("ffprobe")
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,pix_fmt", "-of", "default=noprint_wrappers=1"])
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,pix_fmt,color_space,color_range", "-of", "default=noprint_wrappers=1"])
             .arg(&path)
             .output()
             .map_err(|e| format!("ffprobe not available: {e}"))?;
@@ -131,6 +134,13 @@ impl Stream {
         let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='));
         let (width, height) = (field("width").and_then(|x| x.parse().ok()).ok_or("no video stream")?, field("height").and_then(|x| x.parse().ok()).ok_or("no video stream")?);
         let pix_fmt = field("pix_fmt").filter(|f| is_pix_fmt(f)).map(str::to_string);
+        // `WALLORA_VIDEO_RGBA=1`: ffmpeg converts every frame, as before (to compare).
+        let cpu = std::env::var_os("WALLORA_VIDEO_RGBA").is_some_and(|v| v == "1");
+        let format = match &pix_fmt {
+            // Odd sizes are rare, and ffmpeg interpolates their colour samples differently.
+            Some(f) if !cpu && width % 2 == 0 && height % 2 == 0 => crate::yuv::code(f, field("color_space"), field("color_range")).unwrap_or(0),
+            _ => 0,
+        };
         let fps = field("avg_frame_rate")
             .and_then(|r| {
                 let (a, b) = r.split_once('/')?;
@@ -141,7 +151,7 @@ impl Stream {
             // The players show at most 60 frames a second: decoding more (3843147764 is a
             // 3000×1800 video at 120 fps) only fills the pipe.
             .min(MAX_FPS);
-        Ok(Self { path, width, height, fps, pix_fmt, frames: None, child: None, shown: None })
+        Ok(Self { path, width, height, fps, pix_fmt, format, frames: None, child: None, shown: None })
     }
 
     /// Picture size in pixels.
@@ -157,13 +167,13 @@ impl Stream {
             .args(["-stream_loop", "-1", "-i"])
             .arg(&self.path)
             .args(decode_args(self.pix_fmt.as_deref()).1)
-            .args(["-r", &format!("{}", self.fps), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .args(["-r", &format!("{}", self.fps), "-f", "rawvideo", "-pix_fmt", self.out_pix_fmt(), "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut child) = child else { return };
         let Some(mut out) = child.stdout.take() else { return };
-        let size = self.width as usize * self.height as usize * 4;
+        let size = if crate::yuv::is_yuv(self.format) { crate::yuv::frame_bytes(self.width, self.height) } else { self.width as usize * self.height as usize * 4 };
         let (tx, rx) = std::sync::mpsc::sync_channel(3);
         std::thread::spawn(move || {
             use std::io::Read;
@@ -187,10 +197,19 @@ impl Stream {
         }
     }
 
+    /// The layout ffmpeg writes: the video's own planar YUV when the card converts it.
+    fn out_pix_fmt(&self) -> &str {
+        match &self.pix_fmt {
+            Some(f) if crate::yuv::is_yuv(self.format) => f,
+            _ => "rgba",
+        }
+    }
+
     /// The frame for `time` seconds if it differs from the last one returned. Never waits for the
     /// decoder: when it is behind, the newest frame ready is shown (or none yet), so a video
     /// slower to decode than real time slows itself, not the whole scene.
-    pub fn frame_at(&mut self, time: f64) -> Option<(u32, u32, Vec<u8>)> {
+    /// The last value is the frame's `Image::format`.
+    pub fn frame_at(&mut self, time: f64) -> Option<(u32, u32, Vec<u8>, u32)> {
         let want = (time.max(0.0) * self.fps).floor() as u64;
         if self.frames.is_none() || self.shown.is_some_and(|s| want < s) {
             self.start();
@@ -207,7 +226,7 @@ impl Stream {
             self.shown = Some(next);
             next += 1;
         }
-        latest.map(|rgba| (self.width, self.height, rgba))
+        latest.map(|data| (self.width, self.height, data, self.format))
     }
 }
 

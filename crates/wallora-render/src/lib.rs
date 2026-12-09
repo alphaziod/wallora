@@ -12,6 +12,7 @@ pub mod puppet;
 pub mod scene3d;
 pub mod text;
 pub mod video;
+pub mod yuv;
 
 pub use assets::Assets;
 pub use gpu::{Gpu, Renderer, gpu_or_skip, we_assets_or_skip};
