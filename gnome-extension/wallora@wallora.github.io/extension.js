@@ -139,6 +139,7 @@ class LiveCopy {
         });
         this._sourceActor = actor;
         this._widget.add_child(this._clone);
+        this._placeCard?.();
     }
 
     // A new Wallora window on this screen: the copy shows it at once, on top. The old window's
@@ -202,21 +203,37 @@ class LiveCopy {
     // and the screen this background belongs to: GetState reports them, so Wallora can tell
     // when a copy did not follow (the screen then keeps GNOME's own, older picture).
     // In the overview's workspace card, GNOME draws its background over the whole screen,
-    // shrunk with the card, and shows only the work area of it (the screen without the top
-    // bar): the copy is cut the same way, else it spreads past the card.
+    // shrunk with the card — the same scale across and down, so nothing is flattened — and
+    // shows only the work area of it (the screen without the top bar). The copy is drawn the
+    // same way: the window at the screen's proportions, from the card's top left corner, cut
+    // to the work area. (Filling the card instead flattened the wallpaper.)
     clipLikeCard() {
-        const clip = () => {
+        this._placeCard = () => {
             const i = this._bg.monitor;
             const m = Main.layoutManager.monitors[i];
             const {width, height} = this._widget;
             if (!m || !(width > 0) || !(height > 0))
                 return;
             const wa = Main.layoutManager.getWorkAreaForMonitor(i);
-            const sx = width / m.width, sy = height / m.height;
-            this._widget.set_clip((wa.x - m.x) * sx, (wa.y - m.y) * sy, wa.width * sx, wa.height * sy);
+            const k = width / m.width;
+            if (!(this._widget.layout_manager instanceof Clutter.FixedLayout))
+                this._widget.layout_manager = new Clutter.FixedLayout();
+            for (const clone of [this._clone, this._under?.clone]) {
+                if (!clone)
+                    continue;
+                clone.set_position(0, 0);
+                clone.set_size(m.width * k, m.height * k);
+            }
+            this._widget.set_clip((wa.x - m.x) * k, (wa.y - m.y) * k, wa.width * k, wa.height * k);
+            const src = this._sourceActor;
+            const sizes = `card ${i} ${Math.round(width)}x${Math.round(height)} screen ${m.width}x${m.height} work ${wa.width}x${wa.height}+${wa.x - m.x}+${wa.y - m.y} window ${src ? `${Math.round(src.width)}x${Math.round(src.height)}` : 'none'}`;
+            if (sizes !== this._lastSizes) {
+                this._lastSizes = sizes;
+                probeEvent(sizes);
+            }
         };
-        this._widget.connect('notify::allocation', clip);
-        clip();
+        this._widget.connect('notify::allocation', () => this._placeCard());
+        this._placeCard();
     }
 
     // Whether the copy shows a Wallora window now.

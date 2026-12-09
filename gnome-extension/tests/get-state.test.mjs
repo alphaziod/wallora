@@ -225,9 +225,14 @@ Main.layoutManager.monitors = [{x: 0, y: 0, width: 2048, height: 1152}];
 Main.layoutManager.workAreas = [{x: 0, y: 32, width: 2048, height: 1120}];
 const card = new BackgroundManager({monitor: 0, controlPosition: false, useContentSize: false});
 const cardWidget = card.backgroundActor._walloraCopy._widget;
-Object.assign(cardWidget, {width: 1024, height: 576});
+// The card a little flatter than the screen (as the overview can lay it out): the copy keeps
+// the screen's proportions instead of filling the card.
+Object.assign(cardWidget, {width: 1024, height: 560});
 cardWidget.emit('notify::allocation');
 assert.deepEqual(cardWidget._clip, [0, 16, 1024, 560], 'the card\'s copy shows the work area only, at the card\'s scale');
+const cardCopy = card.backgroundActor._walloraCopy;
+assert.equal(cardWidget.layout_manager?.constructor?.name, 'FixedLayout', 'placed exactly, not stretched by a layout');
+assert.deepEqual([cardCopy._clone._position, cardCopy._clone._size], [[0, 0], [1024, 576]], 'the window at the screen\'s proportions: nothing flattened');
 const plainBg = new BackgroundManager({monitor: 0});
 Object.assign(plainBg.backgroundActor._walloraCopy._widget, {width: 1024, height: 576});
 plainBg.backgroundActor._walloraCopy._widget.emit('notify::allocation');
