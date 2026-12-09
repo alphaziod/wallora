@@ -78,7 +78,7 @@ thread_local! {
 fn accent_style(color: &str, fg: &str) -> String {
     // The accent as text is libadwaita's own: the colour, made readable on the background.
     format!(
-        "@define-color accent_bg_color {color};\n@define-color accent_fg_color {fg};\n:root {{ --accent-bg-color: {color}; --accent-fg-color: {fg}; --accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab)); }}\n"
+        "@define-color accent_bg_color {color};\n@define-color accent_fg_color {fg};\n@define-color accent_color {color};\n:root {{ --accent-bg-color: {color}; --accent-fg-color: {fg}; --accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab)); }}\n"
     )
 }
 
@@ -100,9 +100,21 @@ pub fn install_app(display: &gtk::gdk::Display) {
     paint_app();
 }
 
-/// The GTK style file the desktop's GTK 4 programs read (libadwaita's accent among them).
-fn gtk_css() -> Option<PathBuf> {
-    Some(crate::autostart::desktop_config_home()?.join("gtk-4.0/gtk.css"))
+/// The GTK style files the desktop's GTK 4 programs read (libadwaita's accent among them):
+/// the session's (GNOME's `XDG_CONFIG_HOME`) and the user's own (`$XDG_CONFIG_HOME`, else
+/// `~/.config`), which differ when a session keeps its settings apart: the programs started
+/// from it may read either. Each one is written once.
+fn gtk_css() -> Vec<PathBuf> {
+    let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    let own = own.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for dir in [crate::autostart::desktop_config_home(), own].into_iter().flatten() {
+        let path = dir.join("gtk-4.0/gtk.css");
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 const GTK_BEGIN: &str = "/* wallora: couleur du fond (ajoutée par Wallora, retirée à l'arrêt) */";
@@ -134,16 +146,23 @@ fn with_gtk_block(text: &str, color: Option<(&str, &str)>) -> String {
 /// Writes Wallora's block into the desktop's GTK style, or takes it out. A file that held
 /// only the block is removed.
 fn set_gtk(color: Option<(&str, &str)>) {
-    let Some(path) = gtk_css() else { return };
-    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    for path in gtk_css() {
+        set_gtk_in(&path, color);
+    }
+}
+
+/// Writes Wallora's block into one GTK style file, or takes it out. The block goes last: it
+/// comes after what the file imports (a generated theme's colours), and wins over it.
+fn set_gtk_in(path: &Path, color: Option<(&str, &str)>) {
+    let before = std::fs::read_to_string(path).unwrap_or_default();
     let after = with_gtk_block(&before, color);
     if after == before {
         return;
     }
     let result = if after.trim().is_empty() {
-        std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
     } else {
-        std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| crate::atomic::write_atomic(&path, after.as_bytes()))
+        std::fs::create_dir_all(path.parent().unwrap_or(path)).and_then(|_| crate::atomic::write_atomic(path, after.as_bytes()))
     };
     if let Err(e) = result {
         eprintln!("GTK accent not written ({}): {e}", path.display());
