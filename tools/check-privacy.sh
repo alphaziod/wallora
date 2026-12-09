@@ -19,9 +19,18 @@ from urllib.parse import unquote
 def term(value, flags=0):
     return re.compile(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", flags) if value else None
 
+# Account names that are words of the trade rather than somebody's name: a container or a
+# runner often runs as one of them, and every occurrence of the word in the repository would
+# then be reported (the fixtures and the scripts say "username").
+GENERIC_ACCOUNTS = {
+    "username", "user", "users", "root", "runner", "build", "builder", "ci", "admin",
+    "test", "tests", "docker", "vagrant", "ubuntu", "arch", "actions", "github", "nobody",
+    "www-data",
+}
+account = pwd.getpwuid(os.getuid()).pw_name
 rules = {
     "home-path": re.compile(r"/home/[A-Za-z0-9_][\w.-]*(?=/|[ .:'\"()\x60]|$)"),
-    "username": term(pwd.getpwuid(os.getuid()).pw_name),
+    "username": None if account.casefold() in GENERIC_ACCOUNTS else term(account),
     "hostname": term(socket.gethostname(), re.I),
     "steam-id": re.compile(r"(?<!\d)7656119\d{10}(?!\d)"),
     "mac-address": re.compile(r"(?i)\b(?:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4})\b"),
