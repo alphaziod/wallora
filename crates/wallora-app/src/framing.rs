@@ -322,11 +322,6 @@ impl FramingView {
         self.inner.state.borrow().frame
     }
 
-    /// Shows another framing, without calling `on_change`.
-    pub fn set_frame(&self, frame: Frame) {
-        self.inner.show(frame.usable());
-    }
-
     /// The size of the wallpaper's picture, once it is known (the stream's header, or the
     /// still picture).
     pub fn picture(&self) -> Option<(u32, u32)> {

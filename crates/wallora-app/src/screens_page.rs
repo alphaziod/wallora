@@ -35,6 +35,9 @@ pub struct Hooks {
     pub library: Rc<dyn Fn() -> Vec<(String, PathBuf)>>,
     /// The screen the library applies to changed (None: every screen).
     pub target_changed: Rc<dyn Fn(Option<String>)>,
+    /// The wallpaper selected in the library: what « Cadrer… » frames on a screen that
+    /// shows nothing yet.
+    pub selected: Rc<dyn Fn() -> Option<PathBuf>>,
 }
 
 // ---------- what the page knows, without any widget ----------
@@ -461,7 +464,8 @@ impl Inner {
         }
         *self.default.borrow_mut() = crate::launch::playing();
         let setup = self.sheet.borrow().setups.get(&connector).cloned();
-        let folder = match folder.map(Ok).unwrap_or_else(|| framing_wallpaper(&connector, setup.as_ref(), self.default.borrow().as_deref())) {
+        let shown = self.default.borrow().clone().or_else(|| (self.hooks.selected)());
+        let folder = match folder.map(Ok).unwrap_or_else(|| framing_wallpaper(&connector, setup.as_ref(), shown.as_deref())) {
             Ok(folder) => folder,
             Err(e) => {
                 (self.hooks.say)(e);
@@ -487,10 +491,8 @@ impl Inner {
             .wrap(true)
             .css_classes(["dim-label", "caption"])
             .build();
-        let centre = gtk::Button::builder().label("Recentrer").css_classes(["pill"]).build();
         let done = gtk::Button::builder().label("Terminé").css_classes(["suggested-action", "pill"]).build();
         let actions = gtk::Box::builder().spacing(10).halign(gtk::Align::End).build();
-        actions.append(&centre);
         actions.append(&done);
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
         content.append(&title);
@@ -505,10 +507,6 @@ impl Inner {
             .content_height(if vertical { 900 } else { 720 })
             .child(&content)
             .build();
-        {
-            let view = view.clone();
-            centre.connect_clicked(move |_| view.set_frame(Frame::CENTRED));
-        }
         {
             let dialog = dialog.clone();
             done.connect_clicked(move |_| {

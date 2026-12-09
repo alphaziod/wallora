@@ -580,6 +580,13 @@ fn build(app: &adw::Application) {
             let apply = inspector.apply.clone();
             Rc::new(move |target: Option<String>| apply.set_label(&apply_label(target.as_deref())))
         },
+        selected: {
+            let ui = ui.clone();
+            Rc::new(move || {
+                let ui = ui.borrow();
+                ui.selected.and_then(|i| ui.library.get(i)).map(|w| w.dir.clone())
+            })
+        },
     }));
     content.insert_child_after(&screen_bar.widget, Some(&search_row));
 
