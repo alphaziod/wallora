@@ -31,9 +31,10 @@ export class Actor {
     }
 }
 export class BinLayout {}
+export class FixedLayout {}
 export const ActorAlign = {FILL: 0, START: 1};
 export class Clone extends Actor {}
 export const EventType = {BUTTON_PRESS: 4, BUTTON_RELEASE: 7};
 export const BUTTON_PRIMARY = 1, BUTTON_SECONDARY = 3;
 export const EVENT_PROPAGATE = false, EVENT_STOP = true;
-export default {Actor, ActorAlign, BinLayout, Clone, EventType, BUTTON_PRIMARY, BUTTON_SECONDARY, EVENT_PROPAGATE, EVENT_STOP};
+export default {Actor, ActorAlign, BinLayout, FixedLayout, Clone, EventType, BUTTON_PRIMARY, BUTTON_SECONDARY, EVENT_PROPAGATE, EVENT_STOP};

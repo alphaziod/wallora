@@ -232,20 +232,20 @@ const SCREEN0 = {x: 0, y: 0, width: 1920, height: 1080};
 Main.layoutManager.monitors = [SCREEN0];
 const placed = () => {
     const c = cardCopy._clone;
-    return {size: c._size, position: c._position, clip: cardCopy._widget.clip_to_allocation};
+    return {size: c._size, position: c._position, clip: cardCopy._widget.clip_to_allocation, fixed: cardCopy._widget.layout_manager?.constructor?.name === 'FixedLayout'};
 };
 Main.overview.visible = true;
 Main.overview.emit('showing');
-assert.deepEqual(placed(), {size: [3840, 2160], position: [-200, -100], clip: true},
+assert.deepEqual(placed(), {size: [3840, 2160], position: [-200, -100], clip: true, fixed: true},
     'the whole screen\'s wallpaper, its scale undone, at the screen\'s place: the card shows what lies under it');
 assert.equal(ext._placeId > 0, true, 'placed again before every frame while the overview is open');
 ext.SetFixedOverview(false);
-assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false}, 'setting off: the copy fills its card again');
+assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false, fixed: false}, 'setting off: the copy fills its card again');
 ext.SetFixedOverview(true);
 assert.deepEqual(placed().size, [3840, 2160], 'setting on again');
 Main.overview.visible = false;
 Main.overview.emit('hidden');
-assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false}, 'the overview closed: the copy fills its card');
+assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false, fixed: false}, 'the overview closed: the copy fills its card');
 assert.equal(ext._placeId, 0, 'nothing runs before the frames any more');
 
 // The shell animates a new window in, and the end of that effect shows its picture again: a

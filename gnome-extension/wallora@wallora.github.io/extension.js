@@ -217,13 +217,14 @@ class LiveCopy {
         if (!(k > 0) || !Number.isFinite(wx) || !Number.isFinite(wy))
             return;
         this._widget.clip_to_allocation = true;
+        // A BinLayout squeezes a child with a fixed position back into its own box (measured on
+        // the desktop: the wallpaper came out whole, squeezed into the card, a little shifted).
+        // A FixedLayout gives each child exactly its own position and size.
+        if (!(this._widget.layout_manager instanceof Clutter.FixedLayout))
+            this._widget.layout_manager = new Clutter.FixedLayout();
         for (const clone of [this._clone, this._under?.clone]) {
             if (!clone)
                 continue;
-            clone.x_expand = false;
-            clone.y_expand = false;
-            clone.x_align = Clutter.ActorAlign.START;
-            clone.y_align = Clutter.ActorAlign.START;
             clone.set_size(m.width / k, m.height / k);
             clone.set_position((m.x - wx) / k, (m.y - wy) / k);
         }
@@ -236,15 +237,12 @@ class LiveCopy {
             return;
         this._fixed = false;
         this._widget.clip_to_allocation = false;
+        this._widget.layout_manager = new Clutter.BinLayout();
         for (const clone of [this._clone, this._under?.clone]) {
             if (!clone)
                 continue;
             clone.fixed_position_set = false;
             clone.set_size(-1, -1);
-            clone.x_align = Clutter.ActorAlign.FILL;
-            clone.y_align = Clutter.ActorAlign.FILL;
-            clone.x_expand = true;
-            clone.y_expand = true;
         }
     }
 
