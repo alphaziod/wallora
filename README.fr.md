@@ -24,8 +24,8 @@ Deux façons de signaler, au choix. Les deux sont faites pour les débutants.
 
 ### Méthode A : à la main, en 3 étapes (2 minutes)
 
-**1. Marquer le fond.** Clique sur le fond qui s'affiche mal (1), puis coche
-**« Il y a un souci »** dans le panneau de droite (2).
+**1. Marquer le fond.** Clique sur le fond qui s'affiche mal, puis coche
+**« Il y a un souci »** dans le panneau de droite (encadrés en rouge sur les captures).
 
 ![Étape 1 : choisir le fond, cocher « Il y a un souci »](docs/images/report-1-mark-fr.png)
 

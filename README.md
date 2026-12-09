@@ -23,8 +23,8 @@ Two ways to report, pick one. Both are made for beginners.
 
 ### Method A: by hand, in 3 steps (2 minutes)
 
-**1. Mark the wallpaper.** Click the wallpaper that shows badly (1), then tick
-**Something's wrong** in the panel on the right (2).
+**1. Mark the wallpaper.** Click the wallpaper that shows badly, then tick
+**Something's wrong** in the panel on the right (framed in red in the screenshots).
 
 ![Step 1: pick the wallpaper, tick Something's wrong](docs/images/report-1-mark.png)
 
