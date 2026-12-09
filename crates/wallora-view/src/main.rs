@@ -818,7 +818,9 @@ impl App {
         // without the extension, between two wallpapers with it, and everywhere if a copy
         // failed to follow. It gets a still of the wallpaper once it has settled, so it is
         // never an old one (a still left by an earlier wallpaper).
-        if self.desktop && !l.picture_set && l.drawn.saturating_sub(l.picture_from) as f32 >= self.max_fps * 2.0 && l.picture_retry.is_none_or(|at| begin >= at) {
+        // Only under GNOME: elsewhere (Openbox, X11 window managers) nothing shows that picture,
+        // and no screen can give one (measured under Openbox: « 0 of 2 screens captured »).
+        if self.desktop && !l.picture_set && l.wins.iter().any(|w| w.gnome.is_some()) && l.drawn.saturating_sub(l.picture_from) as f32 >= self.max_fps * 2.0 && l.picture_retry.is_none_or(|at| begin >= at) {
             let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?, w.frame))).collect();
             match still_decision(shots.len(), l.wins.len(), l.picture_tries) {
                 Still::Write => {
