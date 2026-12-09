@@ -12,6 +12,8 @@
 //! plays, exactly 0 in silence), which linear amplitude gives on real music; decibels mapped to
 //! 0..1 kept every band near 1 and pushed audio-driven sizes to their maximum.
 
+pub mod output;
+
 use rustfft::{num_complex::Complex32, FftPlanner};
 use std::collections::VecDeque;
 use std::io::Read;

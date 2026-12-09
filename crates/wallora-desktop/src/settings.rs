@@ -100,6 +100,11 @@ pub struct Settings {
     pub battery: Action,
     /// Another application plays sound.
     pub audio: Action,
+    /// Wallora's own: how loud the sound the wallpapers themselves carry is, 0 to 1 (key
+    /// `soundvolume`). 1: each sound object plays at the volume its own scene asks for.
+    pub sound_volume: f32,
+    /// Wallora's own: the sound the wallpapers themselves carry is silenced (key `soundmuted`).
+    pub sound_muted: bool,
     /// Wallora's own: the screen (from 1) games open on, for games whose screen cannot be
     /// seen (Wayland games through GameMode, xwayland-satellite). None: GNOME's main screen,
     /// else every screen. Key `gamescreen`.
@@ -138,6 +143,9 @@ impl Settings {
             sleep: Action::Stop,
             battery: Action::Run,
             audio: Action::Run,
+            // Nothing changes for the wallpapers' sound until the user sets one of the two.
+            sound_volume: 1.0,
+            sound_muted: false,
             game_screen: None,
             apprules: Vec::new(),
         }
@@ -190,6 +198,12 @@ impl Settings {
         }
         if let Some(r) = v["reflection"].as_bool() {
             s.reflection = r;
+        }
+        if let Some(volume) = v["soundvolume"].as_f64() {
+            s.sound_volume = (volume as f32).clamp(0.0, 1.0);
+        }
+        if let Some(muted) = v["soundmuted"].as_bool() {
+            s.sound_muted = muted;
         }
         if let Some(n) = v["gamescreen"].as_u64().filter(|&n| n >= 1) {
             s.game_screen = Some(n as usize - 1);
@@ -244,5 +258,24 @@ mod tests {
         assert_eq!(Settings::from_json(&g).game_screen, Some(1));
         let a: Value = serde_json::from_str(r#"{"apprules":[{"executable":"osu!","condition":"running","action":"pause"},{"executable":"x","condition":"bad","action":"pause"}]}"#).unwrap();
         assert_eq!(Settings::from_json(&a).apprules, [AppRule { executable: "osu!".into(), condition: Condition::Running, action: Action::Pause }]);
+    }
+
+    #[test]
+    fn the_wallpapers_own_sound_has_a_volume_and_a_mute_of_its_own() {
+        // Nothing changes for a settings file that does not set them.
+        assert_eq!((Settings::preset("medium").sound_volume, Settings::preset("medium").sound_muted), (1.0, false));
+        let s = Settings::from_json(&serde_json::from_str(r#"{"preset":"high","fps":60}"#).unwrap());
+        assert_eq!((s.sound_volume, s.sound_muted), (1.0, false), "an existing file keeps the defaults");
+        // The two keys of the wallpapers' own sound.
+        let s = Settings::from_json(&serde_json::from_str(r#"{"soundvolume":0.25,"soundmuted":true}"#).unwrap());
+        assert_eq!((s.sound_volume, s.sound_muted), (0.25, true));
+        // Out of range, or not what they should be: the defaults.
+        let s = Settings::from_json(&serde_json::from_str(r#"{"soundvolume":3,"soundmuted":"yes"}"#).unwrap());
+        assert_eq!((s.sound_volume, s.sound_muted), (1.0, false));
+        let s = Settings::from_json(&serde_json::from_str(r#"{"soundvolume":-1}"#).unwrap());
+        assert_eq!(s.sound_volume, 0.0);
+        // `audio` is the playback rule for another application's sound: not the wallpapers'.
+        let s = Settings::from_json(&serde_json::from_str(r#"{"playbackaudio":"pause","soundmuted":true}"#).unwrap());
+        assert_eq!((s.audio, s.sound_muted), (Action::Pause, true));
     }
 }
