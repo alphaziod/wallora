@@ -11,3 +11,4 @@ email	gnome-extension/wallora%40wallora.github.io/metadata.json	86f95917dda80d74
 email	gnome-extension/tests/harness.mjs	fc5646f66355c760fd12d009aa6a904ea2fcb341ebc822ecf59ee8b40af78876	GNOME extension UUID (path of the extension the harness loads)
 email	crates/wallora-app/src/launch.rs	46c1bf201aacace586373c4e2afc80804adb4368af18aa5158471c8518736d75	systemd cgroup fixture (the user slice of UID 1000, not an address)
 email	crates/wallora-app/src/launch.rs	c8f813d4e57f7b8cf46184696710f2048ad9b33f7b13001344d84efc14507add	systemd cgroup fixture (the user slice of UID 1000, not an address)
+email	gnome-extension/tests/accent.test.mjs	463d08732ec58ca4211bedb0c7181db4d888d728cafed56dd1705e9e359e05ef	GNOME extension UUID (path of the module the test loads)

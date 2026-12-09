@@ -128,6 +128,7 @@ fn set(state: &Rc<RefCell<State>>, key: &str, value: Json) {
                 let (dir, id) = (s.dir.clone(), s.id.clone());
                 glib::spawn_future_local(async move {
                     let _ = gio::spawn_blocking(move || crate::accent::follow(&dir, &id)).await;
+                    crate::accent::paint_app();
                 });
             }
         }

@@ -64,7 +64,7 @@ const CSS: &str = "
 .wallora-logo { border-radius: 8px; }
 .wallora-card { padding: 6px; border-radius: 8px; }
 .wallora-card:hover { background: #23252b; }
-flowboxchild:selected .wallora-card { background: #1b1d22; box-shadow: inset 0 0 0 1px #5ab0f2; }
+flowboxchild:selected .wallora-card { background: #1b1d22; box-shadow: inset 0 0 0 1px var(--accent-bg-color); }
 flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-thumb { border-radius: 6px; background: #08090b; }
 .wallora-card-title { font-weight: 600; }
@@ -83,12 +83,14 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-filters button.caption { padding: 2px 8px; min-height: 22px; }
 ";
 
-/// GNOME's accent follows the theme colour of the wallpaper just applied (off the main thread:
-/// it runs `gsettings`), and the bottom bar says so.
+/// The desktop and Wallora take the theme colour of the wallpaper just applied (off the main
+/// thread: it runs `gsettings` and `busctl`), and the bottom bar says so.
 fn follow_accent(bar: &Bar, w: &Wallpaper) {
     let (dir, id, bar) = (w.dir.clone(), w.id.clone(), bar.clone());
     glib::spawn_future_local(async move {
-        if let Ok(Some(said)) = gio::spawn_blocking(move || accent::follow(&dir, &id)).await {
+        let said = gio::spawn_blocking(move || accent::follow(&dir, &id)).await;
+        accent::paint_app();
+        if let Ok(Some(said)) = said {
             let now = bar.label.label();
             bar.label.set_label(&format!("{now} · {said}"));
         }
@@ -121,11 +123,9 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
-        gtk::style_context_add_provider_for_display(
-            &gdk::Display::default().expect("display"),
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        let display = gdk::Display::default().expect("display");
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        accent::install_app(&display);
     });
     app.connect_startup(|_| {
         gtk::Window::set_default_icon_name("io.github.wallora.Wallora");
@@ -867,6 +867,7 @@ fn build(app: &adw::Application) {
             let bar = bar.clone();
             glib::spawn_future_local(async move {
                 let _ = gio::spawn_blocking(launch::stop).await;
+                accent::paint_app();
                 set_playing(&bar, None);
             });
         });

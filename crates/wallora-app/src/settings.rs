@@ -213,7 +213,10 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         cfg.insert(crate::accent::KEY.into(), row.is_active().into());
         save(&cfg);
         if !row.is_active() {
-            gtk::gio::spawn_blocking(crate::accent::restore);
+            gtk::glib::spawn_future_local(async {
+                let _ = gtk::gio::spawn_blocking(crate::accent::restore).await;
+                crate::accent::paint_app();
+            });
         }
     });
     desktop.add(&accent);

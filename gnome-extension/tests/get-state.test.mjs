@@ -150,7 +150,7 @@ assert.deepEqual(state().monitors, MONITORS, 'every screen, with its geometry an
 assert.deepEqual(state().windows, WINDOWS, 'the windows that can cover a screen, and only those');
 assert.deepEqual(state().clones, CLONES, 'each copy shows the newest Wallora window of its screen; the screen without one waits');
 assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [1000], 'the copy with no Wallora window on its screen looks again every second');
-assert.deepEqual(Object.keys(state()).sort(), ['clones', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
+assert.deepEqual(Object.keys(state()).sort(), ['accent', 'clones', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
 assert.equal(state().relay, true, 'this version switches wallpapers without a gap');
 assert.equal(state().pointer, true, 'this version reports the pointer');
 assert.equal(state().overview, false, 'the overview is closed');

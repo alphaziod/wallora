@@ -73,6 +73,21 @@ fn trusted_state(bus: &str) -> Option<Value> {
     answer_is_trusted(before, holders()).then_some(v)
 }
 
+/// Paints the shell's interface with `color` (`#rrggbb`; empty gives GNOME's own accent back)
+/// through the extension. Only when the extension's name is the shell's own, and only for an
+/// extension that says it can (an older one, kept until the next login, cannot).
+pub fn set_shell_accent(bus: &str, color: &str) -> bool {
+    let valid = color.is_empty() || (color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+    if !valid || !shell_state(bus).is_some_and(|s| s["accent"] == Value::Bool(true)) {
+        return false;
+    }
+    Command::new("busctl")
+        .arg(format!("--address={bus}"))
+        .args(["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "SetAccent", "s", color])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// The extension's state, as the shell's own: none when it is not the shell's.
 fn shell_state(bus: &str) -> Option<Value> {
     let v = trusted_state(bus)?;

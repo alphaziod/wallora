@@ -43,57 +43,197 @@ fn parse(text: &str) -> Option<[f32; 3]> {
     Some([r / scale, g / scale, b / scale].map(|x| x.clamp(0.0, 1.0)))
 }
 
-/// Gives GNOME the accent closest to the wallpaper's colour. Blocking (it runs `gsettings`):
-/// call it off the main thread. Says what it did, for the bottom bar.
+/// The wallpaper's exact colour, `#rrggbb`.
+pub fn hex([r, g, b]: [f32; 3]) -> String {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+}
+
+/// The text colour on the accent: black on a light one, white on a dark one.
+pub fn fg_for([r, g, b]: [f32; 3]) -> &'static str {
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    if luminance > 0.4 { "#000000" } else { "#ffffff" }
+}
+
+/// The file the exact colour is kept in while a wallpaper colours the desktop: Wallora's own
+/// window reads it when it opens.
+pub fn current_path() -> Option<PathBuf> {
+    wallora_desktop::Settings::path().map(|p| p.with_file_name("accent-color"))
+}
+
+/// The exact colour the desktop has from the wallpaper now, if any.
+pub fn current() -> Option<String> {
+    let text = std::fs::read_to_string(current_path()?).ok()?;
+    let text = text.trim();
+    (text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())).then(|| text.to_owned())
+}
+
+thread_local! {
+    /// Wallora's own window: the wallpaper's exact colour as its accent, at once.
+    static APP_STYLE: gtk::CssProvider = gtk::CssProvider::new();
+}
+
+/// The style that gives a libadwaita window `color` as its accent.
+fn accent_style(color: &str, fg: &str) -> String {
+    // The accent as text is libadwaita's own: the colour, made readable on the background.
+    format!(
+        "@define-color accent_bg_color {color};\n@define-color accent_fg_color {fg};\n:root {{ --accent-bg-color: {color}; --accent-fg-color: {fg}; --accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab)); }}\n"
+    )
+}
+
+/// Wallora's window takes the colour the desktop has from the wallpaper (none: its own).
+/// Main thread.
+pub fn paint_app() {
+    let css = current()
+        .map(|c| {
+            let rgb = [1, 3, 5].map(|i| u8::from_str_radix(&c[i..i + 2], 16).unwrap_or(0) as f32 / 255.0);
+            accent_style(&c, fg_for(rgb))
+        })
+        .unwrap_or_default();
+    APP_STYLE.with(|p| p.load_from_string(&css));
+}
+
+/// Puts the accent style on Wallora's window, above the user's own GTK style. Main thread.
+pub fn install_app(display: &gtk::gdk::Display) {
+    APP_STYLE.with(|p| gtk::style_context_add_provider_for_display(display, p, gtk::STYLE_PROVIDER_PRIORITY_USER + 1));
+    paint_app();
+}
+
+/// The GTK style file the desktop's GTK 4 programs read (libadwaita's accent among them).
+fn gtk_css() -> Option<PathBuf> {
+    Some(crate::autostart::desktop_config_home()?.join("gtk-4.0/gtk.css"))
+}
+
+const GTK_BEGIN: &str = "/* wallora: couleur du fond (ajoutée par Wallora, retirée à l'arrêt) */";
+const GTK_END: &str = "/* wallora: fin */";
+
+/// The user's GTK style with Wallora's block in it (`color`: `#rrggbb`), or without it (None).
+/// The rest of the file is kept as it is.
+fn with_gtk_block(text: &str, color: Option<(&str, &str)>) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.trim() == GTK_BEGIN {
+            inside = true;
+            continue;
+        }
+        if inside {
+            inside = line.trim() != GTK_END;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if let Some((bg, fg)) = color {
+        out.push_str(&format!("{GTK_BEGIN}\n{}{GTK_END}\n", accent_style(bg, fg)));
+    }
+    out
+}
+
+/// Writes Wallora's block into the desktop's GTK style, or takes it out. A file that held
+/// only the block is removed.
+fn set_gtk(color: Option<(&str, &str)>) {
+    let Some(path) = gtk_css() else { return };
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    let after = with_gtk_block(&before, color);
+    if after == before {
+        return;
+    }
+    let result = if after.trim().is_empty() {
+        std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    } else {
+        std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| crate::atomic::write_atomic(&path, after.as_bytes()))
+    };
+    if let Err(e) = result {
+        eprintln!("GTK accent not written ({}): {e}", path.display());
+    }
+}
+
+/// Gives the desktop the wallpaper's colour: the exact one to GNOME Shell's interface (through
+/// the extension), to the GTK 4 programs (their style file: seen when they start again) and to
+/// Wallora's own window; and GNOME's closest accent of its nine to everything else. Blocking
+/// (it runs `gsettings` and `busctl`): call it off the main thread. Says what it did, for the
+/// bottom bar.
 pub fn follow(dir: &Path, id: &str) -> Option<String> {
     if !enabled() {
         return None;
     }
     let rgb = scheme_color(dir, id)?;
-    let (bus, root) = (gnome::bus()?, gnome::shell_root());
-    let now = gnome::accent(&root)?;
-    let wanted = gnome::nearest_accent(rgb);
-    // GNOME's own accent is kept once: the next wallpapers do not overwrite it.
-    if let Some(p) = saved_path()
-        && !p.exists()
-    {
-        let _ = crate::atomic::write_atomic(&p, now.as_bytes());
+    let (color, fg) = (hex(rgb), fg_for(rgb));
+    if let Some(p) = current_path() {
+        let _ = crate::atomic::write_atomic(&p, color.as_bytes());
     }
-    if now == wanted {
-        return None;
+    set_gtk(Some((&color, fg)));
+    let bus = gnome::bus();
+    let shell = bus.as_deref().is_some_and(|b| gnome::set_shell_accent(b, &color));
+    // The programs that know GNOME's nine colours only get the closest one.
+    if let Some(bus) = &bus {
+        let root = gnome::shell_root();
+        if let Some(now) = gnome::accent(&root) {
+            // GNOME's own accent is kept once: the next wallpapers do not overwrite it.
+            if let Some(p) = saved_path()
+                && !p.exists()
+            {
+                let _ = crate::atomic::write_atomic(&p, now.as_bytes());
+            }
+            let wanted = gnome::nearest_accent(rgb);
+            if now != wanted {
+                gnome::set_accent(&root, bus, wanted);
+            }
+        }
     }
-    gnome::set_accent(&root, &bus, wanted).then(|| format!("Couleur d'accent de GNOME : {}", label(wanted)))
+    Some(if shell {
+        format!("Couleur du fond {color} sur GNOME et Wallora")
+    } else {
+        format!("Couleur du fond {color} sur Wallora (GNOME l'aura après une reconnexion)")
+    })
 }
 
-/// Gives GNOME its own accent back (the wallpaper stopped, or the switch was turned off).
+/// Gives the desktop its own colours back (the wallpaper stopped, or the switch was turned off).
 pub fn restore() {
+    if let Some(p) = current_path() {
+        let _ = std::fs::remove_file(p);
+    }
+    set_gtk(None);
+    let bus = gnome::bus();
+    if let Some(b) = &bus {
+        gnome::set_shell_accent(b, "");
+    }
     let Some(p) = saved_path() else { return };
     let Ok(name) = std::fs::read_to_string(&p) else { return };
-    if let Some(bus) = gnome::bus()
+    if let Some(bus) = bus
         && gnome::set_accent(&gnome::shell_root(), &bus, name.trim())
     {
         let _ = std::fs::remove_file(&p);
     }
 }
 
-/// The name of an accent colour, as GNOME's settings show it.
-fn label(name: &str) -> &'static str {
-    match name {
-        "blue" => "bleu",
-        "teal" => "turquoise",
-        "green" => "vert",
-        "yellow" => "jaune",
-        "orange" => "orange",
-        "red" => "rouge",
-        "pink" => "rose",
-        "purple" => "violet",
-        _ => "ardoise",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_exact_colour_and_its_text_colour() {
+        assert_eq!(hex([0.13333, 0.09412, 0.20784]), "#221835");
+        assert_eq!(fg_for([0.13333, 0.09412, 0.20784]), "#ffffff");
+        assert_eq!(fg_for([0.96, 0.83, 0.18]), "#000000");
+    }
+
+    #[test]
+    fn the_gtk_block_comes_and_goes_and_leaves_the_rest_alone() {
+        let mine = "window { margin: 2px; }\n";
+        let with = with_gtk_block(mine, Some(("#221835", "#ffffff")));
+        assert!(with.starts_with(mine));
+        assert!(with.contains(":root { --accent-bg-color: #221835; --accent-fg-color: #ffffff;"));
+        // Another colour replaces the block, it does not add one.
+        let again = with_gtk_block(&with, Some(("#112233", "#ffffff")));
+        assert_eq!(again.matches(GTK_BEGIN).count(), 1);
+        assert!(again.contains("#112233") && !again.contains("#221835"));
+        // Taken out: the file is as it was.
+        assert_eq!(with_gtk_block(&again, None), mine);
+        assert_eq!(with_gtk_block("", None), "");
+    }
 
     #[test]
     fn a_theme_colour_is_read_as_wallpaper_engine_writes_it() {

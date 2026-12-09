@@ -8,6 +8,8 @@
 //    the desktop, the overview and the workspace previews;
 //  - exports org.wallora.Shell on the session bus, so Wallora knows which screens show a
 //    maximized or fullscreen window (Wayland windows included) and pauses like Wallpaper Engine;
+//  - paints the shell's interface with the wallpaper's exact theme colour when Wallora asks
+//    (SetAccent), where GNOME itself knows nine accent colours only;
 //  - reports the pointer to Wallora there (position, presses on the wallpaper itself): Wayland
 //    never tells its windows where the pointer is elsewhere, and their mouse parallax and
 //    click effects need it.
@@ -26,6 +28,8 @@ import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
 import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
+
+import {AccentPainter} from './accent.js';
 
 const PREFIX = '@wallora@';
 const isWallora = win => win?.title?.startsWith(PREFIX) ?? false;
@@ -47,6 +51,9 @@ const DBUS_XML = `
   <interface name="org.wallora.Shell">
     <method name="GetState">
       <arg type="s" direction="out" name="json"/>
+    </method>
+    <method name="SetAccent">
+      <arg type="s" direction="in" name="color"/>
     </method>
     <signal name="Pointer">
       <arg type="s" name="json"/>
@@ -522,6 +529,15 @@ export default class WalloraExtension extends Extension {
 
     // org.wallora.Shell.GetState: screens, the windows that could cover them, and what every
     // live copy shows (the Wallora window's process, 0 when the copy waits for one).
+    // The wallpaper's theme colour, `#rrggbb`, on the shell's interface; '' gives GNOME's own
+    // accent back. Made only when first asked: a shell that never gets a colour is not touched.
+    SetAccent(color) {
+        this._relay(() => {
+            this._accent ??= new AccentPainter();
+            this._accent.set(color);
+        }, 'Wallora: painting the accent failed');
+    }
+
     GetState() {
         const ws = global.workspace_manager.get_active_workspace();
         const focus = global.display.focus_window;
@@ -551,9 +567,10 @@ export default class WalloraExtension extends Extension {
         for (const copy of this._copies)
             clones.push({monitor: copy.monitor, pid: copy.sourceWindow?.get_pid() ?? 0});
         // relay: this version switches wallpapers without a gap (the launcher overlaps them).
+        // accent: this version paints the wallpaper's exact colour (SetAccent).
         // pointer: this version reports the pointer (the shell keeps an older one until the
         // next login, so a player can tell why the cursor stays dead).
-        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true, pointer: true});
+        return JSON.stringify({monitors, windows, clones, overview: Main.overview.visible, relay: true, pointer: true, accent: true});
     }
 
     _reloadBackgrounds() {
@@ -569,6 +586,8 @@ export default class WalloraExtension extends Extension {
     }
 
     disable() {
+        this._relay(() => this._accent?.destroy(), 'Wallora: giving the shell its accent back failed');
+        this._accent = null;
         this._unwatchPointer();
         this._unwatchMinimised();
         this._pointer = null;

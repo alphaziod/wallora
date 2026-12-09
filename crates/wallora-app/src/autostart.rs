@@ -10,16 +10,22 @@ use std::path::{Path, PathBuf};
 /// The entry's file name.
 const FILE: &str = "io.github.wallora.Wallora-autostart.desktop";
 
-/// The folder the desktop reads its autostart entries from.
-fn dir() -> Option<PathBuf> {
+/// The desktop's own configuration folder: under GNOME, the shell's `XDG_CONFIG_HOME` (a
+/// session may keep its settings apart from the app's), else the app's. The desktop's
+/// programs read their autostart entries and their GTK styles there.
+pub fn desktop_config_home() -> Option<PathBuf> {
     let shell = wallora_desktop::gnome::shell_env("XDG_CONFIG_HOME").filter(|p| p.starts_with('/'));
     if let Some(config) = shell {
         let root = wallora_desktop::gnome::shell_root();
-        return Some(root.join(config.trim_start_matches('/')).join("autostart"));
+        return Some(root.join(config.trim_start_matches('/')));
     }
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let config = config.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("autostart"))
+    config.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
+/// The folder the desktop reads its autostart entries from.
+fn dir() -> Option<PathBuf> {
+    Some(desktop_config_home()?.join("autostart"))
 }
 
 /// Whether the wallpaper starts with the session.

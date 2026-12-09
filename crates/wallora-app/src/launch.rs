@@ -589,6 +589,9 @@ pub fn command_line(args: &[String]) -> Option<i32> {
             };
             match apply(&dir) {
                 Ok(mode) => {
+                    // At login too, the desktop takes the wallpaper's colour.
+                    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    crate::accent::follow(&dir, &id);
                     println!("Fond lancé : {} — {mode} (journal : {})", dir.display(), log_path().display());
                     Some(0)
                 }
