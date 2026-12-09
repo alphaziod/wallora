@@ -297,13 +297,46 @@ fn sources(dir: &std::path::Path) -> Vec<String> {
     for entry in std::fs::read_dir(dir).expect("readable src") {
         let path = entry.expect("entry").path();
         if path.extension().is_some_and(|e| e == "rs") {
-            let text = std::fs::read_to_string(&path).expect("readable source");
-            out.push(match text.find("#[cfg(test)]") {
-                Some(at) => text[..at].to_owned(),
-                None => text,
-            });
+            out.push(without_tests(&std::fs::read_to_string(&path).expect("readable source")));
         }
     }
+    out
+}
+
+/// `text` without its `#[cfg(test)]` modules, however many there are.
+#[cfg(test)]
+fn without_tests(text: &str) -> String {
+    const MARK: &str = "#[cfg(test)]";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        // The module starts at the next `{`, and ends at the brace that closes it.
+        let end = after.find('{').and_then(|open| {
+            let mut depth = 0usize;
+            after[open..]
+                .char_indices()
+                .find(|&(_, c)| {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map(|(i, _)| open + i + 1)
+        });
+        match end {
+            Some(end) => rest = &after[end..],
+            // No closing brace: the rest is kept rather than dropped.
+            None => {
+                out.push_str(MARK);
+                rest = &after[MARK.len()..];
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 

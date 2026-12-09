@@ -5,6 +5,7 @@
 //! change shows on the desktop within half a second.
 
 use adw::prelude::*;
+use crate::i18n::tr;
 use gtk::{gdk, gio, glib};
 use serde_json::{Map, Value as Json};
 use std::cell::RefCell;
@@ -37,7 +38,7 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
     // Wallora's own switch for the wallpaper's sound, first, when it has one.
     let has_sound = wallora_scene::sound::has_sounds(&w.dir);
     if editable == 0 && !has_sound {
-        container.append(&gtk::Label::builder().label("Ce fond n'a pas de réglages.").xalign(0.0).css_classes(["dim-label", "caption"]).build());
+        container.append(&gtk::Label::builder().label(tr("Ce fond n'a pas de réglages.")).xalign(0.0).css_classes(["dim-label", "caption"]).build());
         return;
     }
 
@@ -56,8 +57,8 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
 
     // Header: title + reset.
     let head = gtk::Box::builder().spacing(8).margin_top(8).build();
-    head.append(&gtk::Label::builder().label("Réglages du fond").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
-    let reset = gtk::Button::builder().label("Réinitialiser").css_classes(["flat"]).tooltip_text("Remettre les valeurs du fond").build();
+    head.append(&gtk::Label::builder().label(tr("Réglages du fond")).xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+    let reset = gtk::Button::builder().label(tr("Réinitialiser")).css_classes(["flat"]).tooltip_text(tr("Remettre les valeurs du fond")).build();
     head.append(&reset);
     container.append(&head);
     {
@@ -76,9 +77,9 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
     let mut group = adw::PreferencesGroup::new();
     container.append(&group);
     if has_sound {
-        let switch: Option<Property> = serde_json::from_value(serde_json::json!({"type": "bool", "text": "Son du fond", "value": true})).ok();
+        let switch: Option<Property> = serde_json::from_value(serde_json::json!({"type": "bool", "text": tr("Son du fond"), "value": true})).ok();
         if let Some(row) = switch.and_then(|switch| row(wallora_scene::sound::SOUND_KEY, &switch, &state)) {
-            row.set_tooltip_text(Some("La musique et les sons de ce fond (le volume général est dans les réglages)"));
+            row.set_tooltip_text(Some(&tr("La musique et les sons de ce fond (le volume général est dans les réglages)")));
             group.add(&row);
         }
     }
@@ -202,23 +203,23 @@ fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widge
             let r = adw::ActionRow::builder().title(glib::markup_escape_text(&title_or_key)).build();
             let shown = |r: &adw::ActionRow, path: &str| {
                 let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
-                r.set_subtitle(&glib::markup_escape_text(name.as_deref().filter(|_| !path.is_empty()).unwrap_or("Aucune image choisie")));
+                r.set_subtitle(&glib::markup_escape_text(name.as_deref().filter(|_| !path.is_empty()).unwrap_or(&tr("Aucune image choisie"))));
             };
             let path = current.as_str().unwrap_or_default().to_owned();
             shown(&r, &path);
-            let clear = gtk::Button::builder().icon_name("edit-clear-symbolic").tooltip_text("Retirer l'image").valign(gtk::Align::Center).css_classes(["flat"]).visible(!path.is_empty()).build();
-            let choose = gtk::Button::builder().label("Choisir…").valign(gtk::Align::Center).build();
+            let clear = gtk::Button::builder().icon_name("edit-clear-symbolic").tooltip_text(tr("Retirer l'image")).valign(gtk::Align::Center).css_classes(["flat"]).visible(!path.is_empty()).build();
+            let choose = gtk::Button::builder().label(tr("Choisir…")).valign(gtk::Align::Center).build();
             {
                 let (st, key, r, clear) = (st.clone(), key.clone(), r.clone(), clear.clone());
                 choose.connect_clicked(move |b| {
                     let filter = gtk::FileFilter::new();
-                    filter.set_name(Some("Images"));
+                    filter.set_name(Some(&tr("Images")));
                     filter.add_mime_type("image/png");
                     filter.add_mime_type("image/jpeg");
                     filter.add_mime_type("image/gif");
                     let filters = gio::ListStore::new::<gtk::FileFilter>();
                     filters.append(&filter);
-                    let dialog = gtk::FileDialog::builder().title("Choisir une image").modal(true).filters(&filters).default_filter(&filter).build();
+                    let dialog = gtk::FileDialog::builder().title(tr("Choisir une image")).modal(true).filters(&filters).default_filter(&filter).build();
                     let window = b.root().and_downcast::<gtk::Window>();
                     let (st, key, r, clear) = (st.clone(), key.clone(), r.clone(), clear.clone());
                     dialog.open(window.as_ref(), gio::Cancellable::NONE, move |file| {
@@ -306,37 +307,37 @@ fn parse_color(v: &Json) -> gdk::RGBA {
 
 /// A property's label as plain text: Wallpaper Engine's own keys translated, HTML removed.
 fn clean_text(t: &str) -> String {
-    let known = match t {
-        "ui_browse_properties_scheme_color" => Some("Couleur du thème"),
-        "ui_browse_properties_alignment" => Some("Alignement"),
-        "ui_browse_properties_volume" => Some("Volume"),
-        "ui_browse_properties_playback_rate" => Some("Vitesse de lecture"),
+    let known: Option<String> = match t {
+        "ui_browse_properties_scheme_color" => Some(tr("Couleur du thème")),
+        "ui_browse_properties_alignment" => Some(tr("Alignement")),
+        "ui_browse_properties_volume" => Some(tr("Volume")),
+        "ui_browse_properties_playback_rate" => Some(tr("Vitesse de lecture")),
         // Editor words the wallpaper authors reuse as titles (seen in the library and the corpus).
-        "ui_browse_properties_background_color" => Some("Couleur de fond"),
-        "ui_browse_properties_accent_color" => Some("Couleur d'accent"),
-        "ui_browse_properties_clouds" => Some("Nuages"),
-        "ui_browse_context_menu_default" => Some("Par défaut"),
-        "ui_workshop_tags_background" => Some("Fond"),
-        "ui_editor_importer_type_image" => Some("Image"),
-        "ui_editor_user_properties_type_color" => Some("Couleur"),
-        "ui_editor_properties_pivot_offset_x" => Some("Décalage X"),
-        "ui_editor_properties_pivot_offset_y" => Some("Décalage Y"),
-        "ui_editor_properties_alpha" => Some("Opacité"),
-        "ui_editor_properties_date" => Some("Date"),
-        "ui_editor_preset_clock_title" => Some("Horloge"),
-        "ui_editor_properties_particle" => Some("Particules"),
-        "ui_editor_effect_spin_title" => Some("Rotation"),
-        "ui_editor_gizmo_rotate" => Some("Rotation"),
-        "ui_editor_character_separation_blur" => Some("Flou"),
-        "ui_editor_character_separation_view_background" => Some("Fond"),
-        "ui_editor_welcome_modal_resize_toggle_label" => Some("Taille"),
-        "ui_settings_audio" => Some("Audio"),
-        "ui_editor_script_insert_property_text" => Some("Texte"),
-        "ui_editor_script_insert_property_color" => Some("Couleur"),
+        "ui_browse_properties_background_color" => Some(tr("Couleur de fond")),
+        "ui_browse_properties_accent_color" => Some(tr("Couleur d'accent")),
+        "ui_browse_properties_clouds" => Some(tr("Nuages")),
+        "ui_browse_context_menu_default" => Some(tr("Par défaut")),
+        "ui_workshop_tags_background" => Some(tr("Fond")),
+        "ui_editor_importer_type_image" => Some(tr("Image")),
+        "ui_editor_user_properties_type_color" => Some(tr("Couleur")),
+        "ui_editor_properties_pivot_offset_x" => Some(tr("Décalage X")),
+        "ui_editor_properties_pivot_offset_y" => Some(tr("Décalage Y")),
+        "ui_editor_properties_alpha" => Some(tr("Opacité")),
+        "ui_editor_properties_date" => Some(tr("Date")),
+        "ui_editor_preset_clock_title" => Some(tr("Horloge")),
+        "ui_editor_properties_particle" => Some(tr("Particules")),
+        "ui_editor_effect_spin_title" => Some(tr("Rotation")),
+        "ui_editor_gizmo_rotate" => Some(tr("Rotation")),
+        "ui_editor_character_separation_blur" => Some(tr("Flou")),
+        "ui_editor_character_separation_view_background" => Some(tr("Fond")),
+        "ui_editor_welcome_modal_resize_toggle_label" => Some(tr("Taille")),
+        "ui_settings_audio" => Some(tr("Audio")),
+        "ui_editor_script_insert_property_text" => Some(tr("Texte")),
+        "ui_editor_script_insert_property_color" => Some(tr("Couleur")),
         _ => None,
     };
     if let Some(k) = known {
-        return k.to_owned();
+        return k;
     }
     if let Some(rest) = t.strip_prefix("ui_browse_properties_") {
         return rest.replace('_', " ");

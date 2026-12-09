@@ -679,7 +679,7 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
                 w3.note.set_label(&filed(&name));
                 (hooks.changed)(&[]);
             }
-            Err(e) => w3.note.set_label(e.message()),
+            Err(e) => w3.note.set_label(&e.message()),
         });
     });
     w.shelf_box.append(&new);

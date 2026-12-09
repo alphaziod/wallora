@@ -8,6 +8,7 @@
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use crate::i18n::trf;
 use wallora_desktop::gnome;
 
 /// The settings key of the switch; on when it is not there.
@@ -258,9 +259,9 @@ pub fn follow(dir: &Path, id: &str) -> Option<String> {
         }
     }
     Some(if shell {
-        format!("Couleur du fond {color} sur GNOME et Wallora")
+        trf("Couleur du fond {0} sur GNOME et Wallora", &[&color])
     } else {
-        format!("Couleur du fond {color} sur Wallora (GNOME l'aura après une reconnexion)")
+        trf("Couleur du fond {0} sur Wallora (GNOME l'aura après une reconnexion)", &[&color])
     })
 }
 

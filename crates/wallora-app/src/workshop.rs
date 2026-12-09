@@ -374,7 +374,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
                     w2.keep.set_subtitle(&glib::markup_escape_text(&kept(&name, created, added, on_disk)));
                     changed(&[]);
                 }
-                Err(e) => w2.keep.set_subtitle(e.message()),
+                Err(e) => w2.keep.set_subtitle(&e.message()),
             }
         });
     }

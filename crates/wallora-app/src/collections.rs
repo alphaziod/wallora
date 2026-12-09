@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use crate::i18n::tr;
 use wallora_library::Wallpaper;
 
 /// Longest name kept: it has to fit the library menu.
@@ -27,10 +28,10 @@ pub enum NameError {
 }
 
 impl NameError {
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> String {
         match self {
-            NameError::Empty => "Il faut un nom pour la collection.",
-            NameError::Taken => "Une collection porte déjà ce nom.",
+            NameError::Empty => tr("Il faut un nom pour la collection."),
+            NameError::Taken => tr("Une collection porte déjà ce nom."),
         }
     }
 }

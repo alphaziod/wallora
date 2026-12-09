@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use crate::i18n::{tr, trf};
 use wallora_desktop::gnome;
 use wallora_desktop::marker::Marker;
 
@@ -159,7 +160,7 @@ impl Desktop {
                 if let Some(bus) = gnome::bus()
                     && gnome::shell_windows(&bus, &mut Vec::new()).is_some()
                 {
-                    let socket = gnome::wayland_socket().ok_or("GNOME tourne mais sa connexion Wayland est introuvable.")?;
+                    let socket = gnome::wayland_socket().ok_or_else(|| tr("GNOME tourne mais sa connexion Wayland est introuvable."))?;
                     let relay = gnome::extension_relays(&bus);
                     return Ok(Self::Gnome { socket, bus, relay });
                 }
@@ -168,7 +169,7 @@ impl Desktop {
                 }
                 std::thread::sleep(EXTENSION_GRACE_POLL);
             }
-            let (display, auth) = gnome::xwayland().ok_or("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable.")?;
+            let (display, auth) = gnome::xwayland().ok_or_else(|| tr("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable."))?;
             return Ok(Self::GnomeX11 { display, auth });
         }
         if let Ok(w) = std::env::var("WAYLAND_DISPLAY")
@@ -178,16 +179,16 @@ impl Desktop {
         }
         match std::env::var("DISPLAY") {
             Ok(d) if !d.is_empty() => Ok(Self::X11(d)),
-            _ => Err("Aucun bureau graphique trouvé (ni GNOME, ni Wayland, ni X11).".into()),
+            _ => Err(tr("Aucun bureau graphique trouvé (ni GNOME, ni Wayland, ni X11).")),
         }
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> String {
         match self {
-            Self::Gnome { .. } => "GNOME, Wayland natif (extension Wallora)",
-            Self::GnomeX11 { .. } => "GNOME, fenêtre X11 (extension Wallora absente)",
-            Self::Wayland(_) => "Wayland (layer-shell)",
-            Self::X11(_) => "X11",
+            Self::Gnome { .. } => tr("GNOME, Wayland natif (extension Wallora)"),
+            Self::GnomeX11 { .. } => tr("GNOME, fenêtre X11 (extension Wallora absente)"),
+            Self::Wayland(_) => tr("Wayland (layer-shell)"),
+            Self::X11(_) => tr("X11"),
         }
     }
 
@@ -231,7 +232,7 @@ fn unit_env(env: &[String]) -> Vec<String> {
 /// One launch at a time: quick clicks in the app started several wallpapers. A lock that
 /// cannot be taken stops the launch: two wallpapers must never start at once.
 fn lock(dir: &Path) -> Result<std::fs::File, String> {
-    lock_in(dir).ok_or_else(|| LOCK_UNAVAILABLE.to_string())
+    lock_in(dir).ok_or_else(|| tr(LOCK_UNAVAILABLE))
 }
 
 /// How long a launch waits for the one before it: 60 s in steps of 50 ms, more than the
@@ -373,10 +374,10 @@ fn start_failure(log: &str, active: bool, marker: &Marker) -> Option<String> {
     let tail: Vec<&str> = log.lines().rev().take(5).collect();
     let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     if !active {
-        return Some(format!("Le fond s'est arrêté au démarrage :\n{tail}"));
+        return Some(trf("Le fond s'est arrêté au démarrage :\n{0}", &[&tail]));
     }
     if !marker.on_screen(log) {
-        return Some(format!("Le fond n'a pas affiché sa première image en 10 s :\n{tail}"));
+        return Some(trf("Le fond n'a pas affiché sa première image en 10 s :\n{0}", &[&tail]));
     }
     None
 }
@@ -449,18 +450,18 @@ pub fn apply(dir: &Path) -> Result<String, String> {
     if let Some(missing) = wallora_desktop::programs::missing_required() {
         return Err(crate::i18n::trf("{0} est introuvable : Wallora a besoin de systemd pour lancer le fond.", &[missing]));
     }
-    let lock_dir = lock_dir().ok_or_else(|| LOCK_UNAVAILABLE.to_string())?;
+    let lock_dir = lock_dir().ok_or_else(|| tr(LOCK_UNAVAILABLE))?;
     apply_in(&lock_dir, dir)
 }
 
 /// The launch, with the folder the launch lock lives in.
 fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     let _lock = lock(lock_dir)?;
-    let dir = dir.canonicalize().map_err(|e| format!("Fond introuvable ({}) : {e}", dir.display()))?;
+    let dir = dir.canonicalize().map_err(|e| trf("Fond introuvable ({0}) : {1}", &[&dir.display().to_string(), &e.to_string()]))?;
     let desktop = Desktop::detect()?;
     let assets = wallora_library::we_assets();
     if assets.is_none() && is_scene(&dir) {
-        return Err("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders).".into());
+        return Err(tr("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders)."));
     }
     // The wallpaper applied before: given back as « the last one » if this one cannot start.
     let before = last();
@@ -511,9 +512,9 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
             c.arg("--assets").arg(a);
         }
         c.args(mode);
-        let started = c.status().map_err(|e| format!("systemd-run n'a pas pu être lancé ({e}) : Wallora a besoin de systemd."))?;
+        let started = c.status().map_err(|e| trf("systemd-run n'a pas pu être lancé ({0}) : Wallora a besoin de systemd.", &[&e.to_string()]))?;
         if !started.success() {
-            return Err(format!("Le service {unit} n'a pas pu démarrer."));
+            return Err(trf("Le service {0} n'a pas pu démarrer.", &[unit]));
         }
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
@@ -573,9 +574,9 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
             let olog = log_path().with_file_name(format!("{o}.log"));
             start(o, dir, &olog)?;
         }
-        return Err("Le fond tourne mais l'extension Wallora ne l'affiche pas sur tous les écrans : celui qui n'a pas suivi garde l'ancien fond. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige.".into());
+        return Err(tr("Le fond tourne mais l'extension Wallora ne l'affiche pas sur tous les écrans : celui qui n'a pas suivi garde l'ancien fond. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige."));
     }
-    Ok(desktop.name().to_string())
+    Ok(desktop.name())
 }
 
 /// Command-line use, for autostart and scripts: `--apply DIR`, `--apply` (the last one),
@@ -584,7 +585,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str)? {
         "--stop" => {
             stop();
-            println!("Wallora arrêté.");
+            println!("{}", tr("Wallora arrêté."));
             Some(0)
         }
         "--apply" => {
@@ -597,7 +598,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
                     // At login too, the desktop takes the wallpaper's colour.
                     let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     crate::accent::follow(&dir, &id);
-                    println!("Fond lancé : {} — {mode} (journal : {})", dir.display(), log_path().display());
+                    println!("{}", trf("Fond lancé : {0} — {1} (journal : {2})", &[&dir.display().to_string(), &mode, &log_path().display().to_string()]));
                     Some(0)
                 }
                 Err(e) => {

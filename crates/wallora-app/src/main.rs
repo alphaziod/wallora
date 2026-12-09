@@ -33,6 +33,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use crate::i18n::{tr, trf};
 use wallora_library::{Source, Wallpaper};
 
 const APP_ID: &str = "io.github.wallora.Wallora";
@@ -104,8 +105,8 @@ fn follow_accent(bar: &Bar, w: &Wallpaper) {
 /// The label of the apply button, for the screen the library applies to.
 fn apply_label(target: Option<&str>) -> String {
     match target {
-        Some(connector) => format!("Appliquer sur {connector}"),
-        None => "Appliquer".to_owned(),
+        Some(connector) => trf("Appliquer sur {0}", &[connector]),
+        None => tr("Appliquer"),
     }
 }
 
@@ -143,7 +144,7 @@ fn main() -> glib::ExitCode {
 fn failed(what: &str, why: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let log = launch::log_path().display().to_string().replacen(&home, "~", 1);
-    format!("{what} : {} (journal : {log})", why.lines().next().unwrap_or(""))
+    trf("{0} : {1} (journal : {2})", &[what, why.lines().next().unwrap_or(""), &log])
 }
 
 struct Ui {
@@ -183,13 +184,13 @@ enum View {
 /// The library menu: the library, the test base when there is one, the user's collections, then
 /// the entry that creates one.
 fn menu_entries(test_count: usize, bug_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
-    let mut entries = vec![(View::Library, "Ma bibliothèque".to_owned())];
+    let mut entries = vec![(View::Library, tr("Ma bibliothèque"))];
     if test_count > 0 {
-        entries.push((View::Test, format!("Base de test ({test_count})")));
+        entries.push((View::Test, trf("Base de test ({0})", &[&test_count.to_string()])));
     }
-    entries.push((View::Bugs, format!("À signaler ({bug_count})")));
+    entries.push((View::Bugs, trf("À signaler ({0})", &[&bug_count.to_string()])));
     entries.extend(shelves.iter().map(|c| (View::Collection(c.name.clone()), collections::label(c))));
-    entries.push((View::New, "Nouvelle collection…".to_owned()));
+    entries.push((View::New, tr("Nouvelle collection…")));
     entries
 }
 
@@ -215,9 +216,10 @@ fn new_collection(name: &str, ids: Vec<String>) -> Result<String, collections::N
 /// Asks for a collection's name; `on_ok` gets what was typed.
 fn ask_name(parent: &impl IsA<gtk::Widget>, heading: &str, initial: &str, on_ok: impl Fn(String) + 'static) {
     let dialog = adw::AlertDialog::new(Some(heading), None);
-    let entry = gtk::Entry::builder().text(initial).placeholder_text("Nom de la collection").activates_default(true).build();
+    let entry = gtk::Entry::builder().text(initial).placeholder_text(tr("Nom de la collection")).activates_default(true).build();
     dialog.set_extra_child(Some(&entry));
-    dialog.add_responses(&[("cancel", "Annuler"), ("ok", "Valider")]);
+    let (cancel, ok) = (tr("Annuler"), tr("Valider"));
+    dialog.add_responses(&[("cancel", cancel.as_str()), ("ok", ok.as_str())]);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("cancel");
@@ -252,17 +254,18 @@ fn deletable_in(root: &Path, w: &Wallpaper) -> Option<PathBuf> {
 /// Asks, then deletes the folder of `w` from the disk.
 fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
     if launch::playing().is_some_and(|p| same_dir(&p, &dir)) {
-        shelf.bar.label.set_label(&format!("« {} » est le fond en cours : arrête-le ou applique-en un autre avant de le supprimer.", w.title));
+        shelf.bar.label.set_label(&trf("« {0} » est le fond en cours : arrête-le ou applique-en un autre avant de le supprimer.", &[&w.title]));
         return;
     }
     let home = std::env::var("HOME").unwrap_or_default();
     let shown = dir.display().to_string().replacen(&home, "~", 1);
-    let mut body = format!("Le dossier {shown} sera effacé du disque.");
+    let mut body = trf("Le dossier {0} sera effacé du disque.", &[&shown]);
     if shelf.ui.borrow().subscribed.contains(&w.id) {
-        body.push_str(" Tu y es encore abonné sur Steam : il reviendra au prochain téléchargement de tes abonnements.");
+        body.push_str(&tr(" Tu y es encore abonné sur Steam : il reviendra au prochain téléchargement de tes abonnements."));
     }
-    let dialog = adw::AlertDialog::new(Some(&format!("Supprimer « {} » ?", w.title)), Some(&body));
-    dialog.add_responses(&[("cancel", "Annuler"), ("delete", "Supprimer")]);
+    let dialog = adw::AlertDialog::new(Some(&trf("Supprimer « {0} » ?", &[&w.title])), Some(&body));
+    let (cancel, delete) = (tr("Annuler"), tr("Supprimer"));
+    dialog.add_responses(&[("cancel", cancel.as_str()), ("delete", delete.as_str())]);
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -272,8 +275,8 @@ fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
             return;
         }
         match std::fs::remove_dir_all(&dir) {
-            Ok(()) => shelf2.bar.label.set_label(&format!("« {title} » supprimé du disque.")),
-            Err(e) => shelf2.bar.label.set_label(&format!("« {title} » n'a pas pu être supprimé : {e}")),
+            Ok(()) => shelf2.bar.label.set_label(&trf("« {0} » supprimé du disque.", &[&title])),
+            Err(e) => shelf2.bar.label.set_label(&trf("« {0} » n'a pas pu être supprimé : {1}", &[&title, &e.to_string()])),
         }
         (shelf2.reload)();
     });
@@ -285,7 +288,7 @@ fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
 fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &Shelf, apply: &gtk::Button) {
     empty(boxed);
     if w.kind.supported() {
-        let line = menu_line("Appliquer");
+        let line = menu_line(&tr("Appliquer"));
         let (popover, apply) = (popover.clone(), apply.clone());
         line.connect_clicked(move |_| {
             popover.popdown();
@@ -295,7 +298,7 @@ fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf
     }
     let view = shelf.ui.borrow().view.clone();
     if let View::Collection(name) = view {
-        let line = menu_line("Retirer de cette collection");
+        let line = menu_line(&tr("Retirer de cette collection"));
         let (id, shelf, popover) = (w.id.clone(), shelf.clone(), popover.clone());
         line.connect_clicked(move |_| {
             popover.popdown();
@@ -311,7 +314,7 @@ fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf
     shelf_rows(boxed, popover, w, shelf);
     boxed.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     {
-        let line = menu_line("Ouvrir le dossier");
+        let line = menu_line(&tr("Ouvrir le dossier"));
         let (dir, shelf, popover) = (w.dir.clone(), shelf.clone(), popover.clone());
         line.connect_clicked(move |_| {
             popover.popdown();
@@ -320,7 +323,7 @@ fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf
         boxed.append(&line);
     }
     if !w.id.is_empty() && w.id.bytes().all(|b| b.is_ascii_digit()) {
-        let line = menu_line("Voir la page du Workshop");
+        let line = menu_line(&tr("Voir la page du Workshop"));
         let (id, shelf, popover) = (w.id.clone(), shelf.clone(), popover.clone());
         line.connect_clicked(move |_| {
             popover.popdown();
@@ -329,7 +332,7 @@ fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf
         boxed.append(&line);
     }
     if let Some(dir) = deletable_in(&wallora_library::wallora_workshop_dir(), w) {
-        let line = menu_line("Supprimer du disque…");
+        let line = menu_line(&tr("Supprimer du disque…"));
         line.add_css_class("destructive-action");
         let (w, shelf, popover) = (w.clone(), shelf.clone(), popover.clone());
         line.connect_clicked(move |_| {
@@ -352,8 +355,8 @@ fn fill_shelves(boxed: &gtk::Box, popover: &gtk::Popover, w: Option<&Wallpaper>,
 /// button that creates a collection holding it.
 fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &Shelf) {
     let all = collections::load();
-    let heading = if all.is_empty() { "Aucune collection pour l'instant" } else { "Ranger dans une collection" };
-    boxed.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["caption", "dim-label"]).build());
+    let heading = if all.is_empty() { tr("Aucune collection pour l'instant") } else { tr("Ranger dans une collection") };
+    boxed.append(&gtk::Label::builder().label(&heading).xalign(0.0).css_classes(["caption", "dim-label"]).build());
     for c in &all {
         let check = gtk::CheckButton::builder().label(&c.name).active(c.ids.contains(&w.id)).build();
         let (name, id, shelf, popover) = (c.name.clone(), w.id.clone(), shelf.clone(), popover.clone());
@@ -373,17 +376,17 @@ fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &S
         });
         boxed.append(&check);
     }
-    let new = gtk::Button::builder().label("Nouvelle collection…").css_classes(["flat"]).build();
+    let new = gtk::Button::builder().label(tr("Nouvelle collection…")).css_classes(["flat"]).build();
     let (id, title, shelf, popover) = (w.id.clone(), w.title.clone(), shelf.clone(), popover.clone());
     new.connect_clicked(move |_| {
         popover.popdown();
         let (id, title, shelf) = (id.clone(), title.clone(), shelf.clone());
-        ask_name(&shelf.window.clone(), "Nouvelle collection", "", move |name| match new_collection(&name, vec![id.clone()]) {
+        ask_name(&shelf.window.clone(), &tr("Nouvelle collection"), "", move |name| match new_collection(&name, vec![id.clone()]) {
             Ok(name) => {
-                shelf.bar.label.set_label(&format!("« {title} » rangé dans la nouvelle collection « {name} »."));
+                shelf.bar.label.set_label(&trf("« {0} » rangé dans la nouvelle collection « {1} ».", &[&title, &name]));
                 (shelf.update_menu)();
             }
-            Err(e) => shelf.bar.label.set_label(e.message()),
+            Err(e) => shelf.bar.label.set_label(&e.message()),
         });
     });
     boxed.append(&new);
@@ -463,14 +466,14 @@ fn build(app: &adw::Application) {
         .build();
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
 
-    let empty = adw::StatusPage::builder().icon_name(APP_ID).title(EMPTY_TITLE).description(EMPTY_TEXT).vexpand(true).build();
+    let empty = adw::StatusPage::builder().icon_name(APP_ID).title(tr(EMPTY_TITLE)).description(tr(EMPTY_TEXT)).vexpand(true).build();
     let stack = gtk::Stack::new();
     stack.add_named(&scroller, Some("grid"));
     stack.add_named(&empty, Some("empty"));
 
     // --- search ---
     // In a narrow window the count gives up its room before the search does (cut with "…").
-    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher un fond ou un tag").hexpand(true).width_request(200).build();
+    let search = gtk::SearchEntry::builder().placeholder_text(tr("Rechercher un fond ou un tag")).hexpand(true).width_request(200).build();
     let count = gtk::Label::builder().css_classes(["dim-label", "caption"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
     count.bind_property("label", &count, "tooltip-text").build();
     let search_row = gtk::Box::builder()
@@ -479,22 +482,23 @@ fn build(app: &adw::Application) {
         .margin_start(12)
         .margin_end(12)
         .build();
-    let title = gtk::Label::builder().label("Bibliothèque").css_classes(["title-2"]).build();
+    let title = gtk::Label::builder().label(tr("Bibliothèque")).css_classes(["title-2"]).build();
     search_row.append(&title);
     // The library, the user's collections, and (temporary) the test base when `testlibrary`
     // names one in config.json. Filled by `update_menu`.
     let test_count = wallora_library::scan_test().len();
-    let which = gtk::DropDown::from_strings(&["Ma bibliothèque"]);
-    which.set_tooltip_text(Some("Ma bibliothèque ou une de tes collections"));
+    let first_entry = tr("Ma bibliothèque");
+    let which = gtk::DropDown::from_strings(&[first_entry.as_str()]);
+    which.set_tooltip_text(Some(&tr("Ma bibliothèque ou une de tes collections")));
     search_row.append(&which);
-    let rename = gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text("Renommer cette collection").css_classes(["flat"]).visible(false).build();
-    let delete = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Supprimer cette collection (les fonds restent sur le disque)").css_classes(["flat"]).visible(false).build();
+    let rename = gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text(tr("Renommer cette collection")).css_classes(["flat"]).visible(false).build();
+    let delete = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text(tr("Supprimer cette collection (les fonds restent sur le disque)")).css_classes(["flat"]).visible(false).build();
     search_row.append(&rename);
     search_row.append(&delete);
     // « À signaler » only: one report for every wallpaper of the list (the machine written once).
     let report_all = gtk::Button::builder()
-        .label("Créer le rapport")
-        .tooltip_text("Un seul rapport pour tous les fonds de cette liste, à relire puis copier dans ton signalement")
+        .label(tr("Créer le rapport"))
+        .tooltip_text(tr("Un seul rapport pour tous les fonds de cette liste, à relire puis copier dans ton signalement"))
         .css_classes(["suggested-action", "pill"])
         .visible(false)
         .build();
@@ -526,8 +530,8 @@ fn build(app: &adw::Application) {
     // --- playback bar ---
     let bar = Bar {
         label: gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build(),
-        restart: gtk::Button::builder().label("Relancer").tooltip_text("Redémarre le fond en cours (pour voir les derniers changements du moteur ou des réglages)").build(),
-        stop: gtk::Button::builder().label("Arrêter").build(),
+        restart: gtk::Button::builder().label(tr("Relancer")).tooltip_text(tr("Redémarre le fond en cours (pour voir les derniers changements du moteur ou des réglages)")).build(),
+        stop: gtk::Button::builder().label(tr("Arrêter")).build(),
     };
     let bar_box = gtk::Box::builder().spacing(12).css_classes(["wallora-bar"]).build();
     bar_box.append(&bar.label);
@@ -538,23 +542,23 @@ fn build(app: &adw::Application) {
     let brand = gtk::Box::builder().spacing(8).build();
     let logo = gtk::Image::builder().icon_name(APP_ID).pixel_size(26).css_classes(["wallora-logo"]).build();
     brand.append(&logo);
-    brand.append(&gtk::Label::builder().label("Wallora").css_classes(["wallora-brand"]).build());
+    brand.append(&gtk::Label::builder().label(tr("Wallora")).css_classes(["wallora-brand"]).build());
     // The two pages of the window, as tabs in the middle of the title bar.
     let tabs = adw::ToggleGroup::builder().css_classes(["wallora-tabs", "round"]).valign(gtk::Align::Center).build();
-    tabs.add(adw::Toggle::builder().name("library").label("Bibliothèque").build());
-    tabs.add(adw::Toggle::builder().name("workshop").label("Workshop").build());
+    tabs.add(adw::Toggle::builder().name("library").label(tr("Bibliothèque")).build());
+    tabs.add(adw::Toggle::builder().name("workshop").label(tr("Workshop")).build());
     let header = adw::HeaderBar::builder().title_widget(&tabs).build();
     header.pack_start(&brand);
     let toggle = gtk::ToggleButton::builder()
         .icon_name("view-dual-symbolic")
-        .tooltip_text("Détails du fond")
+        .tooltip_text(tr("Détails du fond"))
         .active(true)
         .build();
     toggle.bind_property("active", &split, "show-sidebar").sync_create().bidirectional().build();
     header.pack_end(&toggle);
-    let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("Relire la bibliothèque").build();
+    let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text(tr("Relire la bibliothèque")).build();
     header.pack_start(&refresh);
-    let prefs = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text("Réglages (qualité, images par seconde, pauses)").build();
+    let prefs = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text(tr("Réglages (qualité, images par seconde, pauses)")).build();
     header.pack_end(&prefs);
 
     let pages = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
@@ -579,7 +583,7 @@ fn build(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Wallora")
+        .title(tr("Wallora"))
         .default_width(1280)
         .default_height(800)
         .content(&toolbar)
@@ -620,13 +624,15 @@ fn build(app: &adw::Application) {
             let ui = ui.borrow();
             let total = ui.library.len();
             let shown = ui.library.iter().filter(|w| matches(w, &ui.search)).count();
-            let fonds = if total == 1 { "fond" } else { "fonds" };
-            let mut text = if shown == total { format!("{total} {fonds}") } else { format!("{shown} / {total} {fonds}") };
+            let fonds = tr(if total == 1 { "fond" } else { "fonds" });
+            let mut text = if shown == total { trf("{0} {1}", &[&total.to_string(), &fonds]) } else { trf("{0} / {1} {2}", &[&shown.to_string(), &total.to_string(), &fonds]) };
             if ui.hidden > 0 {
-                text.push_str(&format!(" · {} masqué{}", ui.hidden, if ui.hidden > 1 { "s" } else { "" }));
+                let hidden = ui.hidden.to_string();
+                text.push_str(&if ui.hidden > 1 { trf(" · {0} masqués", &[&hidden]) } else { trf(" · {0} masqué", &[&hidden]) });
             }
             count.set_label(&text);
-            count.set_tooltip_text((ui.hidden > 0).then_some(HIDDEN_HINT));
+            let hint = (ui.hidden > 0).then(|| tr(HIDDEN_HINT));
+            count.set_tooltip_text(hint.as_deref());
         }
     };
 
@@ -738,17 +744,17 @@ fn build(app: &adw::Application) {
             report_all.set_visible(bugs_view && !library.is_empty());
             inspector.copy.set_visible(bugs_view);
             if library.is_empty() && hidden > 0 {
-                empty.set_title("Aucun fond à afficher");
-                empty.set_description(Some(HIDDEN_HINT));
+                empty.set_title(&tr("Aucun fond à afficher"));
+                empty.set_description(Some(&tr(HIDDEN_HINT)));
             } else if view == View::Bugs {
-                empty.set_title("Rien à signaler");
-                empty.set_description(Some("Coche « Il y a un souci » dans le panneau de détails d'un fond qui s'affiche mal : il est rangé ici, prêt à être signalé. Décoche-le quand il est réparé."));
+                empty.set_title(&tr("Rien à signaler"));
+                empty.set_description(Some(&tr("Coche « Il y a un souci » dans le panneau de détails d'un fond qui s'affiche mal : il est rangé ici, prêt à être signalé. Décoche-le quand il est réparé.")));
             } else if matches!(view, View::Collection(_)) {
-                empty.set_title("Collection vide");
-                empty.set_description(Some("Dans « Ma bibliothèque », fais un clic droit sur un fond (ou le bouton « Collections » du panneau de détails) pour le ranger ici."));
+                empty.set_title(&tr("Collection vide"));
+                empty.set_description(Some(&tr("Dans « Ma bibliothèque », fais un clic droit sur un fond (ou le bouton « Collections » du panneau de détails) pour le ranger ici.")));
             } else {
-                empty.set_title(EMPTY_TITLE);
-                empty.set_description(Some(EMPTY_TEXT));
+                empty.set_title(&tr(EMPTY_TITLE));
+                empty.set_description(Some(&tr(EMPTY_TEXT)));
             }
             stack.set_visible_child_name(if library.is_empty() { "empty" } else { "grid" });
             let start = launch::playing().and_then(|p| library.iter().position(|w| same_dir(&w.dir, &p))).unwrap_or(0);
@@ -790,11 +796,11 @@ fn build(app: &adw::Application) {
             {
                 match screen_bar.apply_here(connector, &w.dir) {
                     Ok(()) => {
-                        bar.label.set_label(&format!("{connector} : « {} » appliqué.", w.title));
+                        bar.label.set_label(&trf("{0} : « {1} » appliqué.", &[connector, &w.title]));
                         screen_bar.ask_framing(Some(connector), &w.dir);
                         follow_accent(&bar, &w);
                     }
-                    Err(e) => bar.label.set_label(&failed(&format!("« {} » n'a pas pu être appliqué sur {connector}", w.title), &e)),
+                    Err(e) => bar.label.set_label(&failed(&trf("« {0} » n'a pas pu être appliqué sur {1}", &[&w.title, connector]), &e)),
                 }
                 return;
             }
@@ -808,13 +814,13 @@ fn build(app: &adw::Application) {
                 bar.label.set_label(&e);
             }
             b.set_sensitive(false);
-            bar.label.set_label(&format!("Lancement de « {} »…", w.title));
+            bar.label.set_label(&trf("Lancement de « {0} »…", &[&w.title]));
             let b = b.clone();
             let bar = bar.clone();
             let screen_bar = screen_bar.clone();
             glib::spawn_future_local(async move {
                 let dir = w.dir.clone();
-                let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err("le lanceur a planté".into()));
+                let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
                 b.set_sensitive(true);
                 screen_bar.refresh();
                 match res {
@@ -823,7 +829,7 @@ fn build(app: &adw::Application) {
                         screen_bar.ask_framing(target.as_deref(), &w.dir);
                         follow_accent(&bar, &w);
                     }
-                    Err(e) => bar.label.set_label(&failed(&format!("« {} » n'a pas pu démarrer", w.title), &e)),
+                    Err(e) => bar.label.set_label(&failed(&trf("« {0} » n'a pas pu démarrer", &[&w.title]), &e)),
                 }
             });
         });
@@ -834,11 +840,11 @@ fn build(app: &adw::Application) {
             let Some(dir) = launch::playing() else { return };
             b.set_sensitive(false);
             let (b, bar) = (b.clone(), bar.clone());
-            bar.label.set_label("Relance du fond…");
+            bar.label.set_label(&tr("Relance du fond…"));
             glib::spawn_future_local(async move {
-                let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err("le lanceur a planté".into()));
+                let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
                 b.set_sensitive(true);
-                bar.label.set_label(&res.map_or_else(|e| failed("Le fond n'a pas pu redémarrer", &e), |_| "Fond relancé.".into()));
+                bar.label.set_label(&res.map_or_else(|e| failed(&tr("Le fond n'a pas pu redémarrer"), &e), |_| tr("Fond relancé.")));
             });
         });
     }
@@ -857,11 +863,11 @@ fn build(app: &adw::Application) {
                 }
                 // New playback settings take effect by restarting the wallpaper playing now (with no gap).
                 let Some(dir) = launch::playing() else { return };
-                bar.label.set_label("Réglages appliqués : relance du fond…");
+                bar.label.set_label(&tr("Réglages appliqués : relance du fond…"));
                 let bar = bar.clone();
                 glib::spawn_future_local(async move {
-                    let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err("le lanceur a planté".into()));
-                    bar.label.set_label(&res.map_or_else(|e| failed("Le fond n'a pas pu redémarrer", &e), |_| "Réglages appliqués.".into()));
+                    let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
+                    bar.label.set_label(&res.map_or_else(|e| failed(&tr("Le fond n'a pas pu redémarrer"), &e), |_| tr("Réglages appliqués.")));
                 });
             });
         });
@@ -979,12 +985,13 @@ fn build(app: &adw::Application) {
                 return;
             }
             let body = if w.source == Source::Steam {
-                "Steam supprimera ce fond de ton disque."
+                tr("Steam supprimera ce fond de ton disque.")
             } else {
-                "Le fond reste sur ton disque : il n'est pas dans le dossier de Steam."
+                tr("Le fond reste sur ton disque : il n'est pas dans le dossier de Steam.")
             };
-            let dialog = adw::AlertDialog::new(Some(&format!("Se désabonner de « {} » ?", w.title)), Some(body));
-            dialog.add_responses(&[("cancel", "Annuler"), ("leave", "Se désabonner")]);
+            let dialog = adw::AlertDialog::new(Some(&trf("Se désabonner de « {0} » ?", &[&w.title])), Some(&body));
+            let (cancel, leave) = (tr("Annuler"), tr("Se désabonner"));
+            dialog.add_responses(&[("cancel", cancel.as_str()), ("leave", leave.as_str())]);
             dialog.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
@@ -1016,12 +1023,12 @@ fn build(app: &adw::Application) {
                 // the grid moves only when the collection exists.
                 (shelf.update_menu)();
                 let shelf2 = shelf.clone();
-                ask_name(&shelf.window, "Nouvelle collection", "", move |name| match new_collection(&name, Vec::new()) {
+                ask_name(&shelf.window, &tr("Nouvelle collection"), "", move |name| match new_collection(&name, Vec::new()) {
                     Ok(name) => {
                         shelf2.ui.borrow_mut().view = View::Collection(name);
                         (shelf2.reload)();
                     }
-                    Err(e) => shelf2.bar.label.set_label(e.message()),
+                    Err(e) => shelf2.bar.label.set_label(&e.message()),
                 });
             });
         });
@@ -1031,7 +1038,7 @@ fn build(app: &adw::Application) {
         rename.connect_clicked(move |_| {
             let View::Collection(old) = shelf.ui.borrow().view.clone() else { return };
             let shelf = shelf.clone();
-            ask_name(&shelf.window.clone(), "Renommer la collection", &old.clone(), move |name| {
+            ask_name(&shelf.window.clone(), &tr("Renommer la collection"), &old.clone(), move |name| {
                 let mut all = collections::load();
                 match collections::rename(&mut all, &old, &name) {
                     Ok(name) => {
@@ -1039,7 +1046,7 @@ fn build(app: &adw::Application) {
                         shelf.ui.borrow_mut().view = View::Collection(name);
                         (shelf.update_menu)();
                     }
-                    Err(e) => shelf.bar.label.set_label(e.message()),
+                    Err(e) => shelf.bar.label.set_label(&e.message()),
                 }
             });
         });
@@ -1048,8 +1055,9 @@ fn build(app: &adw::Application) {
         let shelf = shelf.clone();
         delete.connect_clicked(move |_| {
             let View::Collection(name) = shelf.ui.borrow().view.clone() else { return };
-            let dialog = adw::AlertDialog::new(Some(&format!("Supprimer la collection « {name} » ?")), Some("Les fonds restent sur ton disque et dans ta bibliothèque."));
-            dialog.add_responses(&[("cancel", "Annuler"), ("delete", "Supprimer")]);
+            let dialog = adw::AlertDialog::new(Some(&trf("Supprimer la collection « {0} » ?", &[&name])), Some(&tr("Les fonds restent sur ton disque et dans ta bibliothèque.")));
+            let (cancel, delete) = (tr("Annuler"), tr("Supprimer"));
+            dialog.add_responses(&[("cancel", cancel.as_str()), ("delete", delete.as_str())]);
             dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
@@ -1062,7 +1070,7 @@ fn build(app: &adw::Application) {
                 collections::remove(&mut all, &name);
                 collections::save(&all);
                 shelf2.ui.borrow_mut().view = View::Library;
-                shelf2.bar.label.set_label(&format!("Collection « {name} » supprimée."));
+                shelf2.bar.label.set_label(&trf("Collection « {0} » supprimée.", &[&name]));
                 (shelf2.reload)();
             });
             dialog.present(Some(&shelf.window));
@@ -1131,12 +1139,12 @@ fn show_steam(i: &Inspector, subscribed: Option<bool>) {
     i.steam_button.set_sensitive(true);
     match subscribed {
         Some(true) => {
-            i.steam_state.set_label("Steam : abonné");
-            i.steam_button.set_label("Se désabonner");
+            i.steam_state.set_label(&tr("Steam : abonné"));
+            i.steam_button.set_label(&tr("Se désabonner"));
         }
         _ => {
-            i.steam_state.set_label("Steam : pas abonné");
-            i.steam_button.set_label("S'abonner");
+            i.steam_state.set_label(&tr("Steam : pas abonné"));
+            i.steam_button.set_label(&tr("S'abonner"));
         }
     }
 }
@@ -1149,20 +1157,20 @@ fn subscription_outcome(title: &str, subscribe: bool, result: &Result<String, st
     };
     let (done, failed) = wallora_library::steam::parse_changes(output);
     match (done.is_empty(), failed.first(), subscribe) {
-        (false, _, true) => (true, format!("Abonné à « {title} » sur Steam.")),
-        (false, _, false) => (true, format!("Désabonné de « {title} » sur Steam.")),
-        (true, Some((_, why)), _) => (false, format!("Steam a refusé pour « {title} » : {why}")),
-        (true, None, _) => (false, format!("Steam n'a rien répondu pour « {title} ».")),
+        (false, _, true) => (true, trf("Abonné à « {0} » sur Steam.", &[title])),
+        (false, _, false) => (true, trf("Désabonné de « {0} » sur Steam.", &[title])),
+        (true, Some((_, why)), _) => (false, trf("Steam a refusé pour « {0} » : {1}", &[title, why])),
+        (true, None, _) => (false, trf("Steam n'a rien répondu pour « {0} ».", &[title])),
     }
 }
 
 /// Asks Steam to subscribe to (or unsubscribe from) `w`, then shows the outcome.
 fn change_subscription(ui: Rc<RefCell<Ui>>, bar: Bar, inspector: Inspector, w: Wallpaper, subscribe: bool) {
     inspector.steam_button.set_sensitive(false);
-    bar.label.set_label(if subscribe { "Abonnement sur Steam…" } else { "Désabonnement sur Steam…" });
+    bar.label.set_label(&if subscribe { tr("Abonnement sur Steam…") } else { tr("Désabonnement sur Steam…") });
     glib::spawn_future_local(async move {
         let args = vec![if subscribe { "subscribe" } else { "unsubscribe" }.to_owned(), w.id.clone()];
-        let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(steam::Failure::Other("arrêt inattendu".into())));
+        let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(steam::Failure::Other(tr("arrêt inattendu"))));
         let (changed, text) = subscription_outcome(&w.title, subscribe, &result);
         if changed {
             let mut ui = ui.borrow_mut();
@@ -1191,24 +1199,24 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 fn set_playing(bar: &Bar, title: Option<&str>) {
     match title {
         Some(t) => {
-            bar.label.set_markup(&format!("Lecture en cours : <b>{}</b>", glib::markup_escape_text(t)));
+            bar.label.set_markup(&trf("Lecture en cours : <b>{0}</b>", &[&glib::markup_escape_text(t)]));
             bar.stop.set_sensitive(true);
             bar.restart.set_sensitive(true);
         }
         None => {
-            bar.label.set_label("Aucun fond animé en cours");
+            bar.label.set_label(&tr("Aucun fond animé en cours"));
             bar.stop.set_sensitive(false);
             bar.restart.set_sensitive(false);
         }
     }
 }
 
-fn source_label(s: Source) -> &'static str {
+fn source_label(s: Source) -> String {
     match s {
-        Source::Steam => "Steam",
-        Source::Wallora => "Wallora",
-        Source::Local => "Local",
-        Source::Test => "Base de test",
+        Source::Steam => tr("Steam"),
+        Source::Wallora => tr("Wallora"),
+        Source::Local => tr("Local"),
+        Source::Test => tr("Base de test"),
     }
 }
 
@@ -1270,7 +1278,7 @@ fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool) {
 fn meta_line(w: &Wallpaper) -> String {
     let mut meta = format!("{} · {}", w.kind.label(), source_label(w.source));
     if w.is_mature() {
-        meta.push_str(&format!(" · {}", w.rating.label()));
+        meta.push_str(&format!(" · {}", tr(w.rating.label())));
     }
     meta
 }
@@ -1314,14 +1322,14 @@ fn inspector() -> Inspector {
     let shelf_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
     Inspector {
         shelf: gtk::MenuButton::builder()
-            .label("Collections")
-            .tooltip_text("Ranger ce fond dans tes collections")
+            .label(tr("Collections"))
+            .tooltip_text(tr("Ranger ce fond dans tes collections"))
             .css_classes(["flat", "wallora-inline"])
             .halign(gtk::Align::Start)
             .popover(&gtk::Popover::builder().child(&shelf_box).build())
             .build(),
         shelf_box,
-        bug: gtk::CheckButton::builder().label("Il y a un souci").tooltip_text("Ce fond s'affiche mal : il est rangé dans « À signaler », en haut de la bibliothèque").build(),
+        bug: gtk::CheckButton::builder().label(tr("Il y a un souci")).tooltip_text(tr("Ce fond s'affiche mal : il est rangé dans « À signaler », en haut de la bibliothèque")).build(),
         bug_busy: Rc::default(),
         picture: gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
@@ -1333,8 +1341,8 @@ fn inspector() -> Inspector {
         meta: gtk::Label::builder().xalign(0.0).selectable(true).css_classes(["dim-label"]).build(),
         tags: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["caption"]).build(),
         copy: gtk::Button::builder()
-            .label("Signaler un problème")
-            .tooltip_text("Le rapport de diagnostic de ce fond, à relire puis copier dans ton signalement")
+            .label(tr("Signaler un problème"))
+            .tooltip_text(tr("Le rapport de diagnostic de ce fond, à relire puis copier dans ton signalement"))
             .css_classes(["flat"])
             .halign(gtk::Align::Start)
             .build(),
@@ -1345,7 +1353,7 @@ fn inspector() -> Inspector {
             .selectable(true)
             .css_classes(["caption", "dim-label"])
             .build(),
-        apply: gtk::Button::builder().label("Appliquer").css_classes(["suggested-action", "pill"]).build(),
+        apply: gtk::Button::builder().label(tr("Appliquer")).css_classes(["suggested-action", "pill"]).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
         steam: gtk::Box::builder().spacing(8).visible(false).build(),
         steam_state: gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["caption"]).build(),
@@ -1408,7 +1416,7 @@ fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
     i.shelf.set_sensitive(true);
     i.apply.set_sensitive(ok);
     let reason = wallora_library::unsupported_reason(w);
-    i.note.set_label(reason.unwrap_or(""));
+    i.note.set_label(&reason.map(tr).unwrap_or_default());
     i.note.set_visible(reason.is_some());
     props::fill(&i.props, w);
 }

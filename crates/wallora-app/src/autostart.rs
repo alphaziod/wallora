@@ -5,6 +5,7 @@
 //! The entry goes where the desktop reads it: under GNOME, the shell's own
 //! `XDG_CONFIG_HOME` (a session may keep its settings apart from the app's), else the app's.
 
+use crate::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 /// The entry's file name.
@@ -42,7 +43,8 @@ fn program() -> Option<PathBuf> {
 /// The entry's text.
 fn entry(program: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Wallora\nComment=Lance le fond d'écran animé appliqué en dernier\nExec={} --apply\nIcon=io.github.wallora.Wallora\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName=Wallora\nComment={}\nExec={} --apply\nIcon=io.github.wallora.Wallora\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        tr("Lance le fond d'écran animé appliqué en dernier"),
         exec_quoted(program)
     )
 }
@@ -68,17 +70,17 @@ fn exec_quoted(path: &Path) -> String {
 
 /// Turns starting with the session on or off. Says what went wrong, for the user.
 pub fn set(on: bool) -> Result<(), String> {
-    let dir = dir().ok_or("Dossier de démarrage automatique introuvable.")?;
+    let dir = dir().ok_or_else(|| tr("Dossier de démarrage automatique introuvable."))?;
     let path = dir.join(FILE);
     if !on {
         return match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} : {e}", path.display())),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(trf("{0} : {1}", &[&path.display().to_string(), &e.to_string()])),
             _ => Ok(()),
         };
     }
-    let program = program().ok_or("Programme Wallora introuvable.")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
-    crate::atomic::write_atomic(&path, entry(&program).as_bytes()).map_err(|e| format!("{} : {e}", path.display()))
+    let program = program().ok_or_else(|| tr("Programme Wallora introuvable."))?;
+    std::fs::create_dir_all(&dir).map_err(|e| trf("{0} : {1}", &[&dir.display().to_string(), &e.to_string()]))?;
+    crate::atomic::write_atomic(&path, entry(&program).as_bytes()).map_err(|e| trf("{0} : {1}", &[&path.display().to_string(), &e.to_string()]))
 }
 
 #[cfg(test)]
