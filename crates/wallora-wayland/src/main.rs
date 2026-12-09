@@ -98,6 +98,8 @@ struct State {
     pause: bool,
     /// The screens the playback rules know, by output name, in their order.
     connectors: Vec<String>,
+    /// The screens as they were read last, to tell what changed.
+    known: Vec<wallora_desktop::screens::Screen>,
     /// Frames drawn since the start (the first second is always drawn).
     drawn: u32,
     frame_ms: f64,
@@ -154,6 +156,78 @@ impl State {
                 if ((w as f32 / h as f32) - lw / lh).abs() < 0.02 { (w, h) } else { s.logical }
             }
             _ => s.logical,
+        }
+    }
+
+    /// Configures the surface of a screen for the size its output shows now: the buffer is
+    /// as big as the output's mode, and the viewport follows the logical size. The
+    /// compositor sends a new size when it changes; a new mode (a resolution, a turn) is
+    /// told by the output itself.
+    fn configure_screen(&mut self, i: usize) {
+        let Some(gpu) = self.gpu else { return };
+        // The compositor has not said how big the screen is yet: nothing to configure.
+        if self.screens[i].logical == (0, 0) {
+            return;
+        }
+        let (w, h) = self.pixel_size(&self.screens[i]);
+        let s = &mut self.screens[i];
+        if let Some(v) = &s.viewport {
+            v.set_destination(s.logical.0 as i32, s.logical.1 as i32);
+        }
+        // The surface is configured again only when its size changed.
+        if s.config.as_ref().is_some_and(|c| c.width == w && c.height == h) {
+            return;
+        }
+        let caps = s.surface.get_capabilities(gpu.adapter());
+        let Some(format) = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()) else { return };
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: w.max(1),
+            height: h.max(1),
+            // Several screens must not wait for each other's refresh one after the other.
+            present_mode: if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo },
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        s.surface.configure(gpu.device(), &config);
+        println!("screen {}×{} (logical {}×{}), present {:?}", w, h, s.logical.0, s.logical.1, config.present_mode);
+        s.config = Some(config);
+    }
+
+    /// The screens, as the desktop lays them out: the same model as under GNOME and X11.
+    fn desktop_screens(&self) -> Vec<wallora_desktop::screens::Screen> {
+        self.screens
+            .iter()
+            .filter_map(|s| {
+                let info = self.output_state.info(&s.output)?;
+                let mode = info.modes.iter().find(|m| m.current)?;
+                let (w, h) = (u32::try_from(mode.dimensions.0).ok()?, u32::try_from(mode.dimensions.1).ok()?);
+                let (lw, lh) = info.logical_size.map(|(w, h)| (f64::from(w), f64::from(h))).unwrap_or((f64::from(w), f64::from(h)));
+                let (x, y) = info.logical_position.unwrap_or(info.location);
+                Some(wallora_desktop::screens::Screen::new(
+                    // The name of the output, or its id when the compositor gives none.
+                    info.name.clone().unwrap_or_else(|| format!("output-{}", info.id)),
+                    [f64::from(x), f64::from(y), lw, lh],
+                    (w, h),
+                    f64::from(info.scale_factor.max(1)),
+                    info.transform as u64,
+                    false,
+                    (mode.refresh_rate > 0).then_some(f64::from(mode.refresh_rate) / 1000.0),
+                ))
+            })
+            .collect()
+    }
+
+    /// Says what changed on the screens, in the same words as under GNOME and X11.
+    fn report_screens(&mut self) {
+        let now = self.desktop_screens();
+        let diff = wallora_desktop::screens::diff(&self.known, &now);
+        self.known = now;
+        for line in diff.lines() {
+            println!("screen: {line}");
         }
     }
 
@@ -338,37 +412,19 @@ impl LayerShellHandler for State {
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _serial: u32) {
-        let Some(gpu) = self.gpu else { return };
         let Some(i) = self.screens.iter().position(|s| &s.layer == layer) else { return };
         self.screens[i].logical = (configure.new_size.0.max(1), configure.new_size.1.max(1));
-        let (w, h) = self.pixel_size(&self.screens[i]);
-        let s = &mut self.screens[i];
-        if let Some(v) = &s.viewport {
-            v.set_destination(s.logical.0 as i32, s.logical.1 as i32);
-        }
-        let caps = s.surface.get_capabilities(gpu.adapter());
-        let Some(format) = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()) else { return };
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: w,
-            height: h,
-            // Several screens must not wait for each other's refresh one after the other.
-            present_mode: if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo },
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        s.surface.configure(gpu.device(), &config);
-        println!("screen {}×{} (logical {}×{}), present {:?}", w, h, s.logical.0, s.logical.1, config.present_mode);
-        s.config = Some(config);
+        self.configure_screen(i);
     }
 }
 
 impl CompositorHandler for State {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: wl_output::Transform) {
+        // The surface was turned: the buffer it takes is turned too, and its size follows.
+        let Some(i) = self.screens.iter().position(|s| s.layer.wl_surface() == surface) else { return };
+        self.configure_screen(i);
+    }
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -380,10 +436,18 @@ impl OutputHandler for State {
     }
     fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.add_screen(qh, output);
+        self.report_screens();
     }
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        // The output changed (its mode, its scale or its turn): the surface is configured
+        // again for the size it shows now.
+        let Some(i) = self.screens.iter().position(|s| s.output == output) else { return };
+        self.configure_screen(i);
+        self.report_screens();
+    }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.screens.retain(|s| s.output != output);
+        self.report_screens();
     }
 }
 
@@ -546,6 +610,7 @@ fn main() {
         playback: None,
         pause: !args.iter().any(|a| a == "--no-pause"),
         connectors: Vec::new(),
+        known: Vec::new(),
         drawn: 0,
         frame_ms: 0.0,
         paused_since: None,

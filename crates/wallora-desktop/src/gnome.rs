@@ -502,18 +502,23 @@ pub struct PointerSource {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// A `dbus-monitor` on `bus`, watching the extension's `Pointer` signals.
-fn spawn_monitor(bus: &str) -> Option<(std::process::Child, std::process::ChildStdout)> {
+/// A `dbus-monitor` on `bus`, watching the signals that match `rule`.
+fn spawn_monitor_for(bus: &str, rule: &str) -> Option<(std::process::Child, std::process::ChildStdout)> {
     let mut child = std::process::Command::new("dbus-monitor")
         .arg("--address")
         .arg(bus)
-        .arg("type='signal',interface='org.wallora.Shell',member='Pointer'")
+        .arg(rule)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
     let stdout = child.stdout.take()?;
     Some((child, stdout))
+}
+
+/// A `dbus-monitor` on `bus`, watching the extension's `Pointer` signals.
+fn spawn_monitor(bus: &str) -> Option<(std::process::Child, std::process::ChildStdout)> {
+    spawn_monitor_for(bus, POINTER_RULE)
 }
 
 /// The extension's owner on the bus: its signals are read only when it is GNOME Shell
@@ -648,6 +653,137 @@ impl PointerSource {
 }
 
 impl Drop for PointerSource {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(mut child) = self.child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The name mutter owns for its display configuration.
+const MUTTER_NAME: &str = "org.gnome.Mutter.DisplayConfig";
+
+/// The rule that watches mutter's `MonitorsChanged` signals.
+const MUTTER_RULE: &str = "type='signal',interface='org.gnome.Mutter.DisplayConfig',member='MonitorsChanged'";
+
+/// The rule that watches the extension's `Pointer` signals.
+const POINTER_RULE: &str = "type='signal',interface='org.wallora.Shell',member='Pointer'";
+
+/// The connection that owns mutter's name on the bus: only its signals are mutter's.
+struct Mutter {
+    /// The unique bus name of the owner.
+    name: Option<String>,
+    /// When the owner was looked up last: a signal from another connection looks it up
+    /// again, at most once every ten seconds, so that forged signals do not turn the
+    /// watcher into a spawner of `busctl`.
+    looked_up: Option<std::time::Instant>,
+}
+
+impl Mutter {
+    fn new() -> Self {
+        Self { name: None, looked_up: None }
+    }
+
+    /// Whether the signal sent by `sender` comes from mutter itself.
+    fn accepts(&mut self, bus: &str, sender: Option<&str>) -> bool {
+        if let (Some(name), Some(sender)) = (&self.name, sender)
+            && name == sender
+        {
+            return true;
+        }
+        // Another connection sends it: mutter may have restarted and taken a new name.
+        if self.looked_up.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+            return false;
+        }
+        self.looked_up = Some(std::time::Instant::now());
+        self.name = name_owner(bus, MUTTER_NAME);
+        matches!((&self.name, sender), (Some(name), Some(sender)) if name == sender)
+    }
+}
+
+/// Watches mutter's `MonitorsChanged` signal: mutter sends it when the screens change (one
+/// plugged in or out, a resolution, a scale or a turn). The screens are read again then,
+/// and not while nothing changes: nothing is polled, and the cost of the watcher is a
+/// blocked read on the signal's stream.
+pub struct MonitorSource {
+    /// How many signals were seen.
+    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The `dbus-monitor` child, replaced when its stream dies.
+    child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
+    /// Set when the source is dropped: the thread stops starting monitors.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl MonitorSource {
+    /// Starts watching; None when `dbus-monitor` is missing or the bus is unreachable.
+    pub fn start(bus: &str) -> Option<Self> {
+        let (child, stdout) = spawn_monitor_for(bus, MUTTER_RULE)?;
+        let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let child_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_version, thread_child, thread_stop) = (version.clone(), child_slot.clone(), stop.clone());
+        let mut addr = bus.to_owned();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let mut stdout = Some(stdout);
+            // Mutter's owner: only the signals it sends are its own.
+            let mut mutter = Mutter::new();
+            loop {
+                let Some(out) = stdout.take() else { break };
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if line.starts_with("signal ")
+                        && line.contains("interface=org.gnome.Mutter.DisplayConfig; member=MonitorsChanged")
+                        && mutter.accepts(&addr, sender_of(&line))
+                    {
+                        thread_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                // The stream ended: the shell (and mutter with it) restarted, or the monitor
+                // stopped. Start another one, or the screens are not followed any more.
+                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut next = spawn_monitor_for(&addr, MUTTER_RULE);
+                if next.is_none()
+                    && let Some(now) = crate::gnome::bus()
+                    && now != addr
+                {
+                    next = spawn_monitor_for(&now, MUTTER_RULE);
+                    if next.is_some() {
+                        addr = now;
+                    }
+                }
+                // Drop takes the child under the same lock, after setting `stop`: whoever holds
+                // the lock last sees it and kills the monitor, so none is ever left behind.
+                stdout = next.and_then(|(mut child, out)| {
+                    let mut slot = thread_child.lock().unwrap();
+                    if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        drop(slot);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                    *slot = Some(child);
+                    Some(out)
+                });
+            }
+        });
+        Some(Self { version, child: child_slot, stop })
+    }
+
+    /// How many times mutter said the screens changed.
+    pub fn version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for MonitorSource {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(mut child) = self.child.lock().unwrap().take() {

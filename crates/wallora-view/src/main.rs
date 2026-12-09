@@ -57,9 +57,22 @@ struct Win {
     gnome: Option<wallora_desktop::gnome::Screen>,
     /// Its screen's connector (`--gnome`).
     connector: Option<String>,
+    /// The screen this window is on: what tells it from the windows of the other screens.
+    key: ScreenKey,
     /// Resized since its last frame: drawn once more even while paused (GNOME resizes the
     /// windows to their screens after start, often behind maximized windows).
     stale: bool,
+}
+
+/// What tells a screen apart from the others: its connector under GNOME (the name the
+/// extension places the windows by), its position in the X server's coordinates elsewhere
+/// (the X11 screens have no connector).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ScreenKey {
+    /// The screen's connector (`DP-1`).
+    Connector(String),
+    /// The screen's position in the X server's coordinates.
+    Position(i32, i32),
 }
 
 struct Live {
@@ -101,6 +114,14 @@ struct Live {
     /// wallpaper took over, and this one must not give GNOME its picture any more.
     applied: Option<String>,
     screens: Vec<ScreenInfo>,
+    /// The screens of the desktop, and the watcher of their changes (mutter's signal under
+    /// GNOME, RandR's notifications under X11).
+    watcher: Option<wallora_desktop::screens::Watcher>,
+    /// The instance the surfaces are made of (the windows created later need it).
+    instance: &'static wgpu::Instance,
+    /// The moment the screens are looked at again: the compositor may say a screen
+    /// appeared before the reader knows it (winit learns of the new output later).
+    retry: Option<Instant>,
 }
 
 /// What to do with GNOME's still after a capture attempt.
@@ -181,6 +202,61 @@ fn connectors_for(monitors: &[Option<String>], screens: &[wallora_desktop::gnome
     out
 }
 
+/// A window and what draws into it: its surface, its renderer and the size it is drawn at.
+fn make_win(
+    gpu: &'static Gpu,
+    assets: &'static Assets,
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    connector: Option<String>,
+    key: ScreenKey,
+) -> Result<Win, String> {
+    let caps = surface.get_capabilities(gpu.adapter());
+    let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()).ok_or("no surface format")?;
+    // Several windows must not wait for the screen one after the other.
+    let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo };
+    let size = window.inner_size();
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: size.width.max(1),
+        height: size.height.max(1),
+        present_mode,
+        desired_maximum_frame_latency: 2,
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
+        color_space: wgpu::SurfaceColorSpace::Auto,
+    };
+    surface.configure(gpu.device(), &config);
+    println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
+    let mut renderer = Renderer::new(gpu, Some(assets));
+    renderer.enable_timing();
+    Ok(Win { window, surface, config, renderer, native: None, gnome: None, connector, key, stale: false })
+}
+
+/// A window for a screen that appeared: the window itself, its surface and what draws
+/// into it.
+fn new_window(
+    el: &ActiveEventLoop,
+    attrs: winit::window::WindowAttributes,
+    instance: &'static wgpu::Instance,
+    gpu: &'static Gpu,
+    assets: &'static Assets,
+    gnome_ext: bool,
+    key: ScreenKey,
+) -> Result<Win, String> {
+    let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+    if gnome_ext {
+        window.set_cursor_hittest(false).map_err(|e| format!("cannot make GNOME wallpaper ignore pointer input: {e}"))?;
+    }
+    let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+    let connector = match &key {
+        ScreenKey::Connector(connector) => Some(connector.clone()),
+        ScreenKey::Position(_, _) => None,
+    };
+    make_win(gpu, assets, window, surface, connector, key)
+}
+
 struct App {
     wp: Wallpaper,
     max_fps: f32,
@@ -196,10 +272,11 @@ struct App {
 }
 
 impl App {
-    fn window_attributes(&self, el: &ActiveEventLoop, screens: &[wallora_desktop::gnome::Screen]) -> Vec<winit::window::WindowAttributes> {
+    /// The windows the screens need, and the screen each one is for.
+    fn window_attributes(&self, el: &ActiveEventLoop, screens: &[wallora_desktop::gnome::Screen]) -> Vec<(ScreenKey, winit::window::WindowAttributes)> {
         let base = Window::default_attributes().with_title(format!("Wallora — {}", self.wp.title));
         if !self.desktop {
-            return vec![base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))];
+            return vec![(ScreenKey::Position(0, 0), base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0)))];
         }
         if self.gnome_ext {
             // Fullscreen on its screen; the extension keeps them minimized and shows their
@@ -225,14 +302,15 @@ impl App {
                         .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
                         .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
                     // This window provides a background texture, so it must not compete with fullscreen apps.
-                    Some(
+                    Some((
+                        ScreenKey::Connector(connector.clone()),
                         base.clone()
                             .with_title(format!("@wallora@{connector}"))
                             .with_decorations(false)
                             .with_inner_size(size)
                             .with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))))
                             .with_active(false),
-                    )
+                    ))
                 })
                 .collect();
         }
@@ -243,7 +321,7 @@ impl App {
                 let a = base.clone().with_decorations(false).with_resizable(false).with_position(m.position()).with_inner_size(m.size());
                 #[cfg(target_os = "linux")]
                 let a = a.with_x11_window_type(vec![WindowType::Desktop]);
-                a
+                (ScreenKey::Position(m.position().x, m.position().y), a)
             })
             .collect()
     }
@@ -260,42 +338,22 @@ impl App {
             Vec::new()
         };
         let mut made = Vec::new();
-        for attrs in self.window_attributes(el, &gnome_screens) {
+        for (key, attrs) in self.window_attributes(el, &gnome_screens) {
             let connector = attrs.title.strip_prefix("@wallora@").map(str::to_string);
             let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
             if self.gnome_ext {
                 window.set_cursor_hittest(false).map_err(|e| format!("cannot make GNOME wallpaper ignore pointer input: {e}"))?;
             }
             let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-            made.push((window, surface, connector));
+            made.push((window, surface, connector, key));
         }
         let first = made.first().ok_or("no screen")?;
         println!("[{:.2} s] windows created", since_start());
         let gpu: &'static Gpu = Box::leak(Box::new(Gpu::with_instance(instance, Some(&first.1))?));
         println!("[{:.2} s] GPU ready", since_start());
         let mut wins = Vec::new();
-        for (window, surface, connector) in made {
-            let caps = surface.get_capabilities(gpu.adapter());
-            let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied()).ok_or("no surface format")?;
-            // Several windows must not wait for the screen one after the other.
-            let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo };
-            let size = window.inner_size();
-            let config = wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format,
-                width: size.width.max(1),
-                height: size.height.max(1),
-                present_mode,
-                desired_maximum_frame_latency: 2,
-                alpha_mode: caps.alpha_modes[0],
-                view_formats: vec![],
-                color_space: wgpu::SurfaceColorSpace::Auto,
-            };
-            surface.configure(gpu.device(), &config);
-            println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
-            let mut renderer = Renderer::new(gpu, Some(self.wp.assets));
-            renderer.enable_timing();
-            wins.push(Win { window, surface, config, renderer, native: None, gnome: None, connector, stale: false });
+        for (window, surface, connector, key) in made {
+            wins.push(make_win(gpu, self.wp.assets, window, surface, connector, key)?);
         }
         // Screens in X11 coordinates, for the playback rules and the true pixel sizes.
         let rects: Vec<wallora_desktop::Rect> = wins
@@ -376,6 +434,16 @@ impl App {
                 }
             }).collect();
         }
+        // The screens of the desktop, and the watcher of their changes: mutter's signal
+        // under GNOME, RandR's notifications under X11. Without them the screens are read
+        // again when a window is resized, as before.
+        let watcher = if self.gnome_ext {
+            wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::screens::Watcher::gnome(&b))
+        } else if self.desktop {
+            wallora_desktop::screens::Watcher::x11(None)
+        } else {
+            None
+        };
         Ok(Live {
             wins,
             screens,
@@ -402,7 +470,77 @@ impl App {
             picture_tries: 0,
             frame: wallora_desktop::marker::Frame::new(),
             applied: wallora_desktop::applied_wallpaper(),
+            watcher,
+            instance,
+            retry: None,
         })
+    }
+
+    /// Follows the screens: a screen plugged in gets its window, a screen unplugged loses
+    /// it, and the screens that changed are looked at again. A window that cannot be made
+    /// leaves the reader on the other screens.
+    fn follow_screens(&mut self, el: &ActiveEventLoop) {
+        if !self.desktop {
+            return;
+        }
+        let diff = self.live.as_mut().and_then(|l| l.watcher.as_mut()).and_then(|w| w.poll());
+        let Some(l) = self.live.as_ref() else { return };
+        // The compositor may say a screen appeared before the reader knows it (winit
+        // learns of the new output a little later): the screens are looked at again then.
+        let retry = l.retry.is_some_and(|at| Instant::now() >= at);
+        if diff.is_none() && !retry {
+            return;
+        }
+        for line in diff.iter().flat_map(|d| d.lines()) {
+            println!("screen: {line}");
+        }
+        // GNOME's own list of the screens, read again: the windows follow it.
+        let screens = if self.gnome_ext {
+            wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let wanted = self.window_attributes(el, &screens);
+        let gnome_ext = self.gnome_ext;
+        let assets = self.wp.assets;
+        let Some(l) = self.live.as_mut() else { return };
+        let (instance, gpu) = (l.instance, l.gpu);
+        // The windows of the screens that are still there keep their place.
+        let mut wins: Vec<Option<Win>> = l.wins.drain(..).map(Some).collect();
+        let mut taken = vec![false; wins.len()];
+        let mut kept: Vec<Win> = Vec::new();
+        for (key, attrs) in wanted {
+            match wins.iter().enumerate().find(|(i, w)| !taken[*i] && w.as_ref().is_some_and(|w| w.key == key)) {
+                Some((i, _)) => {
+                    taken[i] = true;
+                    if let Some(w) = wins[i].take() {
+                        kept.push(w);
+                    }
+                }
+                None => {
+                    // A screen that appeared: it gets its window.
+                    match new_window(el, attrs, instance, gpu, assets, gnome_ext, key.clone()) {
+                        Ok(mut win) => {
+                            if let ScreenKey::Connector(connector) = &key {
+                                win.gnome = screens.iter().find(|s| &s.connector == connector).cloned();
+                            }
+                            kept.push(win);
+                        }
+                        Err(e) => eprintln!("no window for the screen: {e}"),
+                    }
+                }
+            }
+        }
+        // The windows of the screens that went away are closed.
+        l.wins = kept;
+        let reported: Vec<ScreenInfo> = l.wins.iter().filter_map(|w| w.gnome.as_ref().map(ScreenInfo::from_gnome)).collect();
+        if !reported.is_empty() {
+            l.screens = reported;
+        }
+        // A screen the reader does not know yet (the compositor has not announced it):
+        // the screens are looked at again in a moment.
+        let expected = l.watcher.as_ref().map(|w| w.screens().len()).unwrap_or(0);
+        l.retry = (l.wins.len() < expected).then(|| Instant::now() + Duration::from_millis(500));
     }
 
     fn draw(&mut self) {
@@ -773,6 +911,8 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
+        // The screens are followed: a screen plugged in gets its window.
+        self.follow_screens(el);
         let Some(last) = self.live.as_ref().map(|l| l.last) else { return };
         // Next frame at the wanted rate.
         let next = last + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0));

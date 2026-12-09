@@ -18,8 +18,10 @@
 pub mod gnome;
 pub mod marker;
 pub mod niri;
+pub mod screens;
 pub mod session;
 pub mod settings;
+pub mod x11;
 
 pub use settings::{Action, AppRule, Condition, PostProcessing, Settings};
 
@@ -295,7 +297,7 @@ impl X11Windows {
 /// Xwayland under GNOME (inside a container) may listen only on the Linux abstract socket
 /// `@/tmp/.X11-unix/X<n>`, which x11rb does not try by itself.
 #[cfg(target_os = "linux")]
-fn connect_abstract(display: &str) -> Option<(x11rb::rust_connection::RustConnection, usize)> {
+pub(crate) fn connect_abstract(display: &str) -> Option<(x11rb::rust_connection::RustConnection, usize)> {
     use std::os::linux::net::SocketAddrExt;
     use x11rb::rust_connection::{DefaultStream, RustConnection};
     let rest = display.strip_prefix(':')?;
@@ -310,7 +312,7 @@ fn connect_abstract(display: &str) -> Option<(x11rb::rust_connection::RustConnec
 }
 
 #[cfg(not(target_os = "linux"))]
-fn connect_abstract(_display: &str) -> Option<(x11rb::rust_connection::RustConnection, usize)> {
+pub(crate) fn connect_abstract(_display: &str) -> Option<(x11rb::rust_connection::RustConnection, usize)> {
     None
 }
 

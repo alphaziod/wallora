@@ -18,6 +18,12 @@ pub struct Fake {
 impl Fake {
     /// Starts the fake and waits for it to own its names.
     pub fn start(names: &[&str], state: &str) -> Self {
+        Self::start_with(names, state, None)
+    }
+
+    /// The fake, owning `names`, answering `state`, and answering mutter's
+    /// `GetCurrentState` with the file `current` (when the test gave one).
+    pub fn start_with(names: &[&str], state: &str, current: Option<&std::path::Path>) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("wallora-fake-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).expect("the fake's folder");
@@ -27,6 +33,7 @@ impl Fake {
             .arg(&script)
             .env("WALLORA_FAKE_NAMES", names.join(","))
             .env("WALLORA_FAKE_STATE", state)
+            .env("WALLORA_FAKE_CURRENT", current.map(|p| p.display().to_string()).unwrap_or_default())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -38,8 +45,9 @@ impl Fake {
         Self { child }
     }
 
-    /// Sends a signal to the fake: the line is the payload of a `Pointer` signal, and a
-    /// line starting with `!Member ` names another member.
+    /// Sends a signal to the fake: the line is the payload of a `Pointer` signal, a line
+    /// starting with `!Member ` names another member of the extension's interface, and a
+    /// line starting with `@` names a signal of mutter's display configuration.
     pub fn send(&mut self, payload: &str) {
         let mut stdin = self.child.stdin.take().expect("the fake's input");
         stdin.write_all(format!("{payload}\n").as_bytes()).expect("the fake's input");
