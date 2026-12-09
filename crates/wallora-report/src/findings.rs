@@ -132,7 +132,7 @@ pub(crate) fn findings(report: &Value) -> Vec<String> {
     if undrawn_models > 0 {
         out.push(format!("{undrawn_models} model object(s): 3D models in flat (orthographic) scenes are not drawn yet."));
     } else if counts["model"].as_u64().is_some_and(|n| n > 0) {
-        out.push("3D scene: models, directional lights and HDR bloom are drawn; shadows, point and spot lights, and particles or images placed in 3D are not yet.".into());
+        out.push("3D scene: support is partial (models, lights, shadows, particles in 3D) and was written without a real 3D wallpaper to check it, so the camera, lights or materials may be off. This report is exactly what helps make it work.".into());
     }
 
     // Engine problems.

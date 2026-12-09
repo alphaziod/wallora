@@ -66,9 +66,12 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 
 ---
 
-> **État : début de développement.** Beaucoup de scènes fonctionnent déjà ; il manque encore
-> des fonctions (scènes 3D, maillages créés par script, sons des scènes) : voir l'encadré ci-dessus
-> pour signaler ce qui s'affiche mal. Pas encore empaqueté.
+> **État : alpha (V0.01a).** Beaucoup de scènes fonctionnent déjà. **Les scènes 3D ne peuvent pas
+> encore fonctionner à 100 %** : les modèles, les lumières, les ombres et les particules en 3D sont
+> dessinés, mais ils ont été écrits sans vrai fond 3D pour les vérifier, donc la caméra, les
+> lumières ou les matériaux peuvent être faux. **Les signalements de fonds 3D sont les bienvenus** :
+> chacun montre ce que le vrai moteur attend. Il manque encore les maillages créés par script et
+> les sons des scènes. Voir l'encadré ci-dessus pour signaler ce qui s'affiche mal.
 
 ## Fonctions
 

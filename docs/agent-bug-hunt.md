@@ -116,7 +116,8 @@ for name, off, size in entries:
 | `script error … Unexpected token` | Often a typo in the author's script (`}}}`): Wallpaper Engine refuses it too | `script_errors` | Not a Wallora bug if the source is broken |
 | Fire or heat-haze particles nearly invisible on a dark background | Refracting particles multiply the background (as the engine does) | `gpu.rs` `fs_refract_add` | Expected |
 | "scene sound not played" | Scene sounds are not played yet | `layers.rs` | Missing feature |
-| Meshes made by scripts, 3D scenes | Not supported yet | — | Missing feature |
+| 3D scene (perspective camera, models, lights) looks wrong: camera too close or far, wrong lighting, missing shadow, flat or black material | Partial support written without a real 3D wallpaper to check it: camera placement, light key names (`radius`, `exponent`, `innerangle`, `outerangle`), the axis a directional light shines along (`WALLORA_LIGHT_AXIS=+z/-y/…` to try others), normal maps (`NORMALMAP=1` renders ambient only), `MDLV0013` models refused | `scene3d.rs` `build`, `gpu.rs` `draw_scene3d` | Open: every 3D report helps. Quote the camera and light objects of `scene.json` with their raw keys, and the model tags |
+| Meshes made by scripts | Not supported yet | — | Missing feature |
 
 ## The report to write (paste-ready, under 40 lines)
 

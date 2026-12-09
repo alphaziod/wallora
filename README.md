@@ -65,9 +65,11 @@ report as in step 3, **with your screenshot**.
 
 ---
 
-> **Status: early development.** Many scenes already play; some features are still missing
-> (3D scenes, script-generated meshes, scene sounds): see the box above to report what
-> shows badly. Not packaged yet.
+> **Status: alpha (V0.01a).** Many scenes already play. **3D scenes cannot work 100 % yet**:
+> models, lights, shadows and particles in 3D are drawn, but they were written without a real 3D
+> wallpaper to check them against, so the camera, the lights or the materials may be off. **Reports
+> of 3D wallpapers are especially welcome**: each one shows what the real engine expects. Still
+> missing: script-generated meshes and scene sounds. See the box above to report what shows badly.
 
 ## Features
 
