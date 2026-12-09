@@ -130,6 +130,10 @@ struct Live {
     pointer_last: wallora_desktop::gnome::PointerState,
     /// Whether the extension's first pointer signal arrived (told once in the log).
     pointer_seen: bool,
+    /// On an X11 desktop: the windows let the clicks through to the desktop, and the pointer is
+    /// read from the X server.
+    x11_input: Option<wallora_desktop::x11_input::X11Input>,
+    x11_last: wallora_desktop::x11_input::X11Pointer,
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
     /// The screens the playback rules were started with, by connector (GNOME with the
@@ -474,6 +478,25 @@ impl App {
         } else {
             None
         };
+        // On an X11 desktop (Openbox, other window managers), a window that takes the clicks
+        // keeps them from the desktop below: Openbox's menu no longer opened on a right click.
+        // The windows let every click through and the pointer is read from the X server.
+        let x11_input = if self.desktop && !self.gnome_ext && wallora_desktop::session::display_server() == Some("X11") {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let ids: Vec<u32> = wins
+                .iter()
+                .filter_map(|w| match w.window.window_handle().ok()?.as_raw() {
+                    RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+                    RawWindowHandle::Xcb(h) => Some(h.window.get()),
+                    _ => None,
+                })
+                .collect();
+            let input = wallora_desktop::x11_input::X11Input::start(&ids);
+            println!("{}", if input.is_some() { "cursor: clicks go through to the desktop, the pointer is read from the X server" } else { "cursor: no SHAPE extension, the wallpaper windows keep the clicks" });
+            input
+        } else {
+            None
+        };
         let host = host_for(&self.wp).unwrap_or_else(|error| {
             eprintln!("scripts not started: {error}");
             self.diagnostic.scripts(&[error]);
@@ -537,6 +560,8 @@ impl App {
             pointer,
             pointer_last: Default::default(),
             pointer_seen: false,
+            x11_input,
+            x11_last: Default::default(),
             playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors.clone())),
             playback_screens: connectors,
             paused_since: None,
@@ -662,6 +687,21 @@ impl App {
                     println!("cursor: the GNOME extension feeds the pointer");
                 }
             }
+        }
+        // On an X11 desktop: the pointer as the X server has it, on the window it is over.
+        if let Some(input) = &l.x11_input
+            && let Some(state) = input.state()
+            && state != l.x11_last
+        {
+            l.x11_last = state;
+            l.left = state.left;
+            l.right = state.right;
+            l.cursor = l.wins.iter().find_map(|w| {
+                let at = w.window.inner_position().ok()?;
+                let (x, y) = (state.position[0] - at.x, state.position[1] - at.y);
+                let inside = x >= 0 && y >= 0 && (x as u32) < w.config.width && (y as u32) < w.config.height;
+                inside.then(|| (w.window.id(), [x as f32, y as f32]))
+            });
         }
         // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
         // The first second is always drawn, so a wallpaper started behind maximized windows

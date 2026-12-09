@@ -25,6 +25,7 @@ pub mod screens;
 pub mod session;
 pub mod settings;
 pub mod x11;
+pub mod x11_input;
 
 pub use settings::{Action, AppRule, Condition, PostProcessing, Settings};
 

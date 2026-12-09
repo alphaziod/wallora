@@ -10,10 +10,16 @@ pub fn display_server() -> Option<&'static str> {
     match std::env::var("XDG_SESSION_TYPE").as_deref() {
         Ok("wayland") => Some("Wayland"),
         Ok("x11") => Some("X11"),
-        _ if std::env::var_os("WAYLAND_DISPLAY").is_some() => Some("Wayland"),
-        _ if std::env::var_os("DISPLAY").is_some() => Some("X11"),
+        // An empty variable is no display: Wallora's own launcher starts the X11 player with
+        // `WAYLAND_DISPLAY=` (so that it talks X11), and the player took that for Wayland.
+        _ if set("WAYLAND_DISPLAY") => Some("Wayland"),
+        _ if set("DISPLAY") => Some("X11"),
         _ => None,
     }
+}
+
+fn set(key: &str) -> bool {
+    std::env::var_os(key).is_some_and(|v| !v.is_empty())
 }
 
 pub fn desktop_name() -> Option<&'static str> {
@@ -58,7 +64,7 @@ fn known_desktop(name: &str) -> Option<&'static str> {
 fn wayland_desktop() -> Option<&'static str> {
     // When the declaration is missing, identify the process serving this client socket.
     // Looking for compositor process names globally would misidentify nested sessions.
-    let socket = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY")?);
+    let socket = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").filter(|v| !v.is_empty())?);
     let path = if socket.is_absolute() {
         socket
     } else {
