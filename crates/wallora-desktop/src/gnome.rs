@@ -21,13 +21,61 @@ pub fn shell_pid() -> Option<u32> {
     })
 }
 
+/// The bus name the Wallora extension owns.
+const EXTENSION_NAME: &str = "org.wallora.Shell";
+
+/// The bus name GNOME Shell owns on the session bus.
+const SHELL_NAME: &str = "org.gnome.Shell";
+
 /// The process that owns `org.gnome.Shell` on a session bus.
 fn shell_pid_on_bus(bus: Option<&str>) -> Option<u32> {
-    let answer = busctl(
-        bus?,
-        &["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", "org.gnome.Shell"],
-    )?;
+    owner_pid(bus?, SHELL_NAME)
+}
+
+/// The unique bus name of the connection that owns `name` on `bus`.
+fn name_owner(bus: &str, name: &str) -> Option<String> {
+    let v = busctl(bus, &["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", name])?;
+    Some(v["data"].get(0)?.as_str()?.to_string())
+}
+
+/// The process that owns `name` on `bus`, as the bus itself reports it: a well-known name
+/// and a unique one are both taken, and the pid is the one of the bus's own namespace, so
+/// the owners of two names of the same bus can be compared.
+fn owner_pid(bus: &str, name: &str) -> Option<u32> {
+    let answer = busctl(bus, &["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", name])?;
     answer["data"].get(0)?.as_u64().and_then(|p| u32::try_from(p).ok())
+}
+
+/// Whether the extension's name is held by the shell: both names must belong to the same
+/// process, for the extension lives inside GNOME Shell.
+fn held_by_shell(shell: Option<u32>, owner: Option<u32>) -> bool {
+    matches!((shell, owner), (Some(shell), Some(owner)) if shell == owner)
+}
+
+/// Whether the extension's name on `bus` is held by GNOME Shell itself: the extension runs
+/// inside the shell, so the shell's process holds the name, and another process of the
+/// session could take it first and forge the state and the pointer.
+fn extension_is_trusted(bus: &str) -> bool {
+    held_by_shell(owner_pid(bus, SHELL_NAME), owner_pid(bus, EXTENSION_NAME))
+}
+
+/// Whether the extension's name on `bus` is held by another process than the shell: it took
+/// the name first and would forge the state and the pointer.
+fn impostor_holds(bus: &str) -> bool {
+    match (owner_pid(bus, SHELL_NAME), owner_pid(bus, EXTENSION_NAME)) {
+        (Some(shell), Some(owner)) => shell != owner,
+        // No shell on this bus: the name belongs to somebody else.
+        (None, Some(_)) => true,
+        // No owner: the extension is not loaded (it may load later).
+        (_, None) => false,
+    }
+}
+
+/// The unique bus name of the connection that holds the extension's name, when that
+/// connection is GNOME Shell: only the signals it sends are the extension's own.
+fn trusted_owner(bus: &str) -> Option<String> {
+    let owner = name_owner(bus, EXTENSION_NAME)?;
+    held_by_shell(owner_pid(bus, SHELL_NAME), owner_pid(bus, &owner)).then_some(owner)
 }
 
 /// Seconds since GNOME Shell started (its `/proc/<pid>/stat` start time against the system
@@ -117,6 +165,11 @@ pub fn xwayland() -> Option<(String, PathBuf)> {
 /// Whether the Wallora extension running hands the desktop from one Wallora window to the
 /// next (newer versions): then a new wallpaper can start before the old one stops.
 pub fn extension_relays(bus: &str) -> bool {
+    // The state of another process than the shell would be forged: a false `relay` makes
+    // two systemd units draw the same wallpaper.
+    if !extension_is_trusted(bus) {
+        return false;
+    }
     busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])
         .and_then(|v| serde_json::from_str::<Value>(v["data"].get(0)?.as_str()?).ok())
         .is_some_and(|s| s["relay"].as_bool() == Some(true))
@@ -202,6 +255,11 @@ pub struct ShellClone {
 /// screens to read it against; they are read again when the extension reports a monitor
 /// they do not know.
 pub fn shell_windows(bus: &str, known: &mut Vec<Screen>) -> Option<ShellState> {
+    // The state of another process than the shell would be forged: false windows would
+    // pause the wallpaper or let it run when it must stop.
+    if !extension_is_trusted(bus) {
+        return None;
+    }
     let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
     let state: Value = serde_json::from_str(v["data"].get(0)?.as_str()?).ok()?;
     parse_shell_state_with(&state, known, || screens(bus))
@@ -417,6 +475,10 @@ pub fn pointer_on_screen(screens: &[Screen], x: f64, y: f64) -> Option<(usize, [
 /// windows never learn where the cursor is, and a player can say why. The shell keeps the
 /// extension it loaded at login, so this stays false until the next one after an update.
 pub fn extension_feeds_pointer(bus: &str) -> bool {
+    // The state of another process than the shell would be forged.
+    if !extension_is_trusted(bus) {
+        return false;
+    }
     busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])
         .and_then(|v| serde_json::from_str::<Value>(v["data"].get(0)?.as_str()?).ok())
         .is_some_and(|s| reports_pointer(&s))
@@ -454,9 +516,56 @@ fn spawn_monitor(bus: &str) -> Option<(std::process::Child, std::process::ChildS
     Some((child, stdout))
 }
 
+/// The extension's owner on the bus: its signals are read only when it is GNOME Shell
+/// itself, for another process of the session can send the same ones and move the pointer
+/// of the wallpaper.
+struct Owner {
+    /// The unique bus name of the owner.
+    name: Option<String>,
+    /// When the owner was looked up last: a signal from another connection looks it up
+    /// again, at most once a second, so that forged signals do not turn the watcher into a
+    /// spawner of `busctl`.
+    looked_up: Option<std::time::Instant>,
+}
+
+impl Owner {
+    fn new() -> Self {
+        Self { name: None, looked_up: None }
+    }
+
+    /// Whether the signal sent by `sender` comes from the extension itself.
+    fn accepts(&mut self, bus: &str, sender: Option<&str>) -> bool {
+        if let (Some(name), Some(sender)) = (&self.name, sender)
+            && name == sender
+        {
+            return true;
+        }
+        // Another connection sends it: the shell may have restarted and taken a new name.
+        if self.looked_up.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
+            return false;
+        }
+        self.looked_up = Some(std::time::Instant::now());
+        self.name = trusted_owner(bus);
+        matches!((&self.name, sender), (Some(name), Some(sender)) if name == sender)
+    }
+}
+
+/// The sender of a signal, as `dbus-monitor` prints it (`sender=:1.42`).
+fn sender_of(line: &str) -> Option<&str> {
+    let (_, tail) = line.split_once(" sender=")?;
+    let end = tail.find(char::is_whitespace)?;
+    Some(&tail[..end])
+}
+
 impl PointerSource {
-    /// Starts watching; None when `dbus-monitor` is missing or the bus unreachable.
+    /// Starts watching; None when `dbus-monitor` is missing, the bus unreachable, or the
+    /// extension's name is held by another process than the shell.
     pub fn start(bus: &str) -> Option<Self> {
+        // The name held by another process of the session: that one would forge the pointer,
+        // so the extension counts as absent and nothing is watched.
+        if impostor_holds(bus) {
+            return None;
+        }
         let (child, stdout) = spawn_monitor(bus)?;
         let state = std::sync::Arc::new(std::sync::Mutex::new(PointerState::default()));
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -468,6 +577,8 @@ impl PointerSource {
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
             let mut stdout = Some(stdout);
+            // The extension's owner: only the signals it sends are its own.
+            let mut owner = Owner::new();
             loop {
                 let Some(out) = stdout.take() else { break };
             // The header line names the member; the payload is the next line, one quoted
@@ -482,7 +593,9 @@ impl PointerSource {
                             thread_seen.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     } else {
-                        wanted = line.starts_with("signal ") && line.contains("interface=org.wallora.Shell; member=Pointer");
+                        wanted = line.starts_with("signal ")
+                            && line.contains("interface=org.wallora.Shell; member=Pointer")
+                            && owner.accepts(&addr, sender_of(&line));
                     }
                 }
                 // The stream ended: a shell restart took the bus down, or the monitor stopped.
@@ -589,6 +702,40 @@ mod tests {
         let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else { return };
         let Some(pid) = shell_pid_on_bus(Some(&bus)) else { return };
         assert_eq!(std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim(), "gnome-shell");
+    }
+
+    #[test]
+    fn the_extension_belongs_to_the_shell() {
+        // The extension lives inside GNOME Shell: both names belong to the same process.
+        assert!(held_by_shell(Some(42), Some(42)));
+        // Another process of the session took the name first: its state and its pointer are
+        // forged, and must not be read.
+        assert!(!held_by_shell(Some(42), Some(43)));
+        // No shell on the bus, or no owner for the name: the extension is not there.
+        assert!(!held_by_shell(None, Some(42)));
+        assert!(!held_by_shell(Some(42), None));
+        assert!(!held_by_shell(None, None));
+    }
+
+    #[test]
+    fn the_extension_of_the_session_belongs_to_the_shell() {
+        // On a session with GNOME and the extension loaded, the name is the shell's: the
+        // client keeps reading its state and its pointer.
+        let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else { return };
+        let Some(shell) = owner_pid(&bus, SHELL_NAME) else { return };
+        let Some(owner) = owner_pid(&bus, EXTENSION_NAME) else { return };
+        assert_eq!(shell, owner, "the extension's name is not the shell's");
+    }
+
+    #[test]
+    fn the_sender_of_a_signal_is_read() {
+        // The header `dbus-monitor` prints for the extension's signal.
+        assert_eq!(sender_of("signal time=1.0 sender=:1.42 -> destination=(null destination) serial=4 path=/org/wallora/Shell; interface=org.wallora.Shell; member=Pointer"), Some(":1.42"));
+        // Another signal of the bus, sent by the bus itself.
+        assert_eq!(sender_of("signal time=1.0 sender=org.freedesktop.DBus -> destination=:1.1 serial=2 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired"), Some("org.freedesktop.DBus"));
+        // No sender at all: nothing can be told of it.
+        assert_eq!(sender_of("member=Pointer"), None);
+        assert_eq!(sender_of(""), None);
     }
 
     #[test]
