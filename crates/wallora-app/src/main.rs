@@ -70,8 +70,9 @@ flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-bar { padding: 8px 14px; background: #0c0d10; border-top: 1px solid #1f2126; }
 .wallora-inspector-thumb { border-radius: 6px; background: #08090b; }
 .wallora-panel { padding: 22px; border-radius: 12px; background: #131418; border: 1px solid #1f2126; }
-.wallora-monitor { border: 2px solid currentColor; border-radius: 3px; font-size: 10px; font-weight: 700; padding: 0; min-width: 0; min-height: 0; }
-.wallora-screens togglebutton { padding: 4px 10px; }
+.wallora-monitor { border: 2px solid currentColor; border-radius: 3px; font-size: 9px; font-weight: 700; padding: 0; min-width: 0; min-height: 0; }
+.wallora-screens { padding-bottom: 8px; border-bottom: 1px solid #1f2126; }
+.wallora-screens togglebutton { padding: 2px 10px; min-height: 28px; }
 .wallora-tabs { font-weight: 600; }
 .wallora-filters { background: #0f1013; border-right: 1px solid #1f2126; }
 .wallora-filter-title { font-weight: 650; }

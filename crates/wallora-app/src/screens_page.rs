@@ -557,10 +557,11 @@ impl Inner {
 
 /// A screen's button: a small screen with its number, in its own proportions, and its name.
 fn screen_glyph(number: usize, screen: &Screen) -> gtk::Widget {
+    // Small enough for the button's height: a vertical screen must not make it taller.
     let (w, h) = match screen.orientation {
-        Orientation::Portrait => (14, 22),
-        Orientation::Square => (18, 18),
-        Orientation::Landscape => (26, 16),
+        Orientation::Portrait => (12, 18),
+        Orientation::Square => (16, 16),
+        Orientation::Landscape => (22, 14),
     };
     let shape = gtk::Label::builder().label(number.to_string()).width_request(w).height_request(h).valign(gtk::Align::Center).css_classes(["wallora-monitor"]).build();
     let row = gtk::Box::builder().spacing(6).build();
