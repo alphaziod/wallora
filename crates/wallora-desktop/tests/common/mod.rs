@@ -24,24 +24,47 @@ impl Fake {
     /// The fake, owning `names`, answering `state`, and answering mutter's
     /// `GetCurrentState` with the file `current` (when the test gave one).
     pub fn start_with(names: &[&str], state: &str, current: Option<&std::path::Path>) -> Self {
+        Self::spawn(names, state, current, &[], true)
+    }
+
+    /// The fake that gives `name` up when it is asked for its state, and answers only
+    /// once another connection owns the name: the name changes hands while the answer is read.
+    #[allow(dead_code)] // one test binary uses it; the others include this module too
+    pub fn start_handing_over(names: &[&str], state: &str, name: &str) -> Self {
+        Self::spawn(names, state, None, &[("WALLORA_FAKE_HAND_OVER", name)], true)
+    }
+
+    /// The fake that takes its names as soon as they are free, without the caller waiting for
+    /// it: an impostor waiting for the shell to give the name up.
+    #[allow(dead_code)] // one test binary uses it; the others include this module too
+    pub fn start_waiting(names: &[&str], state: &str) -> Self {
+        Self::spawn(names, state, None, &[("WALLORA_FAKE_WAIT_NAME", "1")], false)
+    }
+
+    /// The fake itself: `env` is added to its own, and it says when its names are taken
+    /// unless the caller does not wait for it.
+    fn spawn(names: &[&str], state: &str, current: Option<&std::path::Path>, env: &[(&str, &str)], wait_ready: bool) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("wallora-fake-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).expect("the fake's folder");
         let script = dir.join("fake_shell.py");
         std::fs::write(&script, FAKE).expect("the fake's script");
-        let mut child = Command::new("python3")
+        let mut command = Command::new("python3");
+        command
             .arg(&script)
             .env("WALLORA_FAKE_NAMES", names.join(","))
             .env("WALLORA_FAKE_STATE", state)
-            .env("WALLORA_FAKE_CURRENT", current.map(|p| p.display().to_string()).unwrap_or_default())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("python3");
-        // The names are taken when the fake's loop runs: it says so.
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().expect("the fake's answer")).read_line(&mut ready).expect("the fake's answer");
-        assert!(ready.contains("ready"), "the fake did not take its names: {ready}");
+            .env("WALLORA_FAKE_CURRENT", current.map(|p| p.display().to_string()).unwrap_or_default());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3");
+        if wait_ready {
+            // The names are taken when the fake's loop runs: it says so.
+            let mut ready = String::new();
+            BufReader::new(child.stdout.take().expect("the fake's answer")).read_line(&mut ready).expect("the fake's answer");
+            assert!(ready.contains("ready"), "the fake did not take its names: {ready}");
+        }
         Self { child }
     }
 

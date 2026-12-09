@@ -49,7 +49,13 @@ fn only_the_shell_state_and_pointer_are_read() {
         return;
     }
     let exe = std::env::current_exe().unwrap();
-    for test in ["inner_the_shell_state_is_read", "inner_the_shell_pointer_is_relayed", "inner_another_process_state_is_refused", "inner_another_process_signal_is_refused"] {
+    for test in [
+        "inner_the_shell_state_is_read",
+        "inner_the_shell_pointer_is_relayed",
+        "inner_another_process_state_is_refused",
+        "inner_another_process_signal_is_refused",
+        "inner_a_state_read_while_the_name_changed_hands_is_refused",
+    ] {
         let status = Command::new("dbus-run-session")
             .arg("--")
             .arg(&exe)
@@ -115,6 +121,26 @@ fn inner_another_process_state_is_refused() {
     assert!(!gnome::extension_relays(&bus), "the impostor's relay was believed");
     assert!(!gnome::extension_feeds_pointer(&bus), "the impostor's pointer was believed");
     assert!(PointerSource::start(&bus).is_none(), "the pointer relay was started for the impostor");
+}
+
+/// The name changes hands while the state is read (the shell gives it up, another process
+/// takes it): the answer that was coming must be thrown away.
+#[test]
+fn inner_a_state_read_while_the_name_changed_hands_is_refused() {
+    if !inner() {
+        println!("skipped: only run on the private bus (through the outer test)");
+        return;
+    }
+    let bus = private_bus();
+    // The shell owns the name when the client checks it, and gives it up when the state is
+    // asked for; the impostor takes it, and only then does the shell answer.
+    let _shell = Fake::start_handing_over(&["org.gnome.Shell", "org.wallora.Shell"], STATE, "org.wallora.Shell");
+    let _impostor = Fake::start_waiting(&["org.wallora.Shell"], FORGED);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut known = Vec::new();
+    assert!(gnome::shell_windows(&bus, &mut known).is_none(), "a state read while the name changed hands was believed");
+    assert!(!gnome::extension_relays(&bus), "a relay read while the name changed hands was believed");
+    assert!(!gnome::extension_feeds_pointer(&bus), "a pointer read while the name changed hands was believed");
 }
 
 /// The name is the shell's, but another process sends the signal: it must not be relayed.

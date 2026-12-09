@@ -45,6 +45,13 @@ XML = """
 
 STATE = os.environ.get("WALLORA_FAKE_STATE", "{}")
 
+# The name this fake gives up when it is asked for its state: the answer is held back until
+# another connection owns the name, so the name changes hands while the answer is read.
+HAND_OVER = os.environ.get("WALLORA_FAKE_HAND_OVER", "")
+
+# The names are taken again as soon as they are free (an impostor waiting for its turn).
+RETRY = os.environ.get("WALLORA_FAKE_WAIT_NAME", "")
+
 # The state mutter's GetCurrentState answers. It is changed while the fake runs.
 CURRENT = {"monitors": [], "logical": [], "properties": {}}
 
@@ -97,8 +104,35 @@ def current_state():
     return CURRENT
 
 
+def other_owner(connection, name):
+    """The connection that owns name, when it is not this one."""
+    try:
+        answer = connection.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+            GLib.Variant("(s)", (name,)), GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE, 2000, None)
+    except GLib.Error:
+        return None
+    owner = answer.unpack()[0]
+    return owner if owner != connection.get_unique_name() else None
+
+
 def on_call(connection, sender, path, interface, method, parameters, invocation):
     if method == "GetState":
+        if HAND_OVER:
+            # The name changes hands while the answer is on its way: the client must throw
+            # this answer away, whatever it says.
+            connection.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName",
+                GLib.Variant("(s)", (HAND_OVER,)), GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 2000, None)
+
+            def answer_when_taken():
+                if other_owner(connection, HAND_OVER) is None:
+                    return True
+                invocation.return_value(GLib.Variant("(s)", (STATE,)))
+                return False
+
+            GLib.timeout_add(20, answer_when_taken)
+            return
         invocation.return_value(GLib.Variant("(s)", (STATE,)))
     elif method == "GetCurrentState":
         invocation.return_value(build_state(current_state()))
@@ -146,11 +180,18 @@ left = len(names)
 def acquired(connection, name):
     global left
     left -= 1
-    if left == 0:
+    if left <= 0:
         say("ready")
 
 
 def lost(connection, name):
+    if HAND_OVER:
+        # The name was given up on purpose: the fake stays, it still answers.
+        return
+    if RETRY:
+        # The name is taken by somebody else for now: try again shortly.
+        GLib.timeout_add(50, lambda: (Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, acquired, lost), False)[1])
+        return
     GLib.MainLoop().quit()
 
 

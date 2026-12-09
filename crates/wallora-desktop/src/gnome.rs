@@ -52,11 +52,31 @@ fn held_by_shell(shell: Option<u32>, owner: Option<u32>) -> bool {
     matches!((shell, owner), (Some(shell), Some(owner)) if shell == owner)
 }
 
-/// Whether the extension's name on `bus` is held by GNOME Shell itself: the extension runs
-/// inside the shell, so the shell's process holds the name, and another process of the
-/// session could take it first and forge the state and the pointer.
-fn extension_is_trusted(bus: &str) -> bool {
-    held_by_shell(owner_pid(bus, SHELL_NAME), owner_pid(bus, EXTENSION_NAME))
+/// Whether an answer read between two readings of who holds the names may be believed: the
+/// extension's name must be held by the shell's process, and by the same one, before and
+/// after. An answer read while the name changed hands is forged.
+fn answer_is_trusted(before: (Option<u32>, Option<u32>), after: (Option<u32>, Option<u32>)) -> bool {
+    held_by_shell(before.0, before.1) && before == after
+}
+
+/// The extension's `GetState` answer on `bus`, read between two readings of who holds
+/// its name. The extension lives inside GNOME Shell, so the shell's process must hold the
+/// name before and after the answer comes: an answer read while the name changed hands (the
+/// shell gave it up, another process took it) would be forged, and is thrown away.
+fn trusted_state(bus: &str) -> Option<Value> {
+    let holders = || (owner_pid(bus, SHELL_NAME), owner_pid(bus, EXTENSION_NAME));
+    let before = holders();
+    if !answer_is_trusted(before, before) {
+        return None;
+    }
+    let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
+    answer_is_trusted(before, holders()).then_some(v)
+}
+
+/// The extension's state, as the shell's own: none when it is not the shell's.
+fn shell_state(bus: &str) -> Option<Value> {
+    let v = trusted_state(bus)?;
+    serde_json::from_str(v["data"].get(0)?.as_str()?).ok()
 }
 
 /// Whether the extension's name on `bus` is held by another process than the shell: it took
@@ -167,12 +187,7 @@ pub fn xwayland() -> Option<(String, PathBuf)> {
 pub fn extension_relays(bus: &str) -> bool {
     // The state of another process than the shell would be forged: a false `relay` makes
     // two systemd units draw the same wallpaper.
-    if !extension_is_trusted(bus) {
-        return false;
-    }
-    busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])
-        .and_then(|v| serde_json::from_str::<Value>(v["data"].get(0)?.as_str()?).ok())
-        .is_some_and(|s| s["relay"].as_bool() == Some(true))
+    shell_state(bus).is_some_and(|s| s["relay"].as_bool() == Some(true))
 }
 
 const BACKGROUND: &str = "org.gnome.desktop.background";
@@ -257,11 +272,7 @@ pub struct ShellClone {
 pub fn shell_windows(bus: &str, known: &mut Vec<Screen>) -> Option<ShellState> {
     // The state of another process than the shell would be forged: false windows would
     // pause the wallpaper or let it run when it must stop.
-    if !extension_is_trusted(bus) {
-        return None;
-    }
-    let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
-    let state: Value = serde_json::from_str(v["data"].get(0)?.as_str()?).ok()?;
+    let state = shell_state(bus)?;
     parse_shell_state_with(&state, known, || screens(bus))
 }
 
@@ -476,12 +487,7 @@ pub fn pointer_on_screen(screens: &[Screen], x: f64, y: f64) -> Option<(usize, [
 /// extension it loaded at login, so this stays false until the next one after an update.
 pub fn extension_feeds_pointer(bus: &str) -> bool {
     // The state of another process than the shell would be forged.
-    if !extension_is_trusted(bus) {
-        return false;
-    }
-    busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])
-        .and_then(|v| serde_json::from_str::<Value>(v["data"].get(0)?.as_str()?).ok())
-        .is_some_and(|s| reports_pointer(&s))
+    shell_state(bus).is_some_and(|s| reports_pointer(&s))
 }
 
 /// `GetState`'s answer says the extension reports the pointer.
@@ -838,6 +844,26 @@ mod tests {
         let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else { return };
         let Some(pid) = shell_pid_on_bus(Some(&bus)) else { return };
         assert_eq!(std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim(), "gnome-shell");
+    }
+
+    #[test]
+    fn an_answer_read_while_the_name_changed_hands_is_not_believed() {
+        let shell = (Some(42), Some(42));
+        // The shell holds the name before and after: the answer is its own.
+        assert!(answer_is_trusted(shell, shell));
+        // The shell gave the name up while the answer was coming: it is not believed any more.
+        assert!(!answer_is_trusted(shell, (Some(42), None)));
+        assert!(!answer_is_trusted(shell, (None, None)));
+        // Another process took it meanwhile: forged.
+        assert!(!answer_is_trusted(shell, (Some(42), Some(43))));
+        // The shell restarted and took the name again: another process answered, or the old
+        // one did for a shell that is gone; either way the answer is not this shell's.
+        assert!(!answer_is_trusted(shell, (Some(43), Some(43))));
+        // An impostor held the name from the start.
+        assert!(!answer_is_trusted((Some(42), Some(43)), (Some(42), Some(43))));
+        assert!(!answer_is_trusted((None, Some(43)), (None, Some(43))));
+        // The extension is not loaded.
+        assert!(!answer_is_trusted((Some(42), None), (Some(42), None)));
     }
 
     #[test]
