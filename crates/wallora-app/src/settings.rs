@@ -137,7 +137,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     // --- quality ---
     let quality = adw::PreferencesGroup::builder()
         .title("Qualité")
-.description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX dessine 60 images par seconde. ULTRA suit la fréquence de l'écran le plus rapide (120, 170, 240 Hz ou plus). Le fond est toujours dessiné à la résolution de chaque écran, jamais au-dessus.")
+.description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX dessine 60 images par seconde. ULTRA suit la fréquence de l'écran le plus rapide (120, 170, 240 Hz ou plus). Le fond est dessiné au plus à la résolution de chaque écran.")
         .build();
     let c = cfg.borrow();
     let preset_now = c.get("preset").and_then(Value::as_str).unwrap_or("medium");
@@ -151,6 +151,34 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         .build();
     quality.add(&preset);
     quality.add(&fps);
+    // Wallora's own: fewer pixels for a slower graphics card (`renderscale`, `resolution`).
+    let scale_now = c.get("renderscale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 1.0);
+    let render_scale = adw::SpinRow::builder()
+        .title("Résolution du rendu")
+        .subtitle("En pourcentage de celle de l'écran : plus bas, moins de travail pour la carte graphique")
+        .adjustment(&gtk::Adjustment::new((scale_now * 100.0).round(), 50.0, 100.0, 5.0, 10.0, 0.0))
+        .build();
+    let half = adw::SwitchRow::builder()
+        .title("Textures en demi-résolution")
+        .subtitle("Moins de mémoire graphique, images un peu moins nettes")
+        .active(c.get("resolution").and_then(Value::as_str) == Some("half"))
+        .build();
+    quality.add(&render_scale);
+    quality.add(&half);
+    {
+        let (cfg, changed) = (cfg.clone(), changed.clone());
+        render_scale.connect_value_notify(move |row| {
+            cfg.borrow_mut().insert("renderscale".into(), (row.value().round() / 100.0).into());
+            changed.set(true);
+        });
+    }
+    {
+        let (cfg, changed) = (cfg.clone(), changed.clone());
+        half.connect_active_notify(move |row| {
+            cfg.borrow_mut().insert("resolution".into(), if row.is_active() { "half" } else { "full" }.into());
+            changed.set(true);
+        });
+    }
     page.add(&quality);
 
     // --- pauses (Wallpaper Engine's "Playback" settings) ---
