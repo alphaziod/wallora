@@ -204,7 +204,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     let desktop = adw::PreferencesGroup::builder().title("Bureau").build();
     let accent = adw::SwitchRow::builder()
         .title("Couleur d'accent depuis le fond")
-        .subtitle("GNOME prend la couleur du thème du fond (la plus proche de ses neuf couleurs), et retrouve la sienne à l'arrêt")
+        .subtitle("GNOME, ses dossiers, les applis GTK et Wallora prennent la couleur exacte du fond ; tout revient comme avant à l'arrêt")
         .active(crate::accent::enabled())
         .build();
     // Saved as soon as it is switched, like the language: nothing to restart.

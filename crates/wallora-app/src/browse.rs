@@ -63,6 +63,9 @@ struct Widgets {
     filters: gtk::ToggleButton,
     status: gtk::Label,
     flow: gtk::FlowBox,
+    /// The grid, or a page that says why there is nothing in it (Steam away, nothing found).
+    results: gtk::Stack,
+    empty: adw::StatusPage,
     previous: gtk::Button,
     next: gtk::Button,
     page: gtk::Label,
@@ -311,6 +314,8 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         filters: filters_button,
         status,
         flow,
+        results: gtk::Stack::builder().vexpand(true).hexpand(true).build(),
+        empty: adw::StatusPage::builder().icon_name("system-search-symbolic").css_classes(["compact"]).build(),
         previous: gtk::Button::builder().label("Page précédente").build(),
         next: gtk::Button::builder().label("Page suivante").build(),
         page: gtk::Label::builder().css_classes(["dim-label"]).build(),
@@ -340,8 +345,15 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     // Filters on the left, the grid and its pages next to them.
     let filters_place = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideRight).reveal_child(w.filters.is_active()).build();
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
-    list.append(&scroller);
+    // Nothing to show: a page in the middle that says why, and a way to ask again.
+    let again = gtk::Button::builder().label("Réessayer").halign(gtk::Align::Center).css_classes(["pill"]).build();
+    w.empty.set_child(Some(&again));
+    w.results.add_named(&scroller, Some("grid"));
+    w.results.add_named(&w.empty, Some("empty"));
+    list.append(&w.results);
     list.append(&pager);
+    // No pages to turn when there is nothing to show.
+    w.results.connect_visible_child_name_notify(move |r| pager.set_visible(r.visible_child_name().as_deref() == Some("grid")));
     let body = gtk::Box::builder().vexpand(true).margin_top(8).build();
     body.append(&filters_place);
     body.append(&list);
@@ -379,7 +391,14 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                 match result {
                     Ok(output) => fill(&w, &state, WorkshopPage::parse(&output)),
                     Err(failure) => {
-                        w.status.set_label(&failure.message());
+                        w.status.set_label("");
+                        let message = failure.message();
+                        // "Steam ne répond pas : lance Steam…": the title, then what to do.
+                        let (title, why) = match message.split_once(" : ") {
+                            Some((title, why)) => (title.to_owned(), capitalised(why)),
+                            None => ("Le Workshop n'a pas répondu".to_owned(), message.clone()),
+                        };
+                        show_empty(&w, &title, &why);
                         let page = state.borrow().page;
                         w.previous.set_sensitive(page > 1);
                     }
@@ -387,6 +406,10 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             });
         })
     };
+    {
+        let load = load.clone();
+        again.connect_clicked(move |_| load());
+    }
     // A new search, order or type starts again at the first page.
     let restart: Rc<dyn Fn()> = {
         let (state, load) = (state.clone(), load.clone());
@@ -526,6 +549,18 @@ fn picked(s: &State) -> Option<WorkshopItem> {
     s.selected.and_then(|i| s.items.get(i)).map(|(item, _)| item.clone())
 }
 
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// Puts the page that says why the grid is empty in its place.
+fn show_empty(w: &Widgets, title: &str, why: &str) {
+    w.empty.set_title(title);
+    w.empty.set_description(Some(why));
+    w.results.set_visible_child_name("empty");
+}
+
 /// What the status line says of a page.
 fn page_summary(total: u32, page: u32, pages: u32, hide_mature: bool) -> String {
     if total == 0 {
@@ -540,6 +575,7 @@ fn page_summary(total: u32, page: u32, pages: u32, hide_mature: bool) -> String 
 
 /// Puts a page of the Workshop on screen.
 fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
+    let total = page.total;
     let (blur, summary, at, pages) = {
         let mut s = state.borrow_mut();
         s.pages = page.pages();
@@ -553,6 +589,11 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
     }
     state.borrow_mut().items = page.items;
     w.status.set_label(&summary);
+    if total == 0 {
+        show_empty(w, "Aucun fond ne correspond", "Change la recherche ou les filtres.");
+    } else {
+        w.results.set_visible_child_name("grid");
+    }
     w.page.set_label(&format!("{} / {}", thousands(at), thousands(pages)));
     w.previous.set_sensitive(at > 1);
     w.next.set_sensitive(at < pages);

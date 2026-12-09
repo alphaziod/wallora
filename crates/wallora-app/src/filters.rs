@@ -53,7 +53,7 @@ pub struct Group {
 
 pub const RATING: &str = "rating";
 /// Width of the panel.
-const PANEL_W: i32 = 300;
+const PANEL_W: i32 = 330;
 
 pub const GROUPS: [Group; 6] = [
     Group {
@@ -375,7 +375,10 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
             let columns = if count > 8 { 2 } else { 1 };
             let grid = gtk::Grid::builder().column_homogeneous(true).column_spacing(6).build();
             for (at, (tag, text)) in section.tags.iter().enumerate() {
-                let check = gtk::CheckButton::builder().label(*text).build();
+                // A name too long for its column is cut with "…" (whole in its tooltip)
+                // instead of going past the panel.
+                let name = gtk::Label::builder().label(*text).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+                let check = gtk::CheckButton::builder().child(&name).tooltip_text(*text).build();
                 boxes.borrow_mut().push((group.mode, tag, check.clone()));
                 let (filter, apply, syncing) = (filter.clone(), apply.clone(), syncing.clone());
                 check.connect_toggled(move |check| {

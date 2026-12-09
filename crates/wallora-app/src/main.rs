@@ -466,8 +466,10 @@ fn build(app: &adw::Application) {
     stack.add_named(&empty, Some("empty"));
 
     // --- search ---
-    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher un fond ou un tag").hexpand(true).build();
-    let count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
+    // In a narrow window the count gives up its room before the search does (cut with "…").
+    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher un fond ou un tag").hexpand(true).width_request(200).build();
+    let count = gtk::Label::builder().css_classes(["dim-label", "caption"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    count.bind_property("label", &count, "tooltip-text").build();
     let search_row = gtk::Box::builder()
         .spacing(12)
         .margin_top(10)
