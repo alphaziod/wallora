@@ -685,16 +685,13 @@ impl PointerSource {
                 if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
-                let mut next = spawn_monitor(&addr);
-                if next.is_none()
-                    && let Some(now) = crate::gnome::bus()
-                    && now != addr
-                {
-                    next = spawn_monitor(&now);
-                    if next.is_some() {
-                        addr = now;
-                    }
+                // The bus is looked up again first: after a restart of a shell that runs in a
+                // container, the old address goes through the old shell's /proc entry, where
+                // a monitor starts fine and dies at once, every two seconds, for ever.
+                if let Some(now) = crate::gnome::bus() {
+                    addr = now;
                 }
+                let next = spawn_monitor(&addr);
                 // Drop takes the child under the same lock, after setting `stop`: whoever holds
                 // the lock last sees it and kills the monitor, so none is ever left behind.
                 stdout = next.and_then(|(mut child, out)| {
@@ -822,16 +819,13 @@ impl MonitorSource {
                 if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
-                let mut next = spawn_monitor_for(&addr, MUTTER_RULE);
-                if next.is_none()
-                    && let Some(now) = crate::gnome::bus()
-                    && now != addr
-                {
-                    next = spawn_monitor_for(&now, MUTTER_RULE);
-                    if next.is_some() {
-                        addr = now;
-                    }
+                // The bus is looked up again first: after a restart of a shell that runs in a
+                // container, the old address goes through the old shell's /proc entry, where
+                // a monitor starts fine and dies at once, every two seconds, for ever.
+                if let Some(now) = crate::gnome::bus() {
+                    addr = now;
                 }
+                let next = spawn_monitor_for(&addr, MUTTER_RULE);
                 // Drop takes the child under the same lock, after setting `stop`: whoever holds
                 // the lock last sees it and kills the monitor, so none is ever left behind.
                 stdout = next.and_then(|(mut child, out)| {

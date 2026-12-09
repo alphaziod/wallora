@@ -234,6 +234,10 @@ fn lock(dir: &Path) -> Result<std::fs::File, String> {
     lock_in(dir).ok_or_else(|| LOCK_UNAVAILABLE.to_string())
 }
 
+/// How long a launch waits for the one before it: 60 s in steps of 50 ms, more than the
+/// longest launch.
+const LOCK_WAIT_STEPS: u32 = 1200;
+
 /// What the user is told when the launch lock cannot be taken.
 const LOCK_UNAVAILABLE: &str = "Le verrou de lancement est indisponible : aucun fond ne peut être lancé.";
 
@@ -258,10 +262,12 @@ fn lock_in(dir: &Path) -> Option<std::fs::File> {
         }
         Err(_) => return None,
     };
-    // The lock is taken at once: a launch that cannot take it is refused instead of waiting
-    // for ever behind a lock nobody will release. Two seconds of patience are left for the
-    // clicks that come twice.
-    for _ in 0..40 {
+    // A launch takes up to half a minute (first image, still, copies): the next one waits
+    // for it, else it was refused and the wallpaper chosen last was lost, and « Arrêter »
+    // went on without the lock and the launch then brought the wallpaper back. The wait is
+    // bounded all the same: a lock is let go when its process ends, but one that hangs must
+    // not keep every launch waiting for ever.
+    for _ in 0..LOCK_WAIT_STEPS {
         if f.try_lock().is_ok() {
             return Some(f);
         }

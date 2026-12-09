@@ -399,6 +399,11 @@ impl Playback {
             }
             let mut last_why = String::new();
             loop {
+                // The player let this Playback go (its screens changed and it made another):
+                // this thread ends with it.
+                if Arc::strong_count(&out) == 1 {
+                    break;
+                }
                 let mut reasons: Vec<(Option<usize>, Action, String)> = Vec::new();
                 let mut seen_apps: Vec<(SeenApp, bool)> = Vec::new();
                 // GNOME with the Wallora extension, or niri: every window, on its screen.
