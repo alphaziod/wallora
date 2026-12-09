@@ -12,9 +12,12 @@ mod bugs;
 mod browse;
 mod collections;
 mod filters;
+mod framing;
 mod launch;
 mod props;
 mod report;
+mod screens;
+mod screens_page;
 mod settings;
 mod steam;
 mod steamcmd_guide;
@@ -33,6 +36,9 @@ const CARD_W: i32 = 228;
 const CARD_H: i32 = 128;
 /// Longest side, in pixels, of the picture a blurred preview is made from (see `blurred`).
 const BLUR_SIZE: u32 = 40;
+
+/// The function that reads the file of the setups again, once the page is built.
+type ScreensRead = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// Same palette as Saya Studio (studio/src/style.css): dark only, blue accent taken from the icon,
 /// warm orange for the name and the active item.
@@ -508,6 +514,7 @@ fn build(app: &adw::Application) {
     let tabs = adw::ToggleGroup::builder().css_classes(["wallora-tabs", "round"]).valign(gtk::Align::Center).build();
     tabs.add(adw::Toggle::builder().name("library").label("Bibliothèque").build());
     tabs.add(adw::Toggle::builder().name("workshop").label("Workshop").build());
+    tabs.add(adw::Toggle::builder().name("screens").label("Écrans").build());
     let header = adw::HeaderBar::builder().title_widget(&tabs).build();
     header.pack_start(&brand);
     let toggle = gtk::ToggleButton::builder()
@@ -524,9 +531,13 @@ fn build(app: &adw::Application) {
 
     let pages = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
     pages.add_named(&split, Some("library"));
+    // The « Écrans » page reads the file of the setups again each time it is shown. It is
+    // built after the window, which its dialogs belong to.
+    let screens_read: ScreensRead = Rc::new(RefCell::new(None));
     {
         // The library's own buttons are of no use on the Workshop page.
         let (pages, toggle, refresh) = (pages.clone(), toggle.clone(), refresh.clone());
+        let screens_read = screens_read.clone();
         tabs.connect_active_name_notify(move |tabs| {
             let name = tabs.active_name().map_or_else(|| "library".to_owned(), |n| n.to_string());
             if pages.child_by_name(&name).is_some() {
@@ -534,6 +545,13 @@ fn build(app: &adw::Application) {
             }
             toggle.set_visible(name == "library");
             refresh.set_visible(name == "library");
+            // The screens are read again each time the page is shown: one may have been
+            // plugged in, or taken away, since the last time.
+            if name == "screens"
+                && let Some(read) = screens_read.borrow().as_ref()
+            {
+                read();
+            }
         });
     }
 
@@ -549,6 +567,23 @@ fn build(app: &adw::Application) {
         .default_height(800)
         .content(&toolbar)
         .build();
+
+    {
+        // The « Écrans » page: the screens of the desktop, and the wallpaper of each one.
+        let page = screens_page::page(screens_page::Hooks {
+            window: window.clone(),
+            say: {
+                let bar = bar.clone();
+                Rc::new(move |text: String| bar.label.set_label(&text))
+            },
+            library: {
+                let ui = ui.clone();
+                Rc::new(move || ui.borrow().library.iter().map(|w| (w.title.clone(), w.dir.clone())).collect())
+            },
+        });
+        pages.add_named(&page.widget, Some("screens"));
+        *screens_read.borrow_mut() = Some(page.refresh);
+    }
 
     // --- behaviour ---
     // "12 fonds", "3 / 12 fonds" while searching, then how many mature wallpapers are left out.
