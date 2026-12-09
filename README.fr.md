@@ -27,26 +27,26 @@ Deux façons de signaler, au choix. Les deux sont faites pour les débutants.
 **1. Marquer le fond.** Clique sur le fond qui s'affiche mal (1), puis coche
 **« Il y a un souci »** dans le panneau de droite (2).
 
-![Étape 1 : choisir le fond, cocher « Il y a un souci »](docs/images/report-1-mark.png)
+![Étape 1 : choisir le fond, cocher « Il y a un souci »](docs/images/report-1-mark-fr.png)
 
-Chaque fond coché part dans **« À signaler »**, en haut de la bibliothèque, et n'apparaît plus
-ailleurs en attendant. Décoche-le quand il est réparé : il revient là où il était (bibliothèque,
+Chaque fond coché part dans **« À signaler »** (le menu à côté de « Bibliothèque », en haut à
+gauche), et n'apparaît plus ailleurs en attendant. Décoche-le quand il est réparé : il revient là où il était (bibliothèque,
 base de test, tes collections).
 
-![La liste « À signaler » en haut de la bibliothèque](docs/images/report-2-list.png)
+![La liste « À signaler », choisie dans le menu en haut à gauche](docs/images/report-2-list-fr.png)
 
 **2. Créer le rapport complet.** Applique chaque fond marqué et laisse-le tourner une minute (le
 rapport contient alors tes écrans et la vitesse mesurée). Reviens dans **« À signaler »** et clique
 sur **« Créer le rapport »** : un seul rapport pour tous les fonds de la liste, ta machine écrite
 une seule fois. Chaque fond commence par ce que Wallora a repéré lui-même (les causes probables).
 
-![Étape 2 : « Créer le rapport » dans « À signaler »](docs/images/report-3-open.png)
+![Étape 2 : « Créer le rapport » dans « À signaler »](docs/images/report-3-open-fr.png)
 
 Puis **« Copier le rapport »**. Il contient ton processeur, ta carte graphique, ton système et tes
 écrans, mais ni ton nom, ni celui de la machine, ni tes dossiers, ni ton compte Steam, ni la liste
 de tes fonds. Relis-le quand même avant de le partager.
 
-![Étape 2 : « Copier le rapport »](docs/images/report-4-copy.png)
+![Étape 2 : « Copier le rapport »](docs/images/report-4-copy-fr.png)
 
 **3. Poster le problème.** Ouvre **[un nouveau signalement](https://github.com/alphaziod/wallora/issues/new?template=wallpaper-bug.md)**, puis :
 

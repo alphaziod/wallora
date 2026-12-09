@@ -23,31 +23,29 @@ Two ways to report, pick one. Both are made for beginners.
 
 ### Method A: by hand, in 3 steps (2 minutes)
 
-The app is in French for now: the button names are given in French with their meaning.
-
 **1. Mark the wallpaper.** Click the wallpaper that shows badly (1), then tick
-**« Il y a un souci »** ("something's wrong") in the panel on the right (2).
+**Something's wrong** in the panel on the right (2).
 
-![Step 1: pick the wallpaper, tick « Il y a un souci »](docs/images/report-1-mark.png)
+![Step 1: pick the wallpaper, tick Something's wrong](docs/images/report-1-mark.png)
 
-Every wallpaper you tick moves to **« À signaler »** ("to report"), at the top of the library,
-and is hidden everywhere else meanwhile. Untick it once it is fixed: it goes back where it was
+Every wallpaper you tick moves to **To report** (the menu next to "Library", top left), and is
+hidden everywhere else meanwhile. Untick it once it is fixed: it goes back where it was
 (library, test base, your collections).
 
-![The list « À signaler » at the top of the library](docs/images/report-2-list.png)
+![The list To report, picked in the menu at the top left](docs/images/report-2-list.png)
 
 **2. Make the full report.** Apply each marked wallpaper and let it run for a minute (the report
-then includes your screens and the measured speed). Come back to **« À signaler »** and click
-**« Créer le rapport »** ("create the report"): one report for every wallpaper of the list, your
+then includes your screens and the measured speed). Come back to **To report** and click
+**Create the report**: one report for every wallpaper of the list, your
 machine written once. Each wallpaper starts with what Wallora spotted itself (likely causes).
 
-![Step 2: « Créer le rapport » in « À signaler »](docs/images/report-3-open.png)
+![Step 2: Create the report, in To report](docs/images/report-3-open.png)
 
-Then **« Copier le rapport »** ("copy the report"). It holds your CPU, graphics card, system and
+Then **Copy the report**. It holds your CPU, graphics card, system and
 screens, but no name, no machine name, no folder of yours, no Steam account and no list of your
 wallpapers. Read it anyway before you share it.
 
-![Step 2: « Copier le rapport »](docs/images/report-4-copy.png)
+![Step 2: Copy the report](docs/images/report-4-copy.png)
 
 **3. Post the problem.** Open **[a new bug report](https://github.com/alphaziod/wallora/issues/new?template=wallpaper-bug.md)**, then:
 
