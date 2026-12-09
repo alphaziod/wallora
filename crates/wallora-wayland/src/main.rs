@@ -1,4 +1,4 @@
-//! wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--no-pause]
+//! wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--no-sound] [--no-pause]
 //!
 //! Shows a scene wallpaper as the desktop background on Wayland compositors with the layer-shell
 //! protocol (niri, Sway, Hyprland, KDE Plasma…): one background surface per screen. Each screen
@@ -10,6 +10,7 @@
 //! GameMode), unless --no-pause. The wallpaper's properties set in the app are read at start and
 //! followed while it plays.
 
+mod sounds;
 mod wallpapers;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
@@ -143,6 +144,8 @@ struct State {
     plan_dirty: bool,
     settings: wallora_desktop::Settings,
     audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
+    /// The sound the wallpapers shown carry: one output per sound object of their scenes.
+    sounds: sounds::Sounds,
     start: Instant,
     last: Instant,
     frames: u32,
@@ -288,6 +291,16 @@ impl State {
         let started_key = self.started_key.clone();
         let shown = self.shown.clone();
         self.wallpapers.retain(|folder, _| shown.contains(folder) || *folder == started_key);
+        // The sound follows the wallpapers the screens show: opened for the ones that came on a
+        // screen, stopped for the ones that left. A sound that cannot be opened is said once and
+        // left out; the screens keep what they show.
+        for (folder, wallpaper) in &self.wallpapers {
+            if shown.contains(folder) {
+                self.sounds.follow(folder, &wallpaper.base, &wallpaper.user);
+            } else {
+                self.sounds.forget(folder);
+            }
+        }
     }
 
     /// The pointer, in the coordinates of the scene of the wallpaper under it: the wallpapers
@@ -461,6 +474,8 @@ impl State {
                     eprintln!("scripts not started: {error}");
                 }
             }
+            // A sound volume bound to a property follows the value the app wrote.
+            self.sounds.volumes(folder, &wallpaper.base, &wallpaper.user);
         }
     }
 
@@ -479,7 +494,11 @@ impl State {
         // The first second is always drawn, so a wallpaper started behind a fullscreen window
         // still has a picture (seen in the overview).
         let warming_up = (self.drawn as f32) < self.settings.fps.clamp(1.0, 60.0);
-        if !warming_up && self.playback.as_ref().is_some_and(|p| p.all_paused()) {
+        // The sound of the wallpapers follows the settings and the pause, before anything else:
+        // while every screen is paused nothing is drawn, and the sound must hold its place.
+        let paused = self.playback.as_ref().is_some_and(|p| p.all_paused());
+        self.sounds.set(self.settings.sound_volume, self.settings.sound_muted, paused);
+        if !warming_up && paused {
             self.paused_since.get_or_insert(begin);
             self.last = begin;
             return;
@@ -601,8 +620,8 @@ impl Wallpaper {
 /// says why it could not be read; the caller decides what to do about it.
 fn load_wallpaper(dir: &Path, shared: Option<PathBuf>) -> Result<Wallpaper, String> {
     let assets: &'static Assets = Box::leak(Box::new(Assets::for_wallpaper(dir, shared).map_err(|e| e.to_string())?));
-    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let mut base: Scene = from_slice(&assets.get("scene.json").ok_or("no scene.json")?).map_err(|e| e.to_string())?;
+    let project: Project = from_slice(&std::fs::read(dir.join("project.json")).map_err(|e| format!("project.json: {e}"))?).map_err(|e| format!("project.json: {e}"))?;
+    let mut base: Scene = from_slice(&assets.get("scene.json").ok_or("no scene.json")?).map_err(|e| format!("scene.json: {e}"))?;
     wallora_render::scene3d::attach_model_materials(&mut base, assets);
     let defaults = project.default_values();
     let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -631,6 +650,13 @@ fn load_wallpaper(dir: &Path, shared: Option<PathBuf>) -> Result<Wallpaper, Stri
         host,
         script_error,
     })
+}
+
+/// The wallpaper the player was started with cannot be played: it says why, and stops. No
+/// window was opened, and the wallpaper that was there stays.
+fn refuse(dir: &Path, error: &str) -> ! {
+    eprintln!("wallpaper not loaded ({}): {error}", dir.display());
+    std::process::exit(1);
 }
 
 /// The defaults with the user's saved values on top (only for properties the wallpaper has).
@@ -769,14 +795,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {
-        eprintln!("usage: wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio]");
+        eprintln!("usage: wallora-wayland WALLPAPER_DIR [--assets DIR] [--fps F] [--audio SOUND_FILE | --no-audio] [--no-sound] [--no-pause]");
         std::process::exit(2);
     };
     let dir = PathBuf::from(dir);
     let shared: Option<PathBuf> = opt("--assets").map(PathBuf::from);
     // The wallpaper the player was started with: the default of every screen that has no
     // setup of its own.
-    let started = load_wallpaper(&dir, shared.clone()).expect("open wallpaper");
+    // One that cannot be played (a web wallpaper has no scene) is refused here, before any
+    // window exists: it says why, and stops.
+    let started = load_wallpaper(&dir, shared.clone()).unwrap_or_else(|error| refuse(&dir, &error));
     let started_key = wallpapers::key(&dir);
     let title = started.project.title.clone();
     let mut diagnostic = LiveReport::new(&started.dir, &started.project, started.assets, Reader::Wayland);
@@ -790,6 +818,9 @@ fn main() {
     // again in between is read once more.
     let setups_seen = Setups::stamp();
     let setups = Setups::load();
+    // The sound the wallpapers themselves carry: played unless --no-sound says otherwise.
+    // `--audio` is another thing: the sound that is analysed for the reactive wallpapers.
+    let sounds = sounds::Sounds::new(!args.iter().any(|a| a == "--no-sound"));
     let audio = if args.iter().any(|a| a == "--no-audio") {
         None
     } else {
@@ -853,6 +884,7 @@ fn main() {
         plan_dirty: true,
         settings: settings.clone(),
         audio,
+        sounds,
         start: now,
         last: now,
         frames: 0,
