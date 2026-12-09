@@ -117,6 +117,73 @@ fn is_whole(content_range: Option<&str>, received: usize) -> bool {
     received >= total
 }
 
+/// The address a redirect leads to, when it leads to one of Steam's picture servers:
+/// the address comes from the Workshop, so a redirect elsewhere is refused. A relative answer
+/// stays on the server that was asked.
+fn redirect_address(base: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.is_empty() {
+        return None;
+    }
+    let target = if location.starts_with("//") {
+        // A scheme-less answer names its own host: it is checked like any other.
+        format!("https:{location}")
+    } else if location.starts_with('/') {
+        let (scheme, rest) = base.split_once("://")?;
+        let origin = rest.split(['/', '?', '#']).next()?;
+        format!("{scheme}://{origin}{location}")
+    } else if location.contains("://") {
+        location.to_owned()
+    } else {
+        // A relative answer: the folder of the address it answers.
+        let (scheme, rest) = base.split_once("://")?;
+        let origin = rest.split(['/', '?', '#']).next()?;
+        let path = rest.split_once('/').map(|(_, path)| path).unwrap_or("");
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let folder = match path.rfind('/') { Some(at) => &path[..=at], None => "" };
+        format!("{scheme}://{origin}/{folder}{location}")
+    };
+    workshop::preview_address(&target)
+}
+
+/// How many redirects a preview request may follow.
+const MAX_REDIRECTS: usize = 3;
+
+/// The answer to a request for a preview: the bytes, the `Content-Range` header when the
+/// server sent one, and whether the answer was only a part of the picture.
+struct Answer {
+    bytes: Vec<u8>,
+    range: Option<String>,
+    partial: bool,
+}
+
+/// Asks Steam's picture server for `url` and follows the redirects it answers, but only to the
+/// hosts Wallora knows: a redirect may point anywhere, so every destination is checked again
+/// before the request is made there.
+fn fetch_bytes(agent: &ureq::Agent, url: &str, range: Option<&str>) -> Option<Answer> {
+    let mut url = url.to_owned();
+    for hop in 0..=MAX_REDIRECTS {
+        let mut request = agent.get(&url);
+        if let Some(range) = range {
+            request = request.header("Range", range);
+        }
+        let mut answer = request.call().ok()?;
+        let status = answer.status();
+        if status.is_redirection() {
+            if hop == MAX_REDIRECTS {
+                return None;
+            }
+            let location = answer.headers().get("location")?.to_str().ok()?;
+            url = redirect_address(&url, location)?;
+            continue;
+        }
+        let range = answer.headers().get("content-range").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let bytes = answer.body_mut().with_config().limit(PREVIEW_MAX).read_to_vec().ok()?;
+        return Some(Answer { bytes, range, partial: status.as_u16() == 206 });
+    }
+    None
+}
+
 /// The preview picture of `id`, fetched once from `url` then read from the cache folder.
 /// Only the start of an animated preview is fetched. Blocking: call it off the main thread.
 fn fetch_preview(id: &str, url: &str) -> Option<PathBuf> {
@@ -131,14 +198,14 @@ fn fetch_preview(id: &str, url: &str) -> Option<PathBuf> {
     // Steam's picture servers scale still pictures on request: a card needs a small one.
     let small = format!("{url}{}imw=384&imh=384&ima=fit&impolicy=Letterbox&letterbox=false", if url.contains('?') { '&' } else { '?' });
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).https_only(true).max_redirects(3).tls_config(tls).build().into();
-    let mut answer = agent.get(&small).header("Range", format!("bytes=0-{}", PREVIEW_START - 1)).call().ok()?;
-    let range = answer.headers().get("content-range").and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let partial = answer.status().as_u16() == 206;
-    let mut bytes = answer.body_mut().with_config().limit(PREVIEW_MAX).read_to_vec().ok()?;
+    // The redirects are followed by hand, so that each destination is checked before the
+    // request is made there: ureq's own would send it to any host the answer names.
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).https_only(true).max_redirects(0).tls_config(tls).build().into();
+    let answer = fetch_bytes(&agent, &small, Some(&format!("bytes=0-{}", PREVIEW_START - 1)))?;
+    let mut bytes = answer.bytes;
     // A cut GIF still shows its first picture; a cut still picture shows nothing: fetched whole.
-    if partial && !is_whole(range.as_deref(), bytes.len()) && !bytes.starts_with(b"GIF8") {
-        bytes = agent.get(&small).call().ok()?.body_mut().with_config().limit(PREVIEW_MAX).read_to_vec().ok()?;
+    if answer.partial && !is_whole(answer.range.as_deref(), bytes.len()) && !bytes.starts_with(b"GIF8") {
+        bytes = fetch_bytes(&agent, &small, None)?.bytes;
     }
     if bytes.is_empty() {
         return None;
@@ -648,6 +715,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "picture");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_redirect_must_stay_on_steam() {
+        let base = "https://images.steamusercontent.com/ugc/948468464662159842/84EE1BDB38EC63BF161B9CAB31ABF505D4FD4A62/";
+        // A destination on one of Steam's picture servers is followed.
+        assert_eq!(redirect_address(base, "https://cdn.akamai.steamstatic.com/ugc/1/A/").as_deref(), Some("https://cdn.akamai.steamstatic.com/ugc/1/A/"));
+        // Another site is refused.
+        assert_eq!(redirect_address(base, "https://example.org/ugc/1/A/"), None);
+        // A host that only looks like Steam's is refused too.
+        assert_eq!(redirect_address(base, "https://steamusercontent.com.example.org/ugc/1/A/"), None);
+        // A relative answer stays on the server that was asked.
+        assert_eq!(redirect_address(base, "/ugc/1/B/").as_deref(), Some("https://images.steamusercontent.com/ugc/1/B/"));
     }
 
     #[test]

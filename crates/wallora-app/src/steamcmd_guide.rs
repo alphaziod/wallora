@@ -4,7 +4,7 @@
 use adw::prelude::*;
 
 /// Valve's own archive, for systems without a package.
-const MANUAL: &str = "mkdir -p ~/.local/share/steamcmd\ncurl -sqL \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\" | tar zxf - -C ~/.local/share/steamcmd";
+const MANUAL: &str = "mkdir -p ~/.local/share/steamcmd\ncurl -sqL -o /tmp/steamcmd_linux.tar.gz \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\"\necho \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  /tmp/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf /tmp/steamcmd_linux.tar.gz -C ~/.local/share/steamcmd";
 
 /// The commands that install steamcmd on a family of systems.
 pub struct Guide {
@@ -37,7 +37,7 @@ pub const GUIDES: [Guide; 7] = [
     Guide {
         name: "Fedora, RHEL, Rocky, AlmaLinux",
         ids: &["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"],
-        commands: "sudo dnf install glibc.i686 libstdc++.i686\nmkdir -p ~/.local/share/steamcmd\ncurl -sqL \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\" | tar zxf - -C ~/.local/share/steamcmd",
+        commands: "sudo dnf install glibc.i686 libstdc++.i686\nmkdir -p ~/.local/share/steamcmd\ncurl -sqL -o /tmp/steamcmd_linux.tar.gz \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\"\necho \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  /tmp/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf /tmp/steamcmd_linux.tar.gz -C ~/.local/share/steamcmd",
         note: "Pas de paquet steamcmd : on installe les bibliothèques 32 bits, puis l'archive de Valve dans le dossier où Wallora la cherche.",
     },
     Guide {
@@ -51,7 +51,7 @@ pub const GUIDES: [Guide; 7] = [
         name: "Autre système (archive de Valve)",
         ids: &[],
         commands: MANUAL,
-        note: "L'archive officielle de Valve, dans le dossier où Wallora la cherche. steamcmd est un programme 32 bits : il lui faut glibc et libstdc++ en 32 bits (le nom des paquets dépend du système).",
+        note: "L'archive officielle de Valve, dans le dossier où Wallora la cherche : elle n'est décompressée que si son empreinte SHA-256 est celle attendue. steamcmd est un programme 32 bits : il lui faut glibc et libstdc++ en 32 bits (le nom des paquets dépend du système).",
     },
 ];
 
@@ -175,6 +175,25 @@ mod tests {
         assert!(name_for("").starts_with("Autre système"));
         // "ID" is not mistaken for "ID_LIKE" or "VERSION_ID".
         assert!(name_for("VERSION_ID=\"12\"\nID_LIKE=arch\nID=mystery\n").starts_with("Arch Linux"));
+    }
+
+    /// The archive the guides download is unpacked and then run: each guide that fetches it
+    /// checks it against the digest Wallora pins before unpacking anything.
+    #[test]
+    fn the_guides_check_valves_archive() {
+        let digest = wallora_library::steam::STEAMCMD_ARCHIVE_SHA256;
+        let mut checked = 0;
+        for guide in &GUIDES {
+            if guide.commands.contains("steamcmd_linux.tar.gz") {
+                assert!(guide.commands.contains(digest), "{}", guide.name);
+                assert!(guide.commands.contains("sha256sum -c"), "{}", guide.name);
+                // The digest is checked before the archive is unpacked, not after.
+                assert!(guide.commands.find("sha256sum -c") < guide.commands.find("tar zxf"), "{}", guide.name);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2);
+        assert!(MANUAL.contains(wallora_library::steam::STEAMCMD_ARCHIVE_URL));
     }
 
     #[test]

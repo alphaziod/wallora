@@ -22,6 +22,13 @@ DEST="$DATA/test-base"
 STEAMCMD_DIR="$DATA/steamcmd"
 STEAMCMD_HOME="$DATA/steamcmd-home"
 STEAMCMD_URL="https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz"
+# The SHA-256 of that archive, pinned: it is unpacked and then run, so a download that was
+# tampered with must not become code that runs here. The digest below is the one of the
+# archive Valve serves at the URL above, checked on 2026-12-09; the Arch package "steamcmd"
+# pins the same digest for the same URL (aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=steamcmd).
+# Valve republishes the archive with every steamcmd release, so a new version needs a new
+# digest here: the failure message explains how to compute it.
+STEAMCMD_SHA256="cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c"
 
 case "${LANG:-}${LC_ALL:-}" in *fr*) FR=1 ;; *) FR=0 ;; esac
 t() { if [ "$FR" = 1 ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
@@ -34,6 +41,16 @@ ask() { # ask "fr" "en" default(o/n) -> 0 = yes
 	read -r r </dev/tty || r=""
 	r=${r:-$d}
 	case "$r" in [oOyY]*) return 0 ;; *) return 1 ;; esac
+}
+
+sha256_of() { # sha256_of FILE -> the digest on stdout, nothing when no tool can do it
+	local file=$1 out=""
+	if command -v sha256sum >/dev/null; then out=$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1)
+	elif command -v shasum >/dev/null; then out=$(shasum -a 256 "$file" 2>/dev/null | cut -d' ' -f1)
+	elif command -v openssl >/dev/null; then out=$(openssl dgst -sha256 "$file" 2>/dev/null | awk '{print $NF}')
+	fi
+	[ -n "$out" ] || return 1
+	printf '%s\n' "$out"
 }
 
 UNINSTALL=0 YES=0 DEV="" THROTTLE=0
@@ -130,8 +147,22 @@ if [ -z "$STEAMCMD" ]; then
 	  "Or install it from your distribution (Arch: AUR \"steamcmd\"; Debian/Ubuntu: \"steamcmd\" in non-free/multiverse), then run this script again."
 	ask "Télécharger steamcmd maintenant ?" "Download steamcmd now?" o || exit 0
 	mkdir -p "$STEAMCMD_DIR" || exit 1
-	if command -v curl >/dev/null; then curl -fsSL "$STEAMCMD_URL"; elif command -v wget >/dev/null; then wget -qO- "$STEAMCMD_URL"; else fail "Ni curl ni wget : installe l'un des deux." "Neither curl nor wget: install one of them."; fi \
-		| tar -xz -C "$STEAMCMD_DIR" || fail "Téléchargement de steamcmd raté." "steamcmd download failed."
+	archive="$STEAMCMD_DIR/steamcmd_linux.tar.gz"
+	if command -v curl >/dev/null; then curl -fsSL -o "$archive" "$STEAMCMD_URL"; elif command -v wget >/dev/null; then wget -q -O "$archive" "$STEAMCMD_URL"; else fail "Ni curl ni wget : installe l'un des deux." "Neither curl nor wget: install one of them."; fi \
+		|| fail "Téléchargement de steamcmd raté." "steamcmd download failed."
+	# The archive is unpacked and then run, so its digest is checked before any of it is used:
+	# a download that was tampered with must not become code that runs here.
+	digest=$(sha256_of "$archive") || fail "Aucun outil SHA-256 (sha256sum, shasum ou openssl) : installe l'un des trois." "No SHA-256 tool (sha256sum, shasum or openssl): install one of them."
+	if [ "$digest" != "$STEAMCMD_SHA256" ]; then
+		t "L'archive steamcmd téléchargée ne correspond pas à l'empreinte attendue." "The downloaded steamcmd archive does not match the expected digest."
+		t "Attendu : $STEAMCMD_SHA256" "Expected: $STEAMCMD_SHA256"
+		t "Obtenu  : $digest" "Got     : $digest"
+		t "Fichier : $archive" "File    : $archive"
+		fail "Valve change cette archive à chaque version de steamcmd : pour mettre à jour l'empreinte, calcule-la sur le fichier téléchargé (sha256sum) et remplace STEAMCMD_SHA256 dans tools/download-test-base.sh." \
+			"Valve changes this archive with every steamcmd release: to update the digest, compute it on the downloaded file (sha256sum) and replace STEAMCMD_SHA256 in tools/download-test-base.sh."
+	fi
+	tar -xzf "$archive" -C "$STEAMCMD_DIR" || fail "Extraction de steamcmd ratée." "steamcmd extraction failed."
+	rm -f "$archive"
 	STEAMCMD="$STEAMCMD_DIR/steamcmd.sh"
 fi
 mkdir -p "$STEAMCMD_HOME" "$DEST"
