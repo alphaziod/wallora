@@ -43,6 +43,69 @@ pub fn resolve(dir: &Path, rel: &str) -> Option<PathBuf> {
     wallora_formats::paths::safe_join(dir, rel)
 }
 
+/// The file to play for a sound: the wallpaper's own file, else the one packed in its
+/// `scene.pkg` — where nearly every scene keeps its sounds — copied once into `cache` (the
+/// decoder reads files, and loops them by seeking). The copy is named after its content, so a
+/// sound is copied once whatever the number of plays, and never mixed up with another one.
+///
+/// `Err` says why there is nothing to play.
+pub fn file(dir: &Path, rel: &str, cache: &Path) -> Result<PathBuf, String> {
+    if let Some(found) = resolve(dir, rel) {
+        return Ok(found);
+    }
+    if !wallora_formats::paths::is_contained(rel) {
+        return Err("not a file of the wallpaper".into());
+    }
+    let package = wallora_formats::paths::safe_join(dir, "scene.pkg")
+        .and_then(|p| wallora_formats::Package::open(p).ok())
+        .ok_or("not a file of the wallpaper")?;
+    let bytes = package.get(rel).ok_or("not a file of the wallpaper, nor of its package")?;
+    let ext = Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("bin")
+        .to_ascii_lowercase();
+    let out = cache.join(format!("{:016x}-{}.{ext}", fnv1a(bytes), bytes.len()));
+    if std::fs::metadata(&out).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64) {
+        return Ok(out);
+    }
+    std::fs::create_dir_all(cache).map_err(|e| format!("cache {}: {e}", cache.display()))?;
+    // Written next to its place, then renamed: a player reading it never sees half of it.
+    let part = cache.join(format!(".{}.{}", std::process::id(), out.file_name().and_then(|n| n.to_str()).unwrap_or("sound")));
+    std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &out)).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("cache {}: {e}", cache.display())
+    })?;
+    prune(cache, &out);
+    Ok(out)
+}
+
+/// How many sounds the cache keeps: the ones used last.
+const CACHE_KEEP: usize = 32;
+
+/// Leaves the `CACHE_KEEP` sounds written last in the cache (and `keep`).
+fn prune(cache: &Path, keep: &Path) {
+    let Ok(read) = std::fs::read_dir(cache) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), e.path()))
+        })
+        .filter(|(_, p)| p != keep && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .collect();
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, old) in files.into_iter().skip(CACHE_KEEP.saturating_sub(1)) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// FNV-1a, 64 bits: names a copied sound after its content.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// The first file of a `sound` value: a list of paths, or a single path written as a string.
 fn first_file(sound: &Json) -> Option<String> {
     match sound {
@@ -72,6 +135,63 @@ mod tests {
 
     fn scene(json: &str) -> Scene {
         from_slice(json.as_bytes()).expect("a scene")
+    }
+
+    /// A `scene.pkg` holding one file.
+    fn package(name: &str, file: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let text = |out: &mut Vec<u8>, s: &str| {
+            out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        };
+        text(&mut out, "PKGV0024");
+        out.extend_from_slice(&1u32.to_le_bytes());
+        text(&mut out, name);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(file.len() as u32).to_le_bytes());
+        out.extend_from_slice(file);
+        out
+    }
+
+    #[test]
+    fn a_sound_packed_in_the_scene_is_copied_out_to_be_played() {
+        let root = std::env::temp_dir().join(format!("wallora-scene-sound-pkg-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let (dir, cache) = (root.join("wallpaper"), root.join("cache"));
+        std::fs::create_dir_all(&dir).unwrap();
+        // CITRUS (2719898311) keeps its music in scene.pkg, under a name with spaces and CJK.
+        let name = "sounds/yihuik苡慧 - 银河与星斗 (伴奏).mp3";
+        std::fs::write(dir.join("scene.pkg"), package(name, b"ID3 not really a song")).unwrap();
+        let out = file(&dir, name, &cache).expect("the packed sound");
+        assert!(out.starts_with(&cache), "{out:?}");
+        assert_eq!(out.extension().unwrap(), "mp3");
+        assert_eq!(std::fs::read(&out).unwrap(), b"ID3 not really a song");
+        // Asked again, the same copy.
+        assert_eq!(file(&dir, name, &cache).unwrap(), out);
+        // A file of the folder comes first.
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds/loose.ogg"), b"x").unwrap();
+        assert_eq!(file(&dir, "sounds/loose.ogg", &cache).unwrap(), dir.join("sounds/loose.ogg"));
+        // Neither here nor packed, or leaving the folder: nothing.
+        assert!(file(&dir, "sounds/missing.mp3", &cache).is_err());
+        assert!(file(&dir, "../outside.mp3", &cache).is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_sound_cache_keeps_the_last_ones() {
+        let root = std::env::temp_dir().join(format!("wallora-scene-sound-prune-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..CACHE_KEEP + 5 {
+            std::fs::write(root.join(format!("{i}.mp3")), b"x").unwrap();
+        }
+        let keep = root.join("keep.mp3");
+        std::fs::write(&keep, b"x").unwrap();
+        prune(&root, &keep);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), CACHE_KEEP);
+        assert!(keep.exists());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

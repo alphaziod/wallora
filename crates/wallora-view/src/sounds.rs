@@ -38,9 +38,21 @@ pub struct Sounds {
     backend: Option<Backend>,
     /// False with `--no-sound`: then no sound is ever opened.
     enabled: bool,
+    /// Where the sounds packed in a `scene.pkg` are copied to be played.
+    cache: PathBuf,
     volume: f32,
     muted: bool,
     paused: bool,
+}
+
+/// `$XDG_CACHE_HOME/wallora/sounds`, else `~/.cache/wallora/sounds`.
+fn sound_cache() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("wallora/sounds")
 }
 
 impl Sounds {
@@ -52,7 +64,7 @@ impl Sounds {
     /// The helper that plays the samples: None is what this machine has. The tests give one
     /// that is not a sound server, so that nothing reaches a sound card.
     pub fn with_backend(enabled: bool, backend: Option<Backend>) -> Self {
-        Self { open: BTreeMap::new(), said: BTreeSet::new(), backend, enabled, volume: 1.0, muted: false, paused: false }
+        Self { open: BTreeMap::new(), said: BTreeSet::new(), backend, enabled, cache: sound_cache(), volume: 1.0, muted: false, paused: false }
     }
 
     /// Opens the sounds of a wallpaper a screen shows now. A wallpaper is opened once: its
@@ -65,9 +77,12 @@ impl Sounds {
         for s in sound::sounds(scene, user) {
             // The path is written in the wallpaper, which is a third party: it is resolved inside
             // the wallpaper's folder, and a path that leaves it is not played.
-            let Some(path) = sound::resolve(dir, &s.path) else {
-                self.say(format!("sound not played ({}): not a file of the wallpaper", s.path));
-                continue;
+            let path = match sound::file(dir, &s.path, &self.cache) {
+                Ok(path) => path,
+                Err(why) => {
+                    self.say(format!("sound not played ({}): {why}", s.path));
+                    continue;
+                }
             };
             let options = Options { looping: s.looping, volume: s.volume * self.volume, muted: self.muted, backend: self.backend.clone() };
             match Output::open(&path, options) {
