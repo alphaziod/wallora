@@ -8,6 +8,7 @@
 
 mod account;
 mod atomic;
+mod autostart;
 mod bugs;
 mod browse;
 mod collections;

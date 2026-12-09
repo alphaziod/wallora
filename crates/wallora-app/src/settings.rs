@@ -217,6 +217,19 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         }
     });
     desktop.add(&accent);
+    let start = adw::SwitchRow::builder()
+        .title("Lancer le fond à l'ouverture de session")
+        .subtitle("Le dernier fond appliqué reprend tout seul quand tu te connectes, sans ouvrir Wallora")
+        .active(crate::autostart::enabled())
+        .build();
+    // Written at once: it is a file of the desktop, not a value of Wallora's settings.
+    start.connect_active_notify(|row| {
+        if let Err(e) = crate::autostart::set(row.is_active()) {
+            eprintln!("autostart not changed: {e}");
+            row.set_subtitle(&format!("Impossible : {e}"));
+        }
+    });
+    desktop.add(&start);
     page.add(&desktop);
 
     dialog.add(&page);

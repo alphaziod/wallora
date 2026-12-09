@@ -145,7 +145,7 @@ pub fn bus() -> Option<String> {
 }
 
 /// One variable of GNOME Shell's environment.
-fn shell_env(name: &str) -> Option<String> {
+pub fn shell_env(name: &str) -> Option<String> {
     let env = std::fs::read(format!("/proc/{}/environ", shell_pid()?)).ok()?;
     let key = format!("{name}=");
     env.split(|&b| b == 0)

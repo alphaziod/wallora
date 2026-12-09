@@ -1446,10 +1446,10 @@ fn main() {
     if let Err(error) = wallora_report::watch_shutdown() {
         eprintln!("cannot watch for shutdown: {error}");
     }
-    // The setups of the screens: read before the date of the file, so that a file written
-    // again in between is read once more.
-    let setups = Setups::load();
+    // The setups of the screens: the date of the file is taken before it is read, so that a
+    // file written again in between is read once more.
     let setups_seen = Setups::stamp();
+    let setups = Setups::load();
     let mut app = App {
         wp,
         started_dir: dir,
@@ -1471,7 +1471,12 @@ fn main() {
     };
     let result = el.run_app(&mut app);
     app.diagnostic.finish(app.wp.assets, &app.wp.user);
-    result.expect("run");
+    // The display went away (the session ends): a plain exit, not a failure. As a failure
+    // (a panic), systemd started the wallpaper again three seconds later, into the next
+    // session, where it stood as a still of the old wallpaper.
+    if let Err(error) = result {
+        eprintln!("the display went away: {error}");
+    }
 }
 
 #[cfg(test)]
