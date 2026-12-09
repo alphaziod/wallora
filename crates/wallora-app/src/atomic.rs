@@ -16,21 +16,31 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file has no name"))?;
     std::fs::create_dir_all(parent)?;
-    let (temporary, mut file) = loop {
+    let mut taken = None;
+    for _ in 0..256 {
         let temporary = temporary_name(path, name, SEQUENCE.fetch_add(1, Ordering::Relaxed));
         match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary) {
-            Ok(file) => break (temporary, file),
+            Ok(file) => {
+                taken = Some((temporary, file));
+                break;
+            }
             // The name is taken (a link left there by someone else): the next one is used.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
-    };
+    }
+    // The names are tried a few times only: a folder where every name is taken is not written to.
+    let (temporary, mut file) = taken.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free temporary name"))?;
     let written = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
     // rename replaces a link at `path` instead of writing through it.
     let done = written.and_then(|_| std::fs::rename(&temporary, path));
     if done.is_err() {
         let _ = std::fs::remove_file(&temporary);
+    } else if let Ok(folder) = std::fs::File::open(parent) {
+        // The rename is made durable too: without this the folder could still name the old
+        // file after a crash.
+        let _ = folder.sync_all();
     }
     done
 }
