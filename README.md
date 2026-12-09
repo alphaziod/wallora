@@ -105,9 +105,25 @@ report as in step 3, **with your screenshot**.
 - **Mature content**: wallpapers their author rated Questionable or Mature are hidden by
   default; Settings can list them, with blurred previews if you like.
 
+## Tested on
+
+| Desktop | Display server | Player |
+| --- | --- | --- |
+| GNOME (with the Wallora extension) | Wayland | `wallora-view --gnome` |
+| niri | Wayland | `wallora-wayland` (layer-shell) |
+| Openbox | X11 | `wallora-view --desktop` |
+
+Graphics card used for these tests: **AMD Radeon RX 9060 XT** (Mesa RADV for Vulkan, radeonsi
+for OpenGL). Other cards and drivers (Intel, NVIDIA) have not been tested yet: reports are
+welcome.
+
+Wallora draws through wgpu, with Vulkan by default and OpenGL as a fallback or by choice
+(Settings → Playback → Quality → Renderer). A CUDA renderer could be added if someone writes it
+cleanly: contributions are welcome.
+
 ## Requirements
 
-- Linux with a Vulkan GPU driver (Mesa RADV, ANV, NVIDIA).
+- Linux with a Vulkan or OpenGL GPU driver (Mesa RADV, ANV, radeonsi, iris, NVIDIA).
 - **Wallpaper Engine on Steam** for Workshop wallpapers: the Workshop is only open to its
   owners, and scenes use the shaders shipped with it.
 - GNOME 48–51 (with the extension) or a layer-shell Wayland compositor.

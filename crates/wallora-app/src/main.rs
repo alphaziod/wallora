@@ -23,6 +23,7 @@ mod report;
 mod screens;
 mod accent;
 mod extension;
+mod onboarding;
 mod screens_page;
 mod settings;
 mod steam;
@@ -915,21 +916,21 @@ fn build(app: &adw::Application) {
         pages.add_named(&browse::page(browse::Hooks { changed, manage }), Some("workshop"));
     }
     {
-        // Shown once, the first time Wallora is started, unless there is nothing left to set up:
-        // the Steam account (or how to install steamcmd). Afterwards it is in the settings.
+        // Shown once, the first time Wallora is started: what is ready on this system and what is
+        // left, most important first. Afterwards each step is in the settings.
         let mut cfg = settings::load();
         let seen = cfg.get("steamsetupseen").and_then(|v| v.as_bool()).unwrap_or(false);
         if !seen {
             cfg.insert("steamsetupseen".into(), true.into());
             settings::save(&cfg);
         }
-        if !seen && account::to_set_up() {
+        if !seen {
             let (pages2, tabs2) = (pages.clone(), tabs.clone());
             let leave = move || {
                 pages2.set_visible_child_name("library");
                 tabs2.set_visible(true);
             };
-            pages.add_named(&account::first_launch(leave), Some("welcome"));
+            pages.add_named(&onboarding::page(leave), Some("welcome"));
             pages.set_visible_child_name("welcome");
             tabs.set_visible(false);
             toggle.set_visible(false);

@@ -78,6 +78,51 @@ fn api_dirs() -> Vec<PathBuf> {
     helper_path().parent().map(PathBuf::from).into_iter().chain([user_api_dir()]).collect()
 }
 
+/// Whether Valve's library is in one of the folders `wallora-steam` finds it in.
+pub fn api_library_present() -> bool {
+    api_dirs().iter().any(|d| d.join("libsteam_api.so").is_file())
+}
+
+/// Whether `path` is a 64-bit x86-64 ELF file (the build `wallora-steam` can load).
+fn is_x86_64_elf(path: &std::path::Path) -> bool {
+    let mut head = [0u8; 20];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && head[..4] == *b"\x7fELF"
+        && head[4] == 2
+        && u16::from_le_bytes([head[18], head[19]]) == 62
+}
+
+/// A 64-bit `libsteam_api.so` shipped by one of the Steam games of this machine (many Linux
+/// games carry one), looked for a few folders deep in every Steam library.
+pub fn find_api_library() -> Option<PathBuf> {
+    fn walk(dir: &std::path::Path, depth: u32) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        let mut dirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_file() && entry.file_name() == "libsteam_api.so" && is_x86_64_elf(&path) {
+                return Some(path);
+            }
+            if kind.is_dir() && depth > 0 {
+                dirs.push(path);
+            }
+        }
+        dirs.into_iter().find_map(|d| walk(&d, depth - 1))
+    }
+    wallora_library::steam_libraries().into_iter().find_map(|l| walk(&l.join("steamapps/common"), 5))
+}
+
+/// Copies `from` into the user's own folder (`user_api_dir`). Err: what went wrong, for the user.
+pub fn install_api_library(from: &std::path::Path) -> Result<(), String> {
+    if !is_x86_64_elf(from) {
+        return Err(tr("ce fichier n'est pas la version 64 bits de libsteam_api.so."));
+    }
+    let dir = user_api_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::copy(from, dir.join("libsteam_api.so")).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Runs `wallora-steam ARGS…` and returns what it printed. Blocking: call it off the main thread.
 pub fn helper(args: &[String]) -> Result<String, Failure> {
     let dirs = api_dirs();
@@ -209,6 +254,28 @@ impl Drop for Download {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_64_bit_x86_library_is_taken() {
+        let dir = std::env::temp_dir().join(format!("wallora-elf-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = |class: u8, machine: u16| {
+            let mut h = vec![0x7f, b'E', b'L', b'F', class];
+            h.resize(18, 0);
+            h.extend(machine.to_le_bytes());
+            h.resize(64, 0);
+            h
+        };
+        let (x64, x86, arm) = (dir.join("a.so"), dir.join("b.so"), dir.join("c.so"));
+        std::fs::write(&x64, head(2, 62)).unwrap();
+        std::fs::write(&x86, head(1, 3)).unwrap();
+        std::fs::write(&arm, head(2, 183)).unwrap();
+        assert!(is_x86_64_elf(&x64));
+        assert!(!is_x86_64_elf(&x86), "the 32-bit one games like Borderlands 2 carry");
+        assert!(!is_x86_64_elf(&arm));
+        assert!(install_api_library(&x86).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::time::{Duration, Instant};
 
     #[test]

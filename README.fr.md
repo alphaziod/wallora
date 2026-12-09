@@ -106,9 +106,25 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 - **Contenu mature** : les fonds que leur auteur a classés « Sensible » ou « Mature » sont masqués
   par défaut ; les Réglages permettent de les lister, avec des aperçus floutés si tu veux.
 
+## Testé sur
+
+| Bureau | Serveur d'affichage | Lecteur |
+| --- | --- | --- |
+| GNOME (avec l'extension Wallora) | Wayland | `wallora-view --gnome` |
+| niri | Wayland | `wallora-wayland` (layer-shell) |
+| Openbox | X11 | `wallora-view --desktop` |
+
+Carte graphique utilisée pour ces tests : **AMD Radeon RX 9060 XT** (Mesa RADV pour Vulkan,
+radeonsi pour OpenGL). Les autres cartes et pilotes (Intel, NVIDIA) n'ont pas encore été testés :
+les retours sont les bienvenus.
+
+Wallora dessine avec wgpu, en Vulkan par défaut et en OpenGL en secours ou au choix
+(Réglages → Lecture → Qualité → Moteur de rendu). Un rendu CUDA pourrait être ajouté si
+quelqu'un l'écrit proprement : les contributions sont les bienvenues.
+
 ## Prérequis
 
-- Linux avec un pilote graphique Vulkan (Mesa RADV, ANV, NVIDIA).
+- Linux avec un pilote graphique Vulkan ou OpenGL (Mesa RADV, ANV, radeonsi, iris, NVIDIA).
 - **Wallpaper Engine sur Steam** pour les fonds du Workshop : le Workshop n'est ouvert qu'à ses
   propriétaires, et les scènes utilisent les shaders livrés avec lui.
 - GNOME 48–51 (avec l'extension) ou un compositeur Wayland avec layer-shell.

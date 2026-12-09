@@ -74,29 +74,6 @@ pub fn to_set_up() -> bool {
     !(workshop::steamcmd().is_some() && workshop::saved_login())
 }
 
-/// The page shown when Wallora is first started. `done` runs when the user leaves it.
-pub fn first_launch(done: impl Fn() + 'static) -> gtk::Widget {
-    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).build();
-    column.append(&gtk::Label::builder().label(tr("Bienvenue dans Wallora")).xalign(0.0).css_classes(["title-1"]).build());
-    column.append(
-        &gtk::Label::builder()
-            .label(tr("Tes fonds déjà téléchargés par Steam sont dans la bibliothèque. Pour en télécharger d'autres depuis le Workshop, connecte ton compte Steam. Tu peux le faire plus tard : Réglages → Steam."))
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["dim-label"])
-            .build(),
-    );
-    let language = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    language.append(&settings::language_row());
-    column.append(&language);
-    column.append(&content());
-    let leave = gtk::Button::builder().label(tr("Continuer vers la bibliothèque")).css_classes(["pill"]).halign(gtk::Align::End).build();
-    leave.connect_clicked(move |_| done());
-    column.append(&leave);
-    let clamp = adw::Clamp::builder().maximum_size(620).margin_top(32).margin_bottom(24).margin_start(12).margin_end(12).child(&column).build();
-    gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&clamp).build().upcast()
-}
-
 /// The Steam account itself: how to install steamcmd, the login, or the session kept.
 pub fn content() -> gtk::Box {
     let saved_account = settings::load().get("steamaccount").and_then(|v| v.as_str()).unwrap_or("").to_owned();
