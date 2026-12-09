@@ -952,7 +952,8 @@ pub fn main() {
             .filter(|&mhz| mhz > 0)
             .max()
             .map(|mhz| mhz as f32 / 1000.0);
-        Duration::from_secs_f32(1.0 / wallora_desktop::settings::frame_rate(fps, hz))
+        let game = state.playback.as_ref().is_some_and(|p| p.game_shown());
+        Duration::from_secs_f32(1.0 / wallora_desktop::game_rate(wallora_desktop::settings::frame_rate(fps, hz), game).max(1.0))
     };
     event_loop
         .handle()

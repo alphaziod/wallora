@@ -76,6 +76,8 @@ impl Playing {
 /// One window (one screen in desktop mode) and what draws into it.
 struct Win {
     window: Arc<Window>,
+    /// When to put the window at its screen's place again (after the window manager resized it).
+    place_again: Option<Instant>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer<'static>,
@@ -120,6 +122,9 @@ struct Live {
     frames: u32,
     counted_since: Instant,
     frame_ms: f64,
+    /// WALLORA_PROFILE: milliseconds spent per stage since the last report (scripts, layers,
+    /// render, present, GPU) and the render sizes.
+    profile: [f64; 5],
     audio: Option<(wallora_audio::Capture, wallora_audio::Analyzer)>,
     /// Pointer: the window it is over and its position there (None: over no window).
     cursor: Option<(WindowId, [f32; 2])>,
@@ -351,7 +356,7 @@ fn make_win(
     println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
     let mut renderer = Renderer::new(gpu, Some(assets));
     renderer.enable_timing();
-    Ok(Win { window, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, stale: false, drawn_here: 0 })
+    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, stale: false, drawn_here: 0 })
 }
 
 /// A window for a screen that appeared: the window itself, its surface and what draws
@@ -613,6 +618,7 @@ impl App {
             frames: 0,
             counted_since: now,
             frame_ms: 0.0,
+            profile: [0.0; 5],
             audio,
             cursor: None,
             left: false,
@@ -672,6 +678,7 @@ impl App {
         let Some(l) = self.live.as_mut() else { return };
         let (instance, gpu) = (l.instance, l.gpu);
         // The windows of the screens that are still there keep their place.
+        let watched: Vec<wallora_desktop::screens::Screen> = l.watcher.as_ref().map(|w| w.screens().to_vec()).unwrap_or_default();
         let mut wins: Vec<Option<Win>> = l.wins.drain(..).map(Some).collect();
         let mut taken = vec![false; wins.len()];
         let mut kept: Vec<Win> = Vec::new();
@@ -679,7 +686,31 @@ impl App {
             match wins.iter().enumerate().find(|(i, w)| !taken[*i] && w.as_ref().is_some_and(|w| w.key == key)) {
                 Some((i, _)) => {
                     taken[i] = true;
-                    if let Some(w) = wins[i].take() {
+                    if let Some(mut w) = wins[i].take() {
+                        // On an X server the window is the screen's by its place: a screen turned
+                        // or given another mode keeps that place, and its window must take the
+                        // new size (it stayed 1080×1920 on a screen turned to 1920×1080). The
+                        // `Resized` that follows reconfigures the surface and the render size.
+                        // The size is the watcher's (read from RandR when the change came):
+                        // winit keeps the old one for a while.
+                        let watched = match &key {
+                            ScreenKey::Position(x, y) => watched.iter().find(|s| s.logical[0] as i32 == *x && s.logical[1] as i32 == *y).map(|s| s.native),
+                            ScreenKey::Connector(_) => None,
+                        };
+                        let wanted = watched.or_else(|| attrs.inner_size.map(|size| size.to_physical::<u32>(w.window.scale_factor()).into()));
+                        if !gnome_ext && let Some((ww, wh)) = wanted {
+                            let now = w.window.inner_size();
+                            if (now.width, now.height) != (ww, wh) {
+                                println!("screen resized: window {}×{} → {ww}×{wh}", now.width, now.height);
+                                if let ScreenKey::Position(x, y) = key {
+                                    w.window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+                                }
+                                let _ = w.window.request_inner_size(winit::dpi::PhysicalSize::new(ww, wh));
+                                // The window manager may move a window it resizes (Openbox put it
+                                // 10 px low): its place is asked again once it has its size.
+                                w.place_again = Some(Instant::now() + Duration::from_millis(300));
+                            }
+                        }
                         kept.push(w);
                     }
                 }
@@ -717,7 +748,8 @@ impl App {
         // A screen the reader does not know yet (the compositor has not announced it):
         // the screens are looked at again in a moment.
         let expected = l.watcher.as_ref().map(|w| w.screens().len()).unwrap_or(0);
-        l.retry = (l.wins.len() < expected).then(|| Instant::now() + Duration::from_millis(500));
+        // A screen that changed: looked at again too, as winit may still give its old size.
+        l.retry = (l.wins.len() < expected || diff.is_some()).then(|| Instant::now() + Duration::from_millis(500));
         // The screens changed: each one is given the wallpaper of its setup again.
         self.apply_setups();
     }
@@ -810,6 +842,7 @@ impl App {
         shown.dedup();
         let mut built: Vec<(usize, Scene, Layers, Duration, Duration)> = Vec::with_capacity(shown.len());
         for index in shown {
+            let t_scene = begin.elapsed();
             let Playing { wp: own, cache, host } = &mut l.playing[index];
             let wallpaper = own.as_ref().unwrap_or(wp);
             let mut scene = wallpaper.base.clone();
@@ -836,6 +869,8 @@ impl App {
             let t_script = begin.elapsed();
             let layers = Layers::build_with(&scene, wallpaper.assets, &wallpaper.user, time, cache);
             let t_layers = begin.elapsed();
+            l.profile[0] += (t_script.saturating_sub(t_scene)).as_secs_f64() * 1000.0;
+            l.profile[1] += (t_layers - t_script).as_secs_f64() * 1000.0;
             built.push((index, scene, layers, t_script, t_layers));
         }
         let mut outputs = Vec::new();
@@ -863,8 +898,14 @@ impl App {
             let t0 = begin.elapsed();
             if let Some(sample) = w.renderer.take_gpu_ms() {
                 *gpu_ms.get_or_insert(0.0) += sample;
+                l.profile[4] += sample;
             }
             self.diagnostic.rendered(w.renderer.render(layers, tw, th, time).1);
+            l.profile[2] += (begin.elapsed() - t0).as_secs_f64() * 1000.0;
+            if profiling() && l.drawn % 240 == 0 {
+                eprintln!("profile: screen {} rendered at {tw}×{th}", i + 1);
+            }
+            let t_present = begin.elapsed();
             // The whole scene, once the screen has drawn it for a moment (its first frames may
             // still be fading in): the framing window shows it at once.
             w.drawn_here = w.drawn_here.saturating_add(1);
@@ -910,6 +951,7 @@ impl App {
             w.renderer.present(&view, w.config.format, shown);
             w.window.pre_present_notify();
             l.gpu.queue().present(frame);
+            l.profile[3] += (begin.elapsed() - t_present).as_secs_f64() * 1000.0;
             outputs.extend(RenderTarget::screen(&w.renderer, shown, pixels));
             l.frame.presented();
         }
@@ -967,6 +1009,12 @@ impl App {
         if l.counted_since.elapsed() >= Duration::from_secs(2) {
             let secs = l.counted_since.elapsed().as_secs_f64();
             println!("{:.0} fps, {:.1} ms per frame of work", l.frames as f64 / secs, l.frame_ms / l.frames as f64);
+            if profiling() {
+                let n = l.frames.max(1) as f64;
+                let [s, y, r, p, g] = l.profile.map(|v| v / n);
+                eprintln!("profile per frame: scripts {s:.2} ms, layers {y:.2} ms, render (CPU) {r:.2} ms, present {p:.2} ms, GPU {g:.2} ms");
+            }
+            l.profile = [0.0; 5];
             l.frames = 0;
             l.frame_ms = 0.0;
             l.counted_since = Instant::now();
@@ -1236,15 +1284,29 @@ impl ApplicationHandler for App {
         }
         // The screens are followed: a screen plugged in gets its window.
         self.follow_screens(el);
+        if let Some(l) = self.live.as_mut() {
+            let now = Instant::now();
+            for w in l.wins.iter_mut().filter(|w| w.place_again.is_some_and(|at| now >= at)) {
+                w.place_again = None;
+                if let ScreenKey::Position(x, y) = w.key {
+                    let at = w.window.outer_position().ok();
+                    if at != Some(winit::dpi::PhysicalPosition::new(x, y)) {
+                        w.window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+                    }
+                }
+            }
+        }
         let Some(last) = self.live.as_ref().map(|l| l.last) else { return };
-        // Next frame at the wanted rate.
-        let next = last + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0));
+        // Next frame at the wanted rate (lower while a game shows fullscreen).
+        let game = self.live.as_ref().and_then(|l| l.playback.as_ref()).is_some_and(|p| p.game_shown());
+        let fps = wallora_desktop::game_rate(self.max_fps, game).max(1.0);
+        let next = last + Duration::from_secs_f32(1.0 / fps);
         if Instant::now() >= next {
             self.draw();
             // Counted from the start of the frame just drawn, so the drawing time is not
             // added to every period (240 i/s asked gave about 70).
             let started = self.live.as_ref().map_or_else(Instant::now, |l| l.last);
-            el.set_control_flow(ControlFlow::WaitUntil(started + Duration::from_secs_f32(1.0 / self.max_fps.max(1.0))));
+            el.set_control_flow(ControlFlow::WaitUntil(started + Duration::from_secs_f32(1.0 / fps)));
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(next));
         }
@@ -1678,6 +1740,12 @@ pub fn main() {
     if let Err(error) = result {
         eprintln!("the display went away: {error}");
     }
+}
+
+/// WALLORA_PROFILE set: the player prints where the time of a frame goes.
+fn profiling() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WALLORA_PROFILE").is_some())
 }
 
 #[cfg(test)]

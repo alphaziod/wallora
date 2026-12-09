@@ -341,6 +341,17 @@ pub(crate) fn connect_abstract(_display: &str) -> Option<(x11rb::rust_connection
 pub struct Playback {
     paused: Arc<Mutex<Vec<bool>>>,
     any: Arc<AtomicBool>,
+    game: Arc<AtomicBool>,
+}
+
+/// Frames per second of the screens a game leaves visible while it is shown fullscreen: they
+/// keep moving, and the game gets the rest of the GPU (a wallpaper at 60 i/s on the other
+/// screen took about 70 % of it and made osu! stutter).
+pub const GAME_FPS: f32 = 30.0;
+
+/// The frame rate while a game shows: at most [`GAME_FPS`], never more than asked.
+pub fn game_rate(max_fps: f32, game_shown: bool) -> f32 {
+    if game_shown { max_fps.min(GAME_FPS) } else { max_fps }
 }
 
 /// Paused screens for the rules that apply now. `here`: the screen the reason is on (None:
@@ -398,7 +409,8 @@ impl Playback {
         let n = screens.len().max(connectors.len()).max(1);
         let paused = Arc::new(Mutex::new(vec![false; n]));
         let any = Arc::new(AtomicBool::new(false));
-        let (out, out_any) = (paused.clone(), any.clone());
+        let game = Arc::new(AtomicBool::new(false));
+        let (out, out_any, out_game) = (paused.clone(), any.clone(), game.clone());
         std::thread::spawn(move || {
             let mut x11 = X11Windows::connect(None);
             let mut satellites: Vec<(String, Option<X11Windows>)> = Vec::new();
@@ -437,9 +449,12 @@ impl Playback {
                 // i3…: every window is an X11 window), a game minimized or left with Alt+Tab no
                 // longer keeps the wallpaper paused; a fullscreen game still does, by its window.
                 let windows_seen = shell.is_some() || x11.as_ref().is_some_and(X11Windows::sees_whole_desktop);
-                if !windows_seen && gamemode_clients().is_some_and(|c| c > 0) {
+                let game_running = gamemode_clients().is_some_and(|c| c > 0);
+                if !windows_seen && game_running {
                     reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
+                // A fullscreen window shown somewhere (set below, from the windows themselves).
+                let mut fullscreen_shown = false;
                 if told_extension != Some(shell.is_some()) && !connectors.is_empty() {
                     let (seen, blind) = if niri_socket.is_some() {
                         ("windows seen through niri", "niri not answering: GameMode and X11 windows only")
@@ -457,6 +472,7 @@ impl Playback {
                         // window) never pause it.
                         let covers = hides_wallpaper(w.on_top, state.overview, i);
                         if covers && w.fullscreen {
+                            fullscreen_shown = true;
                             reasons.push((i, settings.fullscreen, format!("fullscreen window on screen {}", i.map_or(0, |i| i + 1))));
                         } else if covers && w.maximized {
                             reasons.push((i, settings.maximized, format!("maximized window on screen {}", i.map_or(0, |i| i + 1))));
@@ -471,6 +487,7 @@ impl Playback {
                 }
                 match x11.as_ref().filter(|_| shell.is_none()).map(|x| x.check(&screens)) {
                     Some(Some(mut seen)) => {
+                        fullscreen_shown |= seen.fullscreen.iter().any(|&f| f);
                         seen_apps.extend(seen.apps.drain(..).map(|a| (a, true)));
                         reasons.extend(x11_reasons(&seen, screens.is_empty(), settings.fullscreen, settings.maximized));
                         if seen.focus_elsewhere {
@@ -556,12 +573,27 @@ impl Playback {
                     }
                     last_why = why;
                 }
+                // A GameMode game shows fullscreen: the screens it leaves visible slow down
+                // instead of stopping (minimized or left with Alt+Tab, it no longer shows).
+                let game_shown = game_running && (fullscreen_shown || !windows_seen);
+                if out_game.swap(game_shown, Ordering::Relaxed) != game_shown {
+                    if game_shown {
+                        println!("game shown: visible screens at {GAME_FPS} fps at most");
+                    } else {
+                        println!("game no longer shown: full frame rate");
+                    }
+                }
                 out_any.store(now.iter().any(|&p| p), Ordering::Relaxed);
                 *out.lock().unwrap() = now;
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
-        Self { paused, any }
+        Self { paused, any, game }
+    }
+
+    /// A game shows fullscreen: the screens still drawn run at [`game_rate`].
+    pub fn game_shown(&self) -> bool {
+        self.game.load(Ordering::Relaxed)
     }
 
     pub fn paused(&self, screen: usize) -> bool {
@@ -624,5 +656,20 @@ mod tests {
         assert_eq!(parse_client_count("i 0\n"), Some(0));
         assert_eq!(parse_client_count("i 2"), Some(2));
         assert_eq!(parse_client_count("Failed to get property"), None);
+    }
+}
+
+#[cfg(test)]
+mod game_rate_tests {
+    use super::{GAME_FPS, game_rate};
+
+    #[test]
+    fn slower_only_while_a_game_shows() {
+        assert_eq!(game_rate(60.0, false), 60.0);
+        assert_eq!(game_rate(240.0, false), 240.0);
+        assert_eq!(game_rate(60.0, true), GAME_FPS);
+        assert_eq!(game_rate(240.0, true), GAME_FPS);
+        // Never faster than asked.
+        assert_eq!(game_rate(24.0, true), 24.0);
     }
 }
