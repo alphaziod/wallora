@@ -108,8 +108,21 @@ struct Target {
     size: (u32, u32),
     format: wgpu::TextureFormat,
     keep_contents: bool,
-    /// The GPU budget this target is charged to: the bytes go back when it is freed.
-    charge: Option<Arc<Meter>>,
+    /// The GPU budget this target is charged to. Shared by its clones (the texture is shared
+    /// too): the bytes go back once, when the last of them is freed.
+    charge: Option<Arc<Charge>>,
+}
+
+/// Bytes charged to a GPU budget, given back when dropped.
+struct Charge {
+    meter: Arc<Meter>,
+    bytes: u64,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.meter.give_back(self.bytes);
+    }
 }
 
 impl Target {
@@ -120,15 +133,6 @@ impl Target {
             _ => 4,
         };
         self.size.0 as u64 * self.size.1 as u64 * bpp
-    }
-}
-
-impl Drop for Target {
-    fn drop(&mut self) {
-        // The target is freed: the bytes it took go back to the budget.
-        if let Some(meter) = &self.charge {
-            meter.give_back(self.bytes());
-        }
     }
 }
 
@@ -576,7 +580,7 @@ impl<'a> Frame<'a> {
         if !self.vram.take(bytes) {
             return None;
         }
-        t.charge = Some(self.vram.clone());
+        t.charge = Some(Arc::new(Charge { meter: self.vram.clone(), bytes }));
         Some(t)
     }
 
@@ -584,8 +588,9 @@ impl<'a> Frame<'a> {
     /// to the budget but always made.
     fn needed_target(&self, w: u32, h: u32, format: wgpu::TextureFormat) -> Target {
         let mut t = self.gpu.target_as(w, h, format);
-        self.vram.force(t.bytes());
-        t.charge = Some(self.vram.clone());
+        let bytes = t.bytes();
+        self.vram.force(bytes);
+        t.charge = Some(Arc::new(Charge { meter: self.vram.clone(), bytes }));
         t
     }
 
@@ -2269,6 +2274,22 @@ mod budget_tests {
         // The next frame does not show it any more: it leaves the GPU and its bytes go back.
         let _ = renderer.render(&scene(0), 32, 32, 0.0);
         assert!(renderer.frame.vram.used() < used, "the bytes of the picture that left the GPU go back");
+    }
+
+    #[test]
+    fn a_target_and_its_copies_are_given_back_once() {
+        let Some(gpu) = gpu_or_skip() else { return };
+        let renderer = Renderer::new(&gpu, None);
+        renderer.frame.vram.set_limit(10_000_000);
+        let kept = renderer.frame.target(64, 64, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        let used = renderer.frame.vram.used();
+        assert_eq!(used, 64 * 64 * 4);
+        // A copy handed out for one frame and then dropped: the texture lives on in `kept`,
+        // so its bytes stay counted.
+        drop(kept.clone());
+        assert_eq!(renderer.frame.vram.used(), used, "a copy going away gives nothing back");
+        drop(kept);
+        assert_eq!(renderer.frame.vram.used(), 0, "the last one gives the bytes back");
     }
 }
 
