@@ -106,8 +106,6 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
   bibliothèque. Clic droit sur un fond pour le ranger, l'appliquer, ouvrir son dossier ou sa
   page du Workshop, ou supprimer un téléchargement (après confirmation). Une collection du
   Workshop peut être gardée comme collection locale. Tout reste local : rien n'est publié sur Steam.
-- **Contenu mature** : les fonds que leur auteur a classés « Sensible » ou « Mature » sont masqués
-  par défaut ; les Réglages permettent de les lister, avec des aperçus floutés si tu veux.
 
 ## Testé sur
 
@@ -143,8 +141,7 @@ Programmes : `wallora-app` (bibliothèque et réglages), `wallora-view` (lecteur
 
 ## Base de test (testeurs)
 
-`tools/download-test-base.sh` télécharge les fonds qui servent à vérifier le moteur (199, 3,4 Go ;
-aucun classé « Mature »). Il faut un compte Steam qui possède la licence Wallpaper Engine (Steam l'exige ; sans compte, refusé),
+`tools/download-test-base.sh` télécharge les fonds qui servent à vérifier le moteur (199, 3,4 Go). Il faut un compte Steam qui possède la licence Wallpaper Engine (Steam l'exige ; sans compte, refusé),
 mais pas besoin de l'installer ni de le lancer : le script récupère aussi ses fichiers communs par steamcmd
 s'ils manquent ; le script installe steamcmd (l'outil de Valve) s'il manque, et ton mot de passe
 se tape dans steamcmd, jamais dans le script. Ensuite, choisis « Base de test » en haut de la bibliothèque.

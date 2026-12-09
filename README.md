@@ -102,8 +102,6 @@ report as in step 3, **with your screenshot**.
   a wallpaper to file it, apply it, open its folder or its Workshop page, or delete a download
   (after confirmation). A Workshop collection can be kept as a local one. Local only: nothing is
   published to Steam.
-- **Mature content**: wallpapers their author rated Questionable or Mature are hidden by
-  default; Settings can list them, with blurred previews if you like.
 
 ## Tested on
 
@@ -139,8 +137,7 @@ Binaries: `wallora-app` (library and settings), `wallora-view` (player, GNOME an
 
 ## Test base (testers)
 
-`tools/download-test-base.sh` downloads the wallpapers used to check the engine (199, 3.4 GB; none
-rated "Mature"). It needs a Steam account that owns a Wallpaper Engine licence (Steam requires it; anonymous is
+`tools/download-test-base.sh` downloads the wallpapers used to check the engine (199, 3.4 GB). It needs a Steam account that owns a Wallpaper Engine licence (Steam requires it; anonymous is
 refused), but Wallpaper Engine never has to be installed or run: the script also fetches its shared
 files through steamcmd when missing. It installs Valve's steamcmd if missing; your password is typed into steamcmd,
 never into the script. Then pick "Base de test" at the top of the app's library.

@@ -118,8 +118,8 @@ say "Wallora — base de test" "Wallora — test base"
 count() { awk -F'\t' -v g="$1" '$2==g' "$LIST" | wc -l; }
 base_n=$(count base)
 mb() { awk -F'\t' -v g="$1" '$2==g {s+=$3} END {printf "%.1f", s/1000}' "$LIST"; }
-t "Des fonds du Workshop de Wallpaper Engine pour tester Wallora : $base_n fonds ($(mb base) Go). Aucun classé « Mature » (pas de NSFW)." \
-  "Wallpaper Engine Workshop wallpapers to test Wallora: $base_n wallpapers ($(mb base) GB). None rated \"Mature\" (no NSFW)."
+t "Des fonds du Workshop de Wallpaper Engine pour tester Wallora : $base_n fonds ($(mb base) Go)." \
+  "Wallpaper Engine Workshop wallpapers to test Wallora: $base_n wallpapers ($(mb base) GB)."
 t "Ils iront dans : $DEST" "They go to: $DEST"
 
 say "Ce qu'il faut" "What you need"
