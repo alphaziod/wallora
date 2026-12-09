@@ -183,6 +183,11 @@ const actorSwitch = Object.assign(new Actor(), {meta_window: winSwitch});
 global.window_actors.unshift(actorSwitch);
 ext._manage(winSwitch);
 assert.deepEqual(state().clones, [{monitor: 0, pid: 4545}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4545}], 'the copies moved to the new window at once, wherever it is stacked');
+// Until it has a picture the new window's copy is see-through: the old window's copy stays
+// under it (drawn first), never GNOME's own picture, which is a still of the old wallpaper.
+const firstCopy = [...ext._copies][0];
+const sources = () => firstCopy._widget.children.map(c => c.source);
+assert.deepEqual(sources(), [actorOld, actorSwitch], 'the old copy under, the new one on top');
 // A background GNOME makes now (its picture changed) shows the new window too, not the old one.
 new BackgroundManager({monitor: 0});
 const late = [...ext._copies].at(-1);
@@ -192,6 +197,7 @@ late.destroy();
 winOld.emit('unmanaged');
 actorOld.destroy();
 assert.deepEqual(state().clones, [{monitor: 0, pid: 4545}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4545}], 'the old window closing changes nothing');
+assert.deepEqual(sources(), [actorSwitch], 'the old copy went with its window');
 
 assert.deepEqual(errors, [], 'nothing failed so far');
 

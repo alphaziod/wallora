@@ -80,6 +80,8 @@ class LiveCopy {
         this._bg = backgroundActor;
         this._find = findWindowActor;
         this._clone = null;
+        // The old window's copy, kept under the new one while the wallpaper changes.
+        this._under = null;
         this._pollId = 0;
         this._widget = new St.Widget({
             layout_manager: new Clutter.BinLayout(),
@@ -124,27 +126,55 @@ class LiveCopy {
         this._widget.add_child(this._clone);
     }
 
-    // A new Wallora window on this screen: the copy shows it at once. The new window maps with
-    // its first picture already drawn, so nothing is missed; the old one is left to close.
-    // Waiting for the old one to close kept the old wallpaper on screen while the new one ran,
-    // and GNOME's own backgrounds, made again in between, could pick either of the two.
+    // A new Wallora window on this screen: the copy shows it at once, on top. The old window's
+    // copy stays under it until that window closes: a new window has no picture for a moment
+    // after it maps, and the copy of a window without a picture is see-through — what showed
+    // through was GNOME's own picture, a still of the OLD wallpaper. Waiting for the old
+    // window to close before showing the new one kept the old wallpaper on screen while the
+    // new one ran: here the new one covers it as soon as it has a picture.
     follow() {
         const actor = this._find(this._bg.monitor);
         if (!actor || actor === this._sourceActor)
             return;
+        this._dropUnder();
         if (this._sourceActor && this._sourceGone)
             this._sourceActor.disconnect(this._sourceGone);
+        if (this._clone && this._sourceActor) {
+            const under = {actor: this._sourceActor, clone: this._clone, gone: 0};
+            under.gone = under.actor.connect('destroy', () => {
+                under.gone = 0;
+                if (this._under === under)
+                    this._dropUnder();
+            });
+            this._under = under;
+        } else {
+            this._clone?.destroy();
+        }
         this._sourceActor = null;
         this._sourceGone = 0;
-        this._clone?.destroy();
         this._clone = null;
         this._attach();
+    }
+
+    // The old window's copy goes: its window closed, or a newer one came.
+    _dropUnder() {
+        const under = this._under;
+        if (!under)
+            return;
+        this._under = null;
+        if (under.gone)
+            under.actor.disconnect(under.gone);
+        under.clone.destroy();
     }
 
     _cleanup() {
         if (this._pollId)
             GLib.source_remove(this._pollId);
         this._pollId = 0;
+        // The widget is being destroyed with its children: only the signal is let go here.
+        if (this._under?.gone)
+            this._under.actor.disconnect(this._under.gone);
+        this._under = null;
         if (this._sourceActor && this._sourceGone)
             this._sourceActor.disconnect(this._sourceGone);
         this._sourceActor = null;

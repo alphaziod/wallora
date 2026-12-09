@@ -15,6 +15,11 @@ export class Actor {
     // is for.
     destroy() {
         this.emit('destroy');
+        // A destroyed actor leaves its parent, as in Clutter.
+        if (this.parent) {
+            this.parent.children = this.parent.children.filter(c => c !== this);
+            this.parent = null;
+        }
         const actors = globalThis.global?.window_actors;
         const i = actors ? actors.indexOf(this) : -1;
         if (i >= 0)
