@@ -199,6 +199,7 @@
   "Interface": "Interface",
   "Jeux vidéo": "Video games",
   "L'archive officielle de Valve, dans le dossier où Wallora la cherche : elle n'est décompressée que si son empreinte SHA-256 est celle attendue. steamcmd est un programme 32 bits : il lui faut glibc et libstdc++ en 32 bits (le nom des paquets dépend du système).": "Valve's official archive, in the folder where Wallora looks for it: it is unpacked only if its SHA-256 digest is the expected one. steamcmd is a 32-bit program: it needs 32-bit glibc and libstdc++ (package names depend on the system).",
+  "La bibliothèque Steam de Valve (libsteam_api.so) n'est pas installée : sa licence ne permet pas de la livrer avec Wallora. Télécharge le SDK Steamworks sur partner.steamgames.com (gratuit, avec ton compte Steam), puis copie redistributable_bin/linux64/libsteam_api.so dans {0}. Les téléchargements du Workshop marchent sans elle.": "Valve's Steam library (libsteam_api.so) is not installed: its licence does not allow shipping it with Wallora. Download the Steamworks SDK from partner.steamgames.com (free, with your Steam account), then copy redistributable_bin/linux64/libsteam_api.so into {0}. Workshop downloads work without it.",
   "La collection « {0} » avait déjà tous ces fonds": "The collection “{0}” already had all these wallpapers",
   "La connexion n'a pas abouti.": "The login did not succeed.",
   "La musique et les sons de ce fond (le volume général est dans les réglages)": "The music and sounds of this wallpaper (the general volume is in the settings)",

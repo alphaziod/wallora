@@ -18,8 +18,10 @@ use wallora_library::steam::{SteamcmdEvent, SteamcmdReader};
 /// Why `wallora-steam` could not do what was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// The program, or Valve's library next to it, is not installed.
+    /// The program is not installed.
     NoHelper,
+    /// Valve's `libsteam_api.so` is in none of the places looked at (see `api_dirs`).
+    NoLibrary,
     /// Steam is not running, not logged in, or the account does not own Wallpaper Engine.
     NoSteam,
     /// Steam did not answer in time.
@@ -34,6 +36,7 @@ impl Failure {
     pub fn message(&self) -> String {
         match self {
             Failure::NoHelper => tr("Le lien avec Steam (wallora-steam) n'est pas installé à côté de Wallora."),
+            Failure::NoLibrary => trf("La bibliothèque Steam de Valve (libsteam_api.so) n'est pas installée : sa licence ne permet pas de la livrer avec Wallora. Télécharge le SDK Steamworks sur partner.steamgames.com (gratuit, avec ton compte Steam), puis copie redistributable_bin/linux64/libsteam_api.so dans {0}. Les téléchargements du Workshop marchent sans elle.", &[&user_api_dir().display().to_string()]),
             Failure::NoSteam => tr("Steam ne répond pas : lance Steam, connecte-toi avec le compte qui possède Wallpaper Engine, puis réessaie."),
             Failure::NoAnswer => tr("Steam n'a pas répondu à temps. Réessaie dans un instant."),
             Failure::Partial(_) => tr("Steam a refusé une partie de la demande."),
@@ -49,7 +52,7 @@ impl Failure {
             Some(3) => Err(Failure::Partial(stdout)),
             Some(4) => Err(Failure::NoAnswer),
             // The loader's status when libsteam_api.so is missing.
-            Some(127) => Err(Failure::NoHelper),
+            Some(127) => Err(Failure::NoLibrary),
             _ => Err(Failure::Other(match stderr.lines().rfind(|l| !l.trim().is_empty()) {
                 Some(line) => line.trim().to_owned(),
                 None => tr("arrêt inattendu"),
@@ -63,9 +66,31 @@ fn helper_path() -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("wallora-steam"))).unwrap_or_else(|| PathBuf::from("wallora-steam"))
 }
 
+/// Where the user puts Valve's `libsteam_api.so`: its licence keeps it out of Wallora's own
+/// packages (the AppImage), so it is not next to the program there.
+pub fn user_api_dir() -> PathBuf {
+    wallora_library::data_dir().join("steam-api")
+}
+
+/// The folders `wallora-steam` finds Valve's library in: next to it (a build from source), then
+/// the user's own folder.
+fn api_dirs() -> Vec<PathBuf> {
+    helper_path().parent().map(PathBuf::from).into_iter().chain([user_api_dir()]).collect()
+}
+
 /// Runs `wallora-steam ARGS…` and returns what it printed. Blocking: call it off the main thread.
 pub fn helper(args: &[String]) -> Result<String, Failure> {
-    let output = match Command::new(helper_path()).args(args).stdin(Stdio::null()).output() {
+    let dirs = api_dirs();
+    if !dirs.iter().any(|d| d.join("libsteam_api.so").is_file()) {
+        return Err(Failure::NoLibrary);
+    }
+    // The loader looks next to the program first (its run path), then in these folders.
+    let mut path = std::env::join_paths(&dirs).unwrap_or_default();
+    if let Some(old) = std::env::var_os("LD_LIBRARY_PATH").filter(|p| !p.is_empty()) {
+        path.push(":");
+        path.push(old);
+    }
+    let output = match Command::new(helper_path()).args(args).env("LD_LIBRARY_PATH", path).stdin(Stdio::null()).output() {
         Ok(o) => o,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Failure::NoHelper),
         Err(e) => return Err(Failure::Other(e.to_string())),
@@ -192,7 +217,7 @@ mod tests {
         assert_eq!(Failure::of(Some(1), String::new(), "steam unavailable"), Err(Failure::NoSteam));
         assert_eq!(Failure::of(Some(3), "fail 2 denied\n".into(), ""), Err(Failure::Partial("fail 2 denied\n".into())));
         assert_eq!(Failure::of(Some(4), String::new(), ""), Err(Failure::NoAnswer));
-        assert_eq!(Failure::of(Some(127), String::new(), "error while loading shared libraries"), Err(Failure::NoHelper));
+        assert_eq!(Failure::of(Some(127), String::new(), "error while loading shared libraries"), Err(Failure::NoLibrary));
         assert_eq!(Failure::of(Some(2), String::new(), "usage: wallora-steam …\n\n"), Err(Failure::Other("usage: wallora-steam …".into())));
         assert_eq!(Failure::of(None, String::new(), ""), Err(Failure::Other("arrêt inattendu".into())));
         assert!(Failure::NoSteam.message().contains("lance Steam"));
