@@ -663,7 +663,8 @@ fn refuse(dir: &Path, error: &str) -> ! {
 fn with_saved_values(defaults: &UserValues, id: &str) -> UserValues {
     let mut user = defaults.clone();
     for (k, v) in wallora_library::load_user_values(id) {
-        if user.contains_key(&k) {
+        // Wallora's own sound switch is not one of the wallpaper's properties.
+        if user.contains_key(&k) || k == wallora_scene::sound::SOUND_KEY {
             user.insert(k, v);
         }
     }

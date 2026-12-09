@@ -27,11 +27,32 @@ pub struct Sound {
 /// them: the engine goes from one to the other, and which one it plays, and when, is not
 /// reproduced here.
 pub fn sounds(scene: &Scene, user: &UserValues) -> Vec<Sound> {
+    // Wallora's own switch, in the wallpaper's settings: off, every sound is silent (still
+    // playing, so that it comes back at once and where it is).
+    let on = user.get(SOUND_KEY).and_then(Json::as_bool) != Some(false);
     scene
         .objects
         .iter()
-        .filter_map(|o| Some(Sound { object: o.id, path: first_file(o.sound.as_ref()?)?, volume: volume(o, user), looping: looping(o) }))
+        .filter_map(|o| Some(Sound { object: o.id, path: first_file(o.sound.as_ref()?)?, volume: if on { volume(o, user) } else { 0.0 }, looping: looping(o) }))
         .collect()
+}
+
+/// The key of Wallora's own « Son du fond » switch among a wallpaper's saved values (a name no
+/// wallpaper property can have: they are written without dots).
+pub const SOUND_KEY: &str = "wallora.sound";
+
+/// Whether the wallpaper in `dir` plays a sound: its scene (in the folder, else in
+/// `scene.pkg`) has an object with a `sound`.
+pub fn has_sounds(dir: &Path) -> bool {
+    let bytes = match wallora_formats::paths::safe_join(dir, "scene.json") {
+        Some(path) => std::fs::read(path).ok(),
+        None => wallora_formats::paths::safe_join(dir, "scene.pkg")
+            .and_then(|p| wallora_formats::Package::open(p).ok())
+            .and_then(|pkg| pkg.get("scene.json").map(<[u8]>::to_vec)),
+    };
+    bytes
+        .and_then(|b| crate::from_slice::<Scene>(&b).ok())
+        .is_some_and(|scene| !sounds(&scene, &UserValues::new()).is_empty())
 }
 
 /// The file of a sound inside the wallpaper's folder.
@@ -175,6 +196,27 @@ mod tests {
         // Neither here nor packed, or leaving the folder: nothing.
         assert!(file(&dir, "sounds/missing.mp3", &cache).is_err());
         assert!(file(&dir, "../outside.mp3", &cache).is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_sound_switch_silences_every_sound_and_a_packed_scene_says_it_has_some() {
+        let s = scene(r#"{"objects":[{"id":3,"sound":["sounds/a.mp3"],"volume":0.6}]}"#);
+        let mut user = UserValues::new();
+        assert_eq!(sounds(&s, &user)[0].volume, 0.6);
+        user.insert(SOUND_KEY.into(), Json::Bool(false));
+        assert_eq!(sounds(&s, &user)[0].volume, 0.0);
+        user.insert(SOUND_KEY.into(), Json::Bool(true));
+        assert_eq!(sounds(&s, &user)[0].volume, 0.6);
+
+        let root = std::env::temp_dir().join(format!("wallora-scene-has-sounds-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!has_sounds(&root));
+        std::fs::write(root.join("scene.pkg"), package("scene.json", br#"{"objects":[{"id":1,"sound":["sounds/x.mp3"]}]}"#)).unwrap();
+        assert!(has_sounds(&root));
+        std::fs::write(root.join("scene.pkg"), package("scene.json", br#"{"objects":[{"id":1}]}"#)).unwrap();
+        assert!(!has_sounds(&root));
         std::fs::remove_dir_all(&root).ok();
     }
 

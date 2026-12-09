@@ -30,12 +30,17 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
     let Some(project) = project else { return };
     let ordered = project.ordered_properties();
     let editable = ordered.iter().filter(|(_, p)| !matches!(p.kind.as_str(), "group" | "text")).count();
-    if editable == 0 {
+    // Wallora's own switch for the wallpaper's sound, first, when it has one.
+    let has_sound = wallora_scene::sound::has_sounds(&w.dir);
+    if editable == 0 && !has_sound {
         container.append(&gtk::Label::builder().label("Ce fond n'a pas de réglages.").xalign(0.0).css_classes(["dim-label", "caption"]).build());
         return;
     }
 
-    let defaults: Map<String, Json> = project.default_values().into_iter().collect();
+    let mut defaults: Map<String, Json> = project.default_values().into_iter().collect();
+    if has_sound {
+        defaults.insert(wallora_scene::sound::SOUND_KEY.to_owned(), Json::Bool(true));
+    }
     let mut values = defaults.clone();
     for (k, v) in wallora_library::load_user_values(&w.id) {
         if values.contains_key(&k) {
@@ -65,6 +70,13 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
 
     let mut group = adw::PreferencesGroup::new();
     container.append(&group);
+    if has_sound {
+        let switch: Option<Property> = serde_json::from_value(serde_json::json!({"type": "bool", "text": "Son du fond", "value": true})).ok();
+        if let Some(row) = switch.and_then(|switch| row(wallora_scene::sound::SOUND_KEY, &switch, &state)) {
+            row.set_tooltip_text(Some("La musique et les sons de ce fond (le volume général est dans les réglages)"));
+            group.add(&row);
+        }
+    }
     for (key, p) in ordered {
         if p.kind == "group" {
             group = adw::PreferencesGroup::builder().title(glib::markup_escape_text(&clean_text(&p.text))).build();
