@@ -4,6 +4,30 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.01a] - 2026-12-09
+
+First public alpha, as an AppImage (`Wallora-x86_64.AppImage`, glibc 2.39+).
+
+### Added
+
+- A welcome page on first start: what the system has, what is left to set up (GNOME extension, Wallpaper Engine, Steam account, Valve's `libsteam_api.so`), and the language.
+- English translation of the whole app; the language is chosen in Settings.
+- Choice of renderer in Settings (Vulkan by default, OpenGL), with an automatic fallback to OpenGL.
+- Per-screen wallpapers and framing for vertical screens.
+- Video frames converted from YUV to RGBA by the graphics card (4K video: ffmpeg 143 % -> 51 % of a core).
+- A disk cache of translated shaders (second start of a wallpaper about ten times faster).
+
+### Fixed
+
+- The previous wallpaper no longer flashes between two wallpapers (GNOME and X11).
+- Openbox (X11): the desktop's right-click menu opens again over the wallpaper.
+
+### Known limits
+
+- 3D scenes cannot work 100 % yet: they were written without a real 3D wallpaper to check them. Reports of 3D wallpapers are especially welcome.
+- No start without systemd yet (planned for 0.03a).
+
+
 ### Added
 
 #### 2026-12-07
