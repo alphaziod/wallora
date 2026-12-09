@@ -237,10 +237,10 @@ fn lock(dir: &Path) -> Result<std::fs::File, String> {
 /// What the user is told when the launch lock cannot be taken.
 const LOCK_UNAVAILABLE: &str = "Le verrou de lancement est indisponible : aucun fond ne peut être lancé.";
 
-/// The folder the launch lock lives in: the session's own runtime folder, else the temporary
-/// one.
-fn lock_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+/// The folder the launch lock lives in: the session's own runtime folder. A shared temporary
+/// folder is not used: another account could hold the file there and make every launch wait.
+fn lock_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir())
 }
 
 /// The launch lock of `dir`. In a shared `/tmp` the file could be a link to anything: it is
@@ -258,8 +258,16 @@ fn lock_in(dir: &Path) -> Option<std::fs::File> {
         }
         Err(_) => return None,
     };
-    f.lock().ok()?;
-    Some(f)
+    // The lock is taken at once: a launch that cannot take it is refused instead of waiting
+    // for ever behind a lock nobody will release. Two seconds of patience are left for the
+    // clicks that come twice.
+    for _ in 0..40 {
+        if f.try_lock().is_ok() {
+            return Some(f);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
 }
 
 /// The wallpaper folder a player process plays: the first argument of its command line.
@@ -371,7 +379,7 @@ fn start_failure(log: &str, active: bool, marker: &Marker) -> Option<String> {
 pub fn stop() {
     // Stopping is idempotent: a lock that cannot be taken does not keep the wallpaper from
     // being stopped.
-    let _lock = lock(&lock_dir()).ok();
+    let _lock = lock_dir().and_then(|dir| lock(&dir).ok());
     stop_units();
     let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
 }
@@ -429,7 +437,8 @@ fn is_scene(dir: &Path) -> bool {
 
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
-    apply_in(&lock_dir(), dir)
+    let lock_dir = lock_dir().ok_or_else(|| LOCK_UNAVAILABLE.to_string())?;
+    apply_in(&lock_dir, dir)
 }
 
 /// The launch, with the folder the launch lock lives in.
