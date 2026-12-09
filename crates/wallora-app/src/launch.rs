@@ -77,6 +77,40 @@ pub(crate) fn bin(name: &str) -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).unwrap_or_else(|| PathBuf::from(name))
 }
 
+/// A player program, as a service runs it. The service outlives the app, and from an AppImage
+/// the app's own folder exists only while the app runs (it is the AppImage's mount): there the
+/// players, which need nothing but the C library, are copied once per version into
+/// `$XDG_DATA_HOME/wallora/bin` and run from there.
+fn player_bin(name: &str) -> PathBuf {
+    let inside = bin(name);
+    if std::env::var_os("APPIMAGE").is_none() {
+        return inside;
+    }
+    stable_copy(&inside, &data_base().join("wallora/bin")).unwrap_or(inside)
+}
+
+/// `from` copied into `dir`, unless the copy there is already of the same file (same size and
+/// time, kept in a stamp next to it). A copy replaces the old one in one rename: a player still
+/// running the old one keeps it.
+fn stable_copy(from: &Path, dir: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = from.metadata().ok()?;
+    let stamp = format!("{} {:?}", meta.len(), meta.modified().ok()?);
+    let name = from.file_name()?;
+    let to = dir.join(name);
+    let stamp_file = dir.join(format!("{}.stamp", name.to_string_lossy()));
+    if to.is_file() && std::fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp) {
+        return Some(to);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let part = dir.join(format!(".{}.part", name.to_string_lossy()));
+    std::fs::copy(from, &part).ok()?;
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).ok()?;
+    std::fs::rename(&part, &to).ok()?;
+    std::fs::write(&stamp_file, stamp).ok()?;
+    Some(to)
+}
+
 fn systemctl(args: &[&str]) -> Command {
     let mut c = Command::new("systemctl");
     // "Unit … not loaded" when stopping a service already gone is expected: kept out of the output.
@@ -195,7 +229,7 @@ impl Desktop {
 
     /// The player, its mode flag and the environment it needs.
     fn player(&self) -> (PathBuf, Option<&'static str>, Vec<String>) {
-        let view = bin("wallora-view");
+        let view = player_bin("wallora-view");
         match self {
             Self::Gnome { socket, .. } => (view, Some("--gnome"), vec![format!("WAYLAND_DISPLAY={}", socket.display()), "DISPLAY=".into()]),
             Self::GnomeX11 { display, auth } => {
@@ -205,7 +239,7 @@ impl Desktop {
                 let mut env = vec![format!("WAYLAND_DISPLAY={w}")];
                 // niri tells which windows hide the wallpaper through its IPC socket.
                 env.extend(wallora_desktop::niri::socket().map(|s| format!("NIRI_SOCKET={s}")));
-                (bin("wallora-wayland"), None, env)
+                (player_bin("wallora-wayland"), None, env)
             }
             Self::X11(d) => {
                 let mut env = vec![format!("DISPLAY={d}"), "WAYLAND_DISPLAY=".into()];
@@ -646,6 +680,25 @@ pub fn command_line(args: &[String]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_is_copied_once_and_again_when_it_changes() {
+        let base = std::env::temp_dir().join(format!("wallora-stable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("mount")).unwrap();
+        let from = base.join("mount/wallora-view");
+        std::fs::write(&from, b"one").unwrap();
+        let to = stable_copy(&from, &base.join("bin")).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"one");
+        let first = std::fs::metadata(&to).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(stable_copy(&from, &base.join("bin")).unwrap(), to);
+        assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), first, "the same file is not copied again");
+        std::fs::write(&from, b"two!").unwrap();
+        stable_copy(&from, &base.join("bin")).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"two!", "a new version replaces the copy");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn extension_grace_only_while_the_shell_starts() {

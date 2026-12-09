@@ -1,0 +1,20 @@
+# The AppImage is built on Debian 13 (glibc 2.41, GTK 4.18, libadwaita 1.7): the oldest base that
+# has the GTK and libadwaita Wallora needs. Built on a newer system it would run only there
+# (glibc's symbols are versioned: a build on glibc 2.44 asks for 2.44).
+FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git pkg-config file patchelf \
+        clang libclang-dev python3 \
+        libgtk-4-dev libadwaita-1-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+        libglib2.0-bin librsvg2-common gstreamer1.0-plugins-base \
+    && rm -rf /var/lib/apt/lists/*
+ARG RUST=1.100.1
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST"
+# The packaging tools, from their own projects' releases.
+RUN mkdir -p /opt/tools && cd /opt/tools \
+    && curl -sSfLO https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+    && curl -sSfLO https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh \
+    && curl -sSfLO https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+    && chmod +x *.AppImage *.sh
+ENV PATH=/opt/tools:$PATH APPIMAGE_EXTRACT_AND_RUN=1
