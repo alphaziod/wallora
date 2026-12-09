@@ -428,6 +428,9 @@ fn bone_list(r: &mut Reader) -> Result<Vec<Bone>> {
         ensure(parent >= -1 && (parent as i64) < i as i64, "invalid bone parent")?;
         ensure(r.u32()? == 64, "unexpected bone matrix size")?;
         let matrix = r.f32s()?;
+        // The bone matrix is the skinning matrix of the 3D pass: a NaN there poisons it as a
+        // NaN in the bounds does.
+        ensure(matrix.iter().all(|x| x.is_finite()), "non-finite bone matrix")?;
         let metadata = r.cstr()?.to_string();
         bones.push(Bone { name, parent: usize::try_from(parent).ok(), matrix, metadata });
     }
@@ -633,6 +636,51 @@ mod tests {
         data
     }
 
+    /// A valid MDLV0021 puppet: one skinned mesh with one triangle, and one bone. The bone
+    /// matrix starts at the returned offset.
+    fn puppet() -> (Vec<u8>, usize) {
+        let mut data = b"MDLV0021\0".to_vec();
+        words(&mut data, &[0x0180_0009, 1, 1]); // flags, one group, one mesh
+        data.extend(b"materials/test.json\0");
+        words(&mut data, &[0]); // the mesh flags
+        words(&mut data, &[0; 6]); // the bounds
+        words(&mut data, &[0x0180_000F, 80]); // the vertex format, the vertex block size
+        let mut vertex = Vec::new();
+        words(&mut vertex, &[0; 6]); // the position, the normal
+        words(&mut vertex, &[0; 4]); // the tangent
+        words(&mut vertex, &[0; 4]); // the bone indices
+        vertex.extend(1.0_f32.to_le_bytes()); // the weights: one bone at full weight
+        vertex.extend([0; 12]);
+        words(&mut vertex, &[0; 2]); // the uv
+        data.extend(&vertex);
+        words(&mut data, &[6]); // the index block size
+        data.extend([0; 6]); // one triangle
+        data.extend([0, 1]); // no auxiliary positions, one bone range
+        words(&mut data, &[16, 0, 0, 0, 3]); // the bone range table
+        // The skeleton: one bone, then the tables that follow it.
+        let mut skeleton = Vec::new();
+        words(&mut skeleton, &[1]); // one bone
+        skeleton.extend(b"bone\0");
+        words(&mut skeleton, &[0]); // a reserved word
+        skeleton.extend((-1i32).to_le_bytes()); // no parent
+        words(&mut skeleton, &[64]); // the matrix size
+        let matrix_at = skeleton.len();
+        words(&mut skeleton, &[0; 16]); // the matrix
+        skeleton.extend(b"\0"); // the metadata
+        skeleton.extend([0; 2]); // no target
+        skeleton.extend([0; 5]); // reserved
+        skeleton.extend([0; 2]); // no auxiliary record
+        skeleton.extend([0; 2]); // no group
+        skeleton.extend([0; 3]); // the three flags
+        let at = data.len() + b"MDLS0004\0".len() + 4 + matrix_at;
+        let end = data.len() + b"MDLS0004\0".len() + 4 + skeleton.len();
+        data.extend(b"MDLS0004\0");
+        words(&mut data, &[end as u32]);
+        data.extend(&skeleton);
+        data.push(0); // the model's last zero byte
+        (data, at)
+    }
+
     #[test]
     fn mdlv0023_mesh_reads_mask_texture_and_both_bone_lists() {
         let mut data = b"materials/example.json\0".to_vec();
@@ -706,8 +754,21 @@ mod tests {
         assert!(Model::parse(&data).is_err());
     }
 
+    /// The bone matrix is the skinning matrix of the 3D pass: a NaN there poisons the pass
+    /// as a NaN in the bounds does.
+    #[test]
+    fn a_model_with_a_non_finite_bone_matrix_is_rejected() {
+        let (mut data, at) = puppet();
+        data[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let (mut data, at) = puppet();
+        data[at + 4..at + 8].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
     #[test]
     fn a_model_with_finite_values_is_still_accepted() {
         assert!(Model::parse(&model()).is_ok());
+        assert!(Model::parse(&puppet().0).is_ok());
     }
 }
