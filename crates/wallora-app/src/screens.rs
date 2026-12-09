@@ -21,6 +21,7 @@
 //! does not send a signal must not leave the application in the dark.
 
 use adw::prelude::*;
+use crate::i18n::trf;
 use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -324,7 +325,7 @@ pub fn set_wallpaper(setups: &mut Setups, connector: &str, wallpaper: Option<Pat
     if let Some(path) = &wallpaper
         && !path.is_absolute()
     {
-        return Err(format!("« {} » n'est pas un chemin absolu : le fond ne serait pas trouvé par le lecteur.", path.display()));
+        return Err(trf("« {0} » n'est pas un chemin absolu : le fond ne serait pas trouvé par le lecteur.", &[&path.display().to_string()]));
     }
     setups.set_wallpaper(connector, wallpaper);
     Ok(())

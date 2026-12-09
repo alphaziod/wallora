@@ -12,6 +12,7 @@
 //! `crop` for the rules themselves.
 
 use adw::prelude::*;
+use crate::i18n::{tr, trf};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -275,12 +276,12 @@ impl FramingView {
         scale.set_value_pos(gtk::PositionType::Right);
         scale.set_hexpand(true);
         scale.set_value(frame.zoom as f64);
-        scale.set_tooltip_text(Some("Zoom : la taille de la zone"));
-        let reset = gtk::Button::builder().label("Réinitialiser").css_classes(["flat"]).build();
+        scale.set_tooltip_text(Some(&tr("Zoom : la taille de la zone")));
+        let reset = gtk::Button::builder().label(tr("Réinitialiser")).css_classes(["flat"]).build();
         let info = gtk::Label::builder().xalign(0.0).css_classes(["dim-label", "caption"]).build();
 
         let controls = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(8).build();
-        controls.append(&gtk::Label::builder().label("Zoom").css_classes(["dim-label"]).build());
+        controls.append(&gtk::Label::builder().label(tr("Zoom")).css_classes(["dim-label"]).build());
         controls.append(&scale);
         controls.append(&reset);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
@@ -461,12 +462,12 @@ impl Inner {
         let Some((pw, ph)) = state.picture else {
             // The preview has not answered yet: it is the still picture that will say when
             // there is nothing to show.
-            self.ui.info.set_label("Chargement de l'aperçu…");
+            self.ui.info.set_label(&tr("Chargement de l'aperçu…"));
             return;
         };
         let [_, _, w, h] = crop((pw, ph), self.screen, state.frame);
         let zone = format!("{} × {} px", (w * pw as f32).round() as i32, (h * ph as f32).round() as i32);
-        self.ui.info.set_label(&format!("Écran {sw} × {sh} px · zone montrée {zone} · fond entier {pw} × {ph} px"));
+        self.ui.info.set_label(&trf("Écran {0} × {1} px · zone montrée {2} · fond entier {3} × {4} px", &[&sw.to_string(), &sh.to_string(), &zone, &pw.to_string(), &ph.to_string()]));
     }
 
     /// The pointer presses the zone: what it takes hold of is kept until it moves.
@@ -683,7 +684,7 @@ impl Inner {
             // Nothing to show: said, unless the stream already gave the picture's size (the
             // information line then tells what the zone is).
             if self.state.borrow().picture.is_none() {
-                self.ui.info.set_label("Aperçu indisponible");
+                self.ui.info.set_label(&tr("Aperçu indisponible"));
             }
             return;
         };

@@ -22,6 +22,7 @@ use wallora_desktop::screens::{Change, Orientation, Screen};
 use wallora_scene::framing::Frame;
 
 use crate::framing::FramingView;
+use crate::i18n::{tr, trf};
 use crate::screens;
 
 /// What the bar needs from the application.
@@ -59,7 +60,7 @@ impl Sheet {
     fn open(path: Option<PathBuf>) -> Self {
         let (setups, trouble) = match &path {
             Some(path) => (screens::load_setups(path), trouble(path)),
-            None => (Setups::default(), Some("Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable.".to_owned())),
+            None => (Setups::default(), Some(tr("Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable."))),
         };
         Sheet { path, setups, waiting: None, trouble }
     }
@@ -100,7 +101,7 @@ impl Sheet {
     /// Writes the setups of the screens to the file the players read.
     fn write(&mut self) -> Result<(), String> {
         let Some(path) = self.path.clone() else {
-            return Err("Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable.".to_owned());
+            return Err(tr("Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable."));
         };
         self.waiting = None;
         match screens::save_setups(&self.setups, &path) {
@@ -108,7 +109,7 @@ impl Sheet {
                 self.trouble = None;
                 Ok(())
             }
-            Err(e) => Err(format!("Les fonds par écran n'ont pas pu être enregistrés : {e}")),
+            Err(e) => Err(trf("Les fonds par écran n'ont pas pu être enregistrés : {0}", &[&e.to_string()])),
         }
     }
 
@@ -128,13 +129,13 @@ impl Sheet {
 /// read. A file that is not there is not a trouble: the screens then show what Wallora was
 /// started with.
 fn trouble(path: &Path) -> Option<String> {
-    let what = || format!("« {} »", path.display());
+    let what = || trf("« {0} »", &[&path.display().to_string()]);
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => Some(format!("{} n'a pas pu être lu ({e}) : les écrans montrent le fond en cours, et le fichier sera remplacé au prochain enregistrement.", what())),
+        Err(e) => Some(trf("{0} n'a pas pu être lu ({1}) : les écrans montrent le fond en cours, et le fichier sera remplacé au prochain enregistrement.", &[&what(), &e.to_string()])),
         Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
             .err()
-            .map(|e| format!("{} n'est pas un fichier d'écrans valide ({e}) : les écrans montrent le fond en cours, et le fichier sera remplacé au prochain enregistrement.", what())),
+            .map(|e| trf("{0} n'est pas un fichier d'écrans valide ({1}) : les écrans montrent le fond en cours, et le fichier sera remplacé au prochain enregistrement.", &[&what(), &e.to_string()])),
     }
 }
 
@@ -190,9 +191,9 @@ pub fn bar(hooks: Hooks) -> ScreenBar {
     let sheet = Sheet::open(screens::setups_path());
     let buttons = gtk::Box::builder().css_classes(["linked"]).build();
     let details = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["dim-label", "caption"]).build();
-    let framing_button = gtk::Button::builder().label("Cadrer…").tooltip_text("Choisir la partie du fond que cet écran montre").visible(false).build();
+    let framing_button = gtk::Button::builder().label(tr("Cadrer…")).tooltip_text(tr("Choisir la partie du fond que cet écran montre")).visible(false).build();
     let widget = gtk::Box::builder().spacing(10).margin_top(8).margin_start(12).margin_end(12).css_classes(["wallora-screens"]).build();
-    widget.append(&gtk::Label::builder().label("Écran").css_classes(["dim-label"]).build());
+    widget.append(&gtk::Label::builder().label(tr("Écran")).css_classes(["dim-label"]).build());
     widget.append(&buttons);
     widget.append(&details);
     widget.append(&framing_button);
@@ -327,14 +328,14 @@ impl Inner {
         self.rebuild();
         let mut said = Vec::new();
         for screen in &diff.added {
-            said.push(format!("{} branché", screen.connector));
+            said.push(trf("{0} branché", &[&screen.connector]));
         }
         for screen in &diff.removed {
-            said.push(format!("{} débranché", screen.connector));
+            said.push(trf("{0} débranché", &[&screen.connector]));
         }
         for changed in &diff.changed {
-            let what: Vec<String> = changed.changes.iter().map(|c| change_label(*c).to_owned()).collect();
-            said.push(format!("{} : {}", changed.after.connector, what.join(", ")));
+            let what: Vec<String> = changed.changes.iter().map(|c| change_label(*c)).collect();
+            said.push(trf("{0} : {1}", &[&changed.after.connector, &what.join(", ")]));
         }
         if !said.is_empty() {
             (self.hooks.say)(said.join(" · "));
@@ -357,7 +358,7 @@ impl Inner {
             self.buttons.remove(&child);
         }
         let target = self.target.borrow().clone();
-        let everywhere = gtk::ToggleButton::builder().label("Tous").tooltip_text(format!("Appliquer le fond sur tous les écrans — {}", summary_of(&all))).active(target.is_none()).build();
+        let everywhere = gtk::ToggleButton::builder().label(tr("Tous")).tooltip_text(trf("Appliquer le fond sur tous les écrans — {0}", &[&summary_of(&all)])).active(target.is_none()).build();
         {
             let inner = self.clone();
             everywhere.connect_toggled(move |b| {
@@ -416,7 +417,7 @@ impl Inner {
                 let shows = sheet.setups.get(&screen.connector).and_then(|s| s.wallpaper.clone()).or(started_with);
                 let mut text = format!("{} · {} · {}", screen_title(screen), orientation_label(screen.orientation), details_of(screen, &all));
                 if let Some(folder) = shows {
-                    text.push_str(&format!(" · montre « {} »", title_of(&library, &folder)));
+                    text.push_str(&trf(" · montre « {0} »", &[&title_of(&library, &folder)]));
                 }
                 self.details.set_label(&text);
                 let vertical = screen.orientation == Orientation::Portrait;
@@ -427,13 +428,13 @@ impl Inner {
                     self.framing_button.remove_css_class("suggested-action");
                 }
                 let frame = sheet.frame(&screen.connector);
-                self.framing_button.set_tooltip_text(Some(&format!("Choisir la partie du fond que {} montre. {}", screen_title(screen), frame_label(frame))));
+                self.framing_button.set_tooltip_text(Some(&trf("Choisir la partie du fond que {0} montre. {1}", &[&screen_title(screen), &frame_label(frame)])));
             }
             None => {
                 let text = match all.len() {
                     0 => String::new(),
                     1 => format!("{} · {}", screen_title(&all[0]), details_of(&all[0], &all)),
-                    n => format!("Le fond choisi s'applique aux {n} écrans."),
+                    n => trf("Le fond choisi s'applique aux {0} écrans.", &[&n.to_string()]),
                 };
                 self.details.set_label(&text);
                 // A single screen can still be framed.
@@ -478,19 +479,19 @@ impl Inner {
 
         let vertical = screen.orientation == Orientation::Portrait;
         let question = if vertical {
-            format!("{} est vertical : quelle partie du fond veux-tu y voir ?", screen_title(screen))
+            trf("{0} est vertical : quelle partie du fond veux-tu y voir ?", &[&screen_title(screen)])
         } else {
-            format!("Quelle partie du fond veux-tu voir sur {} ?", screen_title(screen))
+            trf("Quelle partie du fond veux-tu voir sur {0} ?", &[&screen_title(screen)])
         };
         let title = gtk::Label::builder().label(question).xalign(0.0).wrap(true).css_classes(["title-3"]).build();
         let subtitle = gtk::Label::builder()
-            .label("Glisse la zone, tire ses coins ou zoome à la molette, puis applique.")
+            .label(tr("Glisse la zone, tire ses coins ou zoome à la molette, puis applique."))
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label", "caption"])
             .build();
-        let cancel = gtk::Button::builder().label("Annuler").css_classes(["pill"]).build();
-        let done = gtk::Button::builder().label("Appliquer").css_classes(["suggested-action", "pill"]).build();
+        let cancel = gtk::Button::builder().label(tr("Annuler")).css_classes(["pill"]).build();
+        let done = gtk::Button::builder().label(tr("Appliquer")).css_classes(["suggested-action", "pill"]).build();
         let actions = gtk::Box::builder().spacing(10).halign(gtk::Align::End).build();
         actions.append(&cancel);
         actions.append(&done);
@@ -502,7 +503,7 @@ impl Inner {
         content.append(&widget);
         content.append(&actions);
         let dialog = adw::Dialog::builder()
-            .title(format!("Cadrage — {}", screen_title(screen)))
+            .title(trf("Cadrage — {0}", &[&screen_title(screen)]))
             .content_width(if vertical { 760 } else { 980 })
             .content_height(if vertical { 900 } else { 720 })
             .child(&content)
@@ -544,7 +545,7 @@ impl Inner {
         drop(open);
         self.show_details();
         if keep {
-            (self.hooks.say)(format!("{} : cadrage appliqué.", framing.connector));
+            (self.hooks.say)(trf("{0} : cadrage appliqué.", &[&framing.connector]));
         }
     }
 }
@@ -574,10 +575,10 @@ fn title_of(library: &[(String, PathBuf)], folder: &Path) -> String {
 fn framing_wallpaper(connector: &str, setup: Option<&Setup>, started_with: Option<&Path>) -> Result<PathBuf, String> {
     let folder = setup.and_then(|s| s.wallpaper.clone()).or_else(|| started_with.map(Path::to_path_buf));
     let Some(folder) = folder else {
-        return Err(format!("Aucun fond à cadrer pour {connector} : cet écran n'a pas de fond à lui, et aucun fond n'est lancé."));
+        return Err(trf("Aucun fond à cadrer pour {0} : cet écran n'a pas de fond à lui, et aucun fond n'est lancé.", &[connector]));
     };
     if !folder.exists() {
-        return Err(format!("Le fond de {connector} n'existe plus ({}) : il ne peut pas être cadré.", folder.display()));
+        return Err(trf("Le fond de {0} n'existe plus ({1}) : il ne peut pas être cadré.", &[connector, &folder.display().to_string()]));
     }
     Ok(folder)
 }
@@ -587,10 +588,11 @@ fn framing_wallpaper(connector: &str, setup: Option<&Setup>, started_with: Optio
 /// The line that says how many screens there are, and which.
 fn summary_of(all: &[Screen]) -> String {
     if all.is_empty() {
-        return "Aucun écran n'a été trouvé.".to_owned();
+        return tr("Aucun écran n'a été trouvé.");
     }
     let names: Vec<String> = all.iter().map(|s| format!("{} ({} × {})", screen_title(s), s.native.0, s.native.1)).collect();
-    format!("{} écran{} : {}", names.len(), if names.len() > 1 { "s" } else { "" }, names.join(", "))
+    let (how_many, joined) = (names.len().to_string(), names.join(", "));
+    if names.len() > 1 { trf("{0} écrans : {1}", &[&how_many, &joined]) } else { trf("{0} écran : {1}", &[&how_many, &joined]) }
 }
 
 /// What the page has to say in the bottom bar: what keeps the page from being fully
@@ -598,16 +600,16 @@ fn summary_of(all: &[Screen]) -> String {
 fn notices(all: &[Screen], setups: &Setups, file: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if all.is_empty() {
-        out.push("Aucun écran n'a été détecté : branche un écran, il apparaîtra ici.".to_owned());
+        out.push(tr("Aucun écran n'a été détecté : branche un écran, il apparaîtra ici."));
     }
     for screen in all.iter().filter(|s| !has_connector(s)) {
-        out.push(format!("Un écran n'a pas de connecteur connu : ses réglages sont enregistrés sous « {} ».", screen.connector));
+        out.push(trf("Un écran n'a pas de connecteur connu : ses réglages sont enregistrés sous « {0} ».", &[&screen.connector]));
     }
     for screen in all {
         if let Some(folder) = setups.get(&screen.connector).and_then(|s| s.wallpaper.as_deref())
             && !folder.exists()
         {
-            out.push(format!("Le fond de {} n'existe plus : {}.", screen_title(screen), folder.display()));
+            out.push(trf("Le fond de {0} n'existe plus : {1}.", &[&screen_title(screen), &folder.display().to_string()]));
         }
     }
     out.extend(file.map(str::to_owned));
@@ -616,7 +618,7 @@ fn notices(all: &[Screen], setups: &Setups, file: Option<&str>) -> Vec<String> {
 
 /// The name of a screen, as the page shows it.
 fn screen_title(screen: &Screen) -> String {
-    if has_connector(screen) { screen.connector.clone() } else { format!("Écran sans connecteur ({})", screen.connector) }
+    if has_connector(screen) { screen.connector.clone() } else { trf("Écran sans connecteur ({0})", &[&screen.connector]) }
 }
 
 /// Whether the desktop gave the screen a connector of its own. A desktop that names no
@@ -630,7 +632,7 @@ fn has_connector(screen: &Screen) -> bool {
 fn details_of(screen: &Screen, all: &[Screen]) -> String {
     let mut out = format!("{} × {} px", screen.native.0, screen.native.1);
     if (screen.scale - 1.0).abs() > 0.001 {
-        out.push_str(&format!(" · échelle {} %", (screen.scale * 100.0).round() as i32));
+        out.push_str(&trf(" · échelle {0} %", &[&((screen.scale * 100.0).round() as i32).to_string()]));
     }
     if let Some(hz) = screen.refresh_hz {
         out.push_str(&format!(" · {} Hz", hz.round()));
@@ -643,7 +645,7 @@ fn details_of(screen: &Screen, all: &[Screen]) -> String {
 fn placement(screen: &Screen, all: &[Screen]) -> String {
     let others: Vec<&Screen> = all.iter().filter(|s| s.connector != screen.connector).collect();
     if others.is_empty() {
-        return "seul écran".to_owned();
+        return tr("seul écran");
     }
     let (cx, cy) = (screen.logical[0] + screen.logical[2] / 2.0, screen.logical[1] + screen.logical[3] / 2.0);
     let mut best: Option<(f64, String)> = None;
@@ -651,11 +653,11 @@ fn placement(screen: &Screen, all: &[Screen]) -> String {
         let (dx, dy) = (other.logical[0] + other.logical[2] / 2.0 - cx, other.logical[1] + other.logical[3] / 2.0 - cy);
         let name = screen_title(other);
         let said = if dx.abs() >= dy.abs() {
-            if dx > 0.0 { format!("à gauche de {name}") } else { format!("à droite de {name}") }
+            if dx > 0.0 { trf("à gauche de {0}", &[&name]) } else { trf("à droite de {0}", &[&name]) }
         } else if dy > 0.0 {
-            format!("au-dessus de {name}")
+            trf("au-dessus de {0}", &[&name])
         } else {
-            format!("en dessous de {name}")
+            trf("en dessous de {0}", &[&name])
         };
         let distance = dx.abs() + dy.abs();
         if best.as_ref().is_none_or(|(d, _)| distance < *d) {
@@ -668,46 +670,46 @@ fn placement(screen: &Screen, all: &[Screen]) -> String {
 /// What the framing of a screen is, in words.
 fn frame_label(frame: Frame) -> String {
     if frame.is_centred() {
-        return "Le fond est montré entier, centré.".to_owned();
+        return tr("Le fond est montré entier, centré.");
     }
-    let mut parts = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     if frame.x < 0.45 {
-        parts.push("à gauche");
+        parts.push(tr("à gauche"));
     } else if frame.x > 0.55 {
-        parts.push("à droite");
+        parts.push(tr("à droite"));
     }
     if frame.y < 0.45 {
-        parts.push("en haut");
+        parts.push(tr("en haut"));
     } else if frame.y > 0.55 {
-        parts.push("en bas");
+        parts.push(tr("en bas"));
     }
-    let mut out = if parts.is_empty() { "Le fond est centré.".to_owned() } else { format!("Le fond est décalé {}.", parts.join(", ")) };
+    let mut out = if parts.is_empty() { tr("Le fond est centré.") } else { trf("Le fond est décalé {0}.", &[&parts.join(", ")]) };
     if frame.zoom > 1.01 {
-        out.push_str(&format!(" Zoom ×{:.1}.", frame.zoom));
+        out.push_str(&trf(" Zoom ×{0}.", &[&format!("{:.1}", frame.zoom)]));
     }
     out
 }
 
 /// The name of an orientation.
-fn orientation_label(orientation: Orientation) -> &'static str {
+fn orientation_label(orientation: Orientation) -> String {
     match orientation {
-        Orientation::Landscape => "paysage",
-        Orientation::Portrait => "portrait",
-        Orientation::Square => "carré",
+        Orientation::Landscape => tr("paysage"),
+        Orientation::Portrait => tr("portrait"),
+        Orientation::Square => tr("carré"),
     }
 }
 
 /// The name of a change, as it is said.
-fn change_label(change: Change) -> &'static str {
+fn change_label(change: Change) -> String {
     match change {
-        Change::Resolution => "résolution",
-        Change::LogicalSize => "taille",
-        Change::Position => "position",
-        Change::Orientation => "orientation",
-        Change::Scale => "échelle",
-        Change::Transform => "rotation",
-        Change::Refresh => "fréquence",
-        Change::Primary => "écran principal",
+        Change::Resolution => tr("résolution"),
+        Change::LogicalSize => tr("taille"),
+        Change::Position => tr("position"),
+        Change::Orientation => tr("orientation"),
+        Change::Scale => tr("échelle"),
+        Change::Transform => tr("rotation"),
+        Change::Refresh => tr("fréquence"),
+        Change::Primary => tr("écran principal"),
     }
 }
 
