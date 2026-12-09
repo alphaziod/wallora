@@ -62,17 +62,31 @@ export class AccentPainter {
         this._paint();
     }
 
+    // The theme's own sheets: GNOME's (`default_stylesheet`) and a user theme's on top of it
+    // (`application_stylesheet`, set only when one is chosen), in the order St reads them.
+    static _sheets(theme) {
+        return [theme?.default_stylesheet, theme?.application_stylesheet].filter(f => f);
+    }
+
+    static _sourceOf(theme) {
+        return AccentPainter._sheets(theme).map(f => f.get_uri()).join(' ');
+    }
+
     _follow() {
         // The sheet is loaded again only when the theme itself changed: loading it changes the
         // context too, and must not loop.
         const theme = this._context.get_theme();
-        if (theme !== this._theme || theme?.application_stylesheet?.get_uri() !== this._source)
+        if (this._color && (theme !== this._theme || AccentPainter._sourceOf(theme) !== this._source))
             this._paint();
     }
 
     _unload() {
-        if (this._file && this._theme)
-            this._theme.unload_stylesheet(this._file);
+        // From the theme it was loaded into, and from the one in use now: a new theme takes the
+        // sheets of the one before it.
+        if (this._file) {
+            for (const theme of new Set([this._theme, this._context.get_theme()]))
+                theme?.unload_stylesheet(this._file);
+        }
         this._theme = null;
         this._source = null;
     }
@@ -82,15 +96,20 @@ export class AccentPainter {
         if (!this._color)
             return;
         const theme = this._context.get_theme();
-        const source = theme?.application_stylesheet;
-        if (!source)
+        const sheets = AccentPainter._sheets(theme);
+        if (!sheets.length) {
+            log('Wallora: the shell has no stylesheet to read the accent from');
             return;
-        const [, bytes] = source.load_contents(null);
-        const rules = accentRules(new TextDecoder().decode(bytes), this._color, fgFor(this._color));
+        }
+        const css = sheets.map(f => new TextDecoder().decode(f.load_contents(null)[1])).join('\n');
+        const rules = accentRules(css, this._color, fgFor(this._color));
         // A new file name each time: St keeps the sheets it loaded by file.
         const dir = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'wallora']);
         GLib.mkdir_with_parents(dir, 0o700);
-        const path = GLib.build_filenamev([dir, `accent-${Date.now()}.css`]);
+        // Time and a counter: two sheets made in the same millisecond must not share a file
+        // (the old one is deleted just after).
+        this._made = (this._made ?? 0) + 1;
+        const path = GLib.build_filenamev([dir, `accent-${Date.now()}-${this._made}.css`]);
         GLib.file_set_contents(path, rules);
         const old = this._file;
         this._file = Gio.File.new_for_path(path);
@@ -100,8 +119,9 @@ export class AccentPainter {
             // Already gone: nothing to clean.
         }
         this._theme = theme;
-        this._source = source.get_uri();
+        this._source = AccentPainter._sourceOf(theme);
         theme.load_stylesheet(this._file);
+        log(`Wallora: shell accent ${this._color} (${rules.split('\n').length} rules)`);
     }
 
     destroy() {
