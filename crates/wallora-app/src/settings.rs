@@ -219,6 +219,20 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     sound.add(&muted);
     sound.add(&volume);
     page.add(&sound);
+
+    // --- the programs Wallora runs: only those this machine does not have ---
+    let required = adw::PreferencesGroup::builder().title(tr("Programmes requis")).build();
+    let missing: Vec<wallora_desktop::programs::Program> = wallora_desktop::programs::programs().into_iter().filter(|p| !p.found).collect();
+    if missing.is_empty() {
+        required.add(&adw::ActionRow::builder().title(tr("Tout est installé")).build());
+    } else {
+        for p in missing {
+            // What is lost without it, then the package that holds it.
+            let subtitle = format!("{} · {}", tr(p.loses), p.packages);
+            required.add(&adw::ActionRow::builder().title(gtk::glib::markup_escape_text(p.name)).subtitle(gtk::glib::markup_escape_text(&subtitle)).build());
+        }
+    }
+    page.add(&required);
     drop(c);
     {
         let (cfg, changed) = (cfg.clone(), changed.clone());
@@ -368,6 +382,15 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_program_the_settings_name_has_an_english_text() {
+        // The texts come from `wallora-desktop`: `tr` is given a value, not a literal, so the
+        // catalogue is checked here.
+        for p in wallora_desktop::programs::programs() {
+            assert!(crate::i18n::has_english(p.loses), "no English text for {:?}", p.loses);
+        }
+    }
 
     #[test]
     fn mature_content_is_hidden_by_default() {

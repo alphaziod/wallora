@@ -373,5 +373,19 @@
   "à gauche": "on the left",
   "à gauche de {0}": "left of {0}",
   "échelle": "scale",
-  "écran principal": "primary screen"
+  "écran principal": "primary screen",
+  "Programmes requis": "Required programs",
+  "Tout est installé": "Everything is installed",
+  "{0} est introuvable : Wallora a besoin de systemd pour lancer le fond.": "{0} is missing: Wallora needs systemd to start the wallpaper.",
+  "Wallora ne peut pas lancer de fond": "Wallora cannot start a wallpaper",
+  "Wallora ne peut pas lancer ni arrêter de fond": "Wallora cannot start or stop a wallpaper",
+  "l'extension GNOME, le curseur et la couleur d'accent": "the GNOME extension, the cursor and the accent colour",
+  "l'arrêt des fonds restés en arrière-plan": "stopping wallpapers left in the background",
+  "la couleur d'accent et l'image de fond de GNOME": "the accent colour and GNOME's desktop picture",
+  "le curseur et le suivi des écrans sous GNOME": "the cursor and screen changes under GNOME",
+  "les fonds réactifs au son": "audio-reactive wallpapers",
+  "les fonds vidéo (durée et taille de l'image)": "video wallpapers (duration and frame size)",
+  "les fonds vidéo et l'aperçu de la fenêtre de cadrage": "video wallpapers and the framing window's preview",
+  "les polices système des fonds": "wallpapers' system fonts",
+  "les téléchargements du Workshop": "Workshop downloads"
 }

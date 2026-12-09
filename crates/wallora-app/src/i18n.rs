@@ -40,6 +40,13 @@ pub fn trf(fr: &str, args: &[&str]) -> String {
     fill(pattern, args)
 }
 
+/// Whether `fr` has an English text: the texts that come from the other crates are not
+/// given to `tr` as a literal, so the tests check them here.
+#[cfg(test)]
+pub fn has_english(fr: &str) -> bool {
+    catalogue().contains_key(fr)
+}
+
 fn fill(pattern: &str, args: &[&str]) -> String {
     let mut out = String::with_capacity(pattern.len());
     let mut rest = pattern;

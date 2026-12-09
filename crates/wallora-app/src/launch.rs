@@ -444,6 +444,11 @@ fn is_scene(dir: &Path) -> bool {
 
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
+    // The wallpaper runs in a systemd user service: without these two programs nothing starts,
+    // and the bottom bar says which one is missing instead of showing a raw error.
+    if let Some(missing) = wallora_desktop::programs::missing_required() {
+        return Err(crate::i18n::trf("{0} est introuvable : Wallora a besoin de systemd pour lancer le fond.", &[missing]));
+    }
     let lock_dir = lock_dir().ok_or_else(|| LOCK_UNAVAILABLE.to_string())?;
     apply_in(&lock_dir, dir)
 }
