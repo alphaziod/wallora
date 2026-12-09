@@ -7,6 +7,7 @@
 
 use adw::prelude::*;
 use serde_json::{Map, Value};
+use crate::i18n::{tr, trf};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -94,8 +95,7 @@ pub struct Changed {
     pub library: bool,
 }
 
-/// Interface languages offered. Placeholder for now: the interface is still French only, the choice
-/// is kept in `config.json` (`language`) for when the translations arrive.
+/// Interface languages offered. French is the source language, English comes from `i18n/en.json`.
 pub const LANGUAGES: [(&str, &str); 2] = [("fr", "Français"), ("en", "English")];
 
 /// The language saved, else the system's (French when `LANG` starts with `fr`, English otherwise).
@@ -106,9 +106,9 @@ pub fn language() -> &'static str {
 
 /// « Langue » : saved as soon as it is chosen.
 pub fn language_row() -> adw::ComboRow {
-    let labels: Vec<&str> = LANGUAGES.iter().map(|(_, label)| *label).collect();
+    let labels: Vec<String> = LANGUAGES.iter().map(|(_, label)| tr(label)).collect();
     let at = LANGUAGES.iter().position(|(code, _)| *code == language()).unwrap_or(0);
-    let row = combo("Langue / Language", "L'interface est encore en français seulement : l'anglais arrive bientôt.", &labels, at);
+    let row = combo(&tr("Langue / Language"), &tr("Le changement de langue s'applique au prochain démarrage de Wallora."), &labels, at);
     row.connect_selected_notify(|row| {
         if let Some((code, _)) = LANGUAGES.get(row.selected() as usize) {
             let mut cfg = load();
@@ -119,8 +119,9 @@ pub fn language_row() -> adw::ComboRow {
     row
 }
 
-fn combo(title: &str, subtitle: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
-    let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(labels)).build();
+fn combo(title: &str, subtitle: &str, labels: &[String], selected: usize) -> adw::ComboRow {
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(&labels)).build();
     row.set_selected(selected as u32);
     row
 }
@@ -131,22 +132,23 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     let cfg = Rc::new(RefCell::new(load()));
     let changed = Rc::new(Cell::new(false));
     let content_before = Content::of(&cfg.borrow());
-    let dialog = adw::PreferencesDialog::builder().title("Réglages").build();
-    let page = adw::PreferencesPage::builder().title("Lecture").icon_name("applications-graphics-symbolic").build();
+    let dialog = adw::PreferencesDialog::builder().title(tr("Réglages")).build();
+    let page = adw::PreferencesPage::builder().title(tr("Lecture")).icon_name("applications-graphics-symbolic").build();
 
     // --- quality ---
     let quality = adw::PreferencesGroup::builder()
-        .title("Qualité")
-.description("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX dessine 60 images par seconde. ULTRA suit la fréquence de l'écran le plus rapide (120, 170, 240 Hz ou plus). Le fond est dessiné au plus à la résolution de chaque écran.")
+        .title(tr("Qualité"))
+.description(tr("Les quatre premiers préréglages sont ceux de Wallpaper Engine. MAX dessine 60 images par seconde. ULTRA suit la fréquence de l'écran le plus rapide (120, 170, 240 Hz ou plus). Le fond est dessiné au plus à la résolution de chaque écran."))
         .build();
     let c = cfg.borrow();
     let preset_now = c.get("preset").and_then(Value::as_str).unwrap_or("medium");
     let preset_i = PRESETS.iter().position(|p| p.0 == preset_now).unwrap_or(1);
     let fps_now = c.get("fps").and_then(Value::as_f64).unwrap_or(preset_rate(PRESETS[preset_i].2) as f64);
-    let preset = combo("Préréglage", "Images par seconde et effets", &PRESETS.map(|p| p.1), preset_i);
+    let preset_labels: Vec<String> = PRESETS.iter().map(|p| tr(p.1)).collect();
+    let preset = combo(&tr("Préréglage"), &tr("Images par seconde et effets"), &preset_labels, preset_i);
     let fps = adw::SpinRow::builder()
-        .title("Images par seconde")
-        .subtitle("Plafonnées à la fréquence de l'écran le plus rapide")
+        .title(tr("Images par seconde"))
+        .subtitle(tr("Plafonnées à la fréquence de l'écran le plus rapide"))
         .adjustment(&gtk::Adjustment::new(fps_now, 1.0, preset_rate(0).max(240) as f64, 1.0, 10.0, 0.0))
         .build();
     quality.add(&preset);
@@ -154,13 +156,13 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     // Wallora's own: fewer pixels for a slower graphics card (`renderscale`, `resolution`).
     let scale_now = c.get("renderscale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 1.0);
     let render_scale = adw::SpinRow::builder()
-        .title("Résolution du rendu")
-        .subtitle("En pourcentage de celle de l'écran : plus bas, moins de travail pour la carte graphique")
+        .title(tr("Résolution du rendu"))
+        .subtitle(tr("En pourcentage de celle de l'écran : plus bas, moins de travail pour la carte graphique"))
         .adjustment(&gtk::Adjustment::new((scale_now * 100.0).round(), 50.0, 100.0, 5.0, 10.0, 0.0))
         .build();
     let half = adw::SwitchRow::builder()
-        .title("Textures en demi-résolution")
-        .subtitle("Moins de mémoire graphique, images un peu moins nettes")
+        .title(tr("Textures en demi-résolution"))
+        .subtitle(tr("Moins de mémoire graphique, images un peu moins nettes"))
         .active(c.get("resolution").and_then(Value::as_str) == Some("half"))
         .build();
     quality.add(&render_scale);
@@ -182,34 +184,35 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     page.add(&quality);
 
     // --- pauses (Wallpaper Engine's "Playback" settings) ---
-    let pauses = adw::PreferencesGroup::builder().title("Mise en pause").description("Quand une autre fenêtre est…").build();
+    let pauses = adw::PreferencesGroup::builder().title(tr("Mise en pause")).description(tr("Quand une autre fenêtre est…")).build();
+    let action_labels: Vec<String> = ACTIONS.iter().map(|a| tr(a.1)).collect();
     let mut action_rows = Vec::new();
     for (key, title, default) in [("playbackmaximized", "Agrandie", "run"), ("playbackfullscreen", "En plein écran", "pause"), ("playbackfocus", "Au premier plan", "run")] {
         let now = c.get(key).and_then(Value::as_str).unwrap_or(default);
         let i = ACTIONS.iter().position(|a| a.0 == now).unwrap_or(0);
-        let row = combo(title, "", &ACTIONS.map(|a| a.1), i);
+        let row = combo(&tr(title), "", &action_labels, i);
         pauses.add(&row);
         action_rows.push((key, row));
     }
     page.add(&pauses);
     // Not about another window: a group of its own.
-    let power = adw::PreferencesGroup::builder().title("Énergie").build();
+    let power = adw::PreferencesGroup::builder().title(tr("Énergie")).build();
     {
         let now = c.get("playbackonbattery").and_then(Value::as_str).unwrap_or("run");
         let i = ACTIONS.iter().position(|a| a.0 == now).unwrap_or(0);
-        let row = combo("Sur batterie", "Quand l'ordinateur n'est plus branché sur le secteur", &ACTIONS.map(|a| a.1), i);
+        let row = combo(&tr("Sur batterie"), &tr("Quand l'ordinateur n'est plus branché sur le secteur"), &action_labels, i);
         power.add(&row);
         action_rows.push(("playbackonbattery", row));
     }
     page.add(&power);
 
     // --- the sound the wallpapers carry (Wallora's own keys) ---
-    let sound = adw::PreferencesGroup::builder().title("Son des fonds").description("Le son que certains fonds jouent eux-mêmes (musique, bruitages). Pour un seul fond : « Son du fond » dans ses réglages.").build();
-    let muted = adw::SwitchRow::builder().title("Couper le son de tous les fonds").active(c.get("soundmuted").and_then(Value::as_bool).unwrap_or(false)).build();
+    let sound = adw::PreferencesGroup::builder().title(tr("Son des fonds")).description(tr("Le son que certains fonds jouent eux-mêmes (musique, bruitages). Pour un seul fond : « Son du fond » dans ses réglages.")).build();
+    let muted = adw::SwitchRow::builder().title(tr("Couper le son de tous les fonds")).active(c.get("soundmuted").and_then(Value::as_bool).unwrap_or(false)).build();
     let volume_now = c.get("soundvolume").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
     let volume = adw::SpinRow::builder()
-        .title("Volume")
-        .subtitle("En pourcentage du volume prévu par chaque fond")
+        .title(tr("Volume"))
+        .subtitle(tr("En pourcentage du volume prévu par chaque fond"))
         .adjustment(&gtk::Adjustment::new((volume_now * 100.0).round(), 0.0, 100.0, 5.0, 10.0, 0.0))
         .build();
     muted.bind_property("active", &volume, "sensitive").invert_boolean().sync_create().build();
@@ -267,10 +270,10 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     }
 
     // --- desktop: what the wallpaper changes outside itself ---
-    let desktop = adw::PreferencesGroup::builder().title("Bureau").build();
+    let desktop = adw::PreferencesGroup::builder().title(tr("Bureau")).build();
     let accent = adw::SwitchRow::builder()
-        .title("Couleur d'accent depuis le fond")
-        .subtitle("GNOME, ses dossiers, les applis GTK et Wallora prennent la couleur exacte du fond ; tout revient comme avant à l'arrêt")
+        .title(tr("Couleur d'accent depuis le fond"))
+        .subtitle(tr("GNOME, ses dossiers, les applis GTK et Wallora prennent la couleur exacte du fond ; tout revient comme avant à l'arrêt"))
         .active(crate::accent::enabled())
         .build();
     // Saved as soon as it is switched, like the language: nothing to restart.
@@ -287,15 +290,15 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     });
     desktop.add(&accent);
     let start = adw::SwitchRow::builder()
-        .title("Lancer le fond à l'ouverture de session")
-        .subtitle("Le dernier fond appliqué reprend tout seul quand tu te connectes, sans ouvrir Wallora")
+        .title(tr("Lancer le fond à l'ouverture de session"))
+        .subtitle(tr("Le dernier fond appliqué reprend tout seul quand tu te connectes, sans ouvrir Wallora"))
         .active(crate::autostart::enabled())
         .build();
     // Written at once: it is a file of the desktop, not a value of Wallora's settings.
     start.connect_active_notify(|row| {
         if let Err(e) = crate::autostart::set(row.is_active()) {
             eprintln!("autostart not changed: {e}");
-            row.set_subtitle(&format!("Impossible : {e}"));
+            row.set_subtitle(&trf("Impossible : {0}", &[&e.to_string()]));
         }
     });
     desktop.add(&start);
@@ -304,24 +307,24 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     dialog.add(&page);
 
     // --- library: mature content ---
-    let library = adw::PreferencesPage::builder().title("Bibliothèque").icon_name("folder-pictures-symbolic").build();
-    let interface = adw::PreferencesGroup::builder().title("Interface").build();
+    let library = adw::PreferencesPage::builder().title(tr("Bibliothèque")).icon_name("folder-pictures-symbolic").build();
+    let interface = adw::PreferencesGroup::builder().title(tr("Interface")).build();
     interface.add(&language_row());
     library.add(&interface);
     let mature = adw::PreferencesGroup::builder()
-        .title("Contenu mature")
-        .description("Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les deux interrupteurs éteints : ces fonds sont listés comme les autres.")
+        .title(tr("Contenu mature"))
+        .description(tr("Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les deux interrupteurs éteints : ces fonds sont listés comme les autres."))
         .build();
     // The switch reads "hide" and is on by default, so that everything off means nothing is held
     // back; the file keeps the opposite, `showmature`, off by default.
     let hide = adw::SwitchRow::builder()
-        .title("Masquer le contenu mature")
-        .subtitle("Ces fonds ne sont pas listés dans la bibliothèque")
+        .title(tr("Masquer le contenu mature"))
+        .subtitle(tr("Ces fonds ne sont pas listés dans la bibliothèque"))
         .active(!content_before.show_mature)
         .build();
     let blur = adw::SwitchRow::builder()
-        .title("Flouter le contenu mature")
-        .subtitle("Ces fonds sont listés, avec un aperçu flou")
+        .title(tr("Flouter le contenu mature"))
+        .subtitle(tr("Ces fonds sont listés, avec un aperçu flou"))
         .active(content_before.blur_mature)
         .build();
     // Blurring only means something for wallpapers that are listed.
@@ -332,8 +335,8 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     dialog.add(&library);
 
     // --- Steam: the account used to download from the Workshop ---
-    let steam = adw::PreferencesPage::builder().title("Steam").icon_name("folder-download-symbolic").build();
-    let account = adw::PreferencesGroup::builder().title("Compte Steam").description("Pour télécharger des fonds depuis le Workshop.").build();
+    let steam = adw::PreferencesPage::builder().title(tr("Steam")).icon_name("folder-download-symbolic").build();
+    let account = adw::PreferencesGroup::builder().title(tr("Compte Steam")).description(tr("Pour télécharger des fonds depuis le Workshop.")).build();
     account.add(&crate::account::content());
     steam.add(&account);
     dialog.add(&steam);

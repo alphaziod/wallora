@@ -15,6 +15,7 @@ mod collections;
 mod filters;
 mod folders;
 mod framing;
+mod i18n;
 mod launch;
 mod props;
 mod report;
