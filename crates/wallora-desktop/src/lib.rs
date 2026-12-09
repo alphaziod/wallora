@@ -3,7 +3,9 @@
 //!
 //! Checked every second on a separate thread:
 //! - a game runs through Feral GameMode (`gamemoderun %command%` in Steam, Lutris, Heroic…):
-//!   the "fullscreen" rule, on every screen (GameMode does not say which);
+//!   the "fullscreen" rule, on every screen (GameMode does not say which) — only where the
+//!   game's window cannot be seen (Wayland without the GNOME extension or niri); on a real X
+//!   server every game is an X11 window, paused for only while it covers its screen;
 //! - an X11 window is fullscreen or maximized on a screen (most Proton and Wine games, under
 //!   X11 desktops and under GNOME through Xwayland): the "fullscreen" / "maximized" rules, on
 //!   that screen;
@@ -176,6 +178,8 @@ pub struct X11Windows {
     conn: x11rb::rust_connection::RustConnection,
     root: u32,
     atoms: [u32; 11],
+    /// A real X server (not Xwayland): every window of the desktop is an X11 window seen here.
+    whole_desktop: bool,
 }
 
 const ACTIVE: usize = 0;
@@ -218,7 +222,19 @@ impl X11Windows {
         for (a, n) in atoms.iter_mut().zip(names) {
             *a = conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom;
         }
-        Some(Self { conn, root, atoms })
+        // Xwayland announces itself with its XWAYLAND extension; without it, the server is the
+        // desktop's own X server (Openbox, i3, Xfce…), where games are X11 windows like the rest.
+        let whole_desktop = {
+            use x11rb::connection::RequestConnection;
+            conn.extension_information("XWAYLAND").is_ok_and(|e| e.is_none())
+        };
+        Some(Self { conn, root, atoms, whole_desktop })
+    }
+
+    /// True on a real X server (not Xwayland): every window of the desktop, games included,
+    /// is seen by [`Self::check`], so whether a game shows is known without GameMode.
+    pub fn sees_whole_desktop(&self) -> bool {
+        self.whole_desktop
     }
 
     /// A window's program names: its process (`_NET_WM_PID`) and its X11 class.
@@ -417,9 +433,11 @@ impl Playback {
                     None => bus.as_deref().and_then(|b| gnome::shell_windows(b, &mut gnome_screens)),
                 };
                 // GameMode only says a game runs, not whether it shows: used only when the windows
-                // themselves cannot be seen. With the extension, a game minimized or left with
-                // Alt+Tab no longer keeps the wallpaper paused.
-                if shell.is_none() && gamemode_clients().is_some_and(|c| c > 0) {
+                // themselves cannot be seen. With the extension, niri, or a real X server (Openbox,
+                // i3…: every window is an X11 window), a game minimized or left with Alt+Tab no
+                // longer keeps the wallpaper paused; a fullscreen game still does, by its window.
+                let windows_seen = shell.is_some() || x11.as_ref().is_some_and(X11Windows::sees_whole_desktop);
+                if !windows_seen && gamemode_clients().is_some_and(|c| c > 0) {
                     reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
                 if told_extension != Some(shell.is_some()) && !connectors.is_empty() {
