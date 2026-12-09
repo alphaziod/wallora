@@ -97,3 +97,14 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | 2067939514 Windows Visualizer | Aperçu = fond blanc, rendu = photo montagne (texture sauvegardée de l'effet blend, propriété `custombackground` vide). Le disque noir (util/black, même mécanisme) donne raison à notre rendu. | Vérifier dans WE réel. Traits noirs fins sur le rendu (barres audio au silence ?). |
 | ✅ | 3141421197 GraspOfTheAbyss | Réparé au lot 3 (quads d'effets en pixels pour les passes à matrice) : spirale de chaînes rouge comme l'aperçu (planche lot 6). | Fait. |
 | ✅ | 3830760058 蕾米埃尔 | Plus de rectangle (lots 1/3) ; le cadre photo est une option activée par défaut par l'auteur (planche lot 6). | Fait. |
+
+## Audits du 2026-12-09 (ce qui reste ouvert)
+| État | Où | Problème | Piste / solution |
+|---|---|---|---|
+| 🔴 | `crates/wallora-formats/src/mdl.rs` | Les matrices d'os (`bone_list`, 16 flottants) ne sont pas contrôlées pour la finitude, alors que bornes, positions, normales et tangentes le sont : un NaN y empoisonne la passe 3D comme les autres. | Même `ensure` que pour les autres blocs. |
+| 🟡 | `crates/wallora-render/src/text.rs` | La mise en page d'une ligne est quadratique (la largeur de la ligne accumulée est recalculée à chaque morceau) : une ligne de 100 000 caractères avec `limitwidth` fige le lecteur. Il faut un `scene.json` d'au moins 1 Mo pour l'atteindre. | Cache des largeurs par préfixe, ou plafond de longueur de ligne. |
+| 🟡 | `crates/wallora-script` | `heap_limits(0, 512 Mo)` ne borne pas la mémoire externe (gros `ArrayBuffer`) : un script de fond pourrait faire tomber le lecteur, que l'unité relance aussitôt (`Restart=on-failure`). Non testé. | Borner côté moteur, ou mesurer. |
+| 🟡 | `crates/wallora-app/src/steam.rs` | Le compte passé à `+login` vient de l'utilisateur, jamais du fond ; s'il commençait par `+`, steamcmd pourrait le prendre pour une commande. Non testé. | Refuser un compte qui commence par `+`. |
+| 🟡 | `tools/download-test-base.sh` | `curl … | tar -xz` sans vérification d'intégrité, puis le `steamcmd.sh` extrait est exécuté. | Épingler le SHA-256, télécharger dans un fichier, vérifier, puis extraire. |
+| 🟡 | `gnome-extension`, `wallora-desktop` | Le nom `org.wallora.Shell` n'est pas authentifié : un processus de la session qui le prend en premier forge l'état (faux `relay`, faux pointeur, fausses fenêtres). | Vérifier que le propriétaire est `gnome-shell` avant de s'y fier. |
+| 🟡 | `crates/wallora-app/src/browse.rs` | La cible d'une redirection n'est pas revalidée contre la liste d'hôtes Steam. | Revalider l'hôte après chaque redirection. |
