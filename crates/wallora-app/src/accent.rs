@@ -31,8 +31,56 @@ pub fn scheme_color(dir: &Path, id: &str) -> Option<[f32; 3]> {
         let project: Value = serde_json::from_slice(&std::fs::read(dir.join("project.json")).ok()?).ok()?;
         project["general"]["properties"]["schemecolor"]["value"].as_str().map(str::to_owned)
     };
-    let text = user.and_then(|v| v.as_str().map(str::to_owned)).or_else(own)?;
-    parse(&text)
+    // The user's own choice is taken as it is, black included.
+    if let Some(chosen) = user.and_then(|v| v.as_str().and_then(parse)) {
+        return Some(chosen);
+    }
+    // Most authors leave the colour at its default, black: the desktop would turn black. The
+    // wallpaper's own colour is then read from its preview.
+    match own().as_deref().and_then(parse) {
+        Some(c) if c != [0.0, 0.0, 0.0] => Some(c),
+        // No colour in the preview either: GNOME keeps its own (never a black desktop).
+        _ => preview_color(dir),
+    }
+}
+
+/// The most present vivid colour of the wallpaper's preview: the hue that most vivid pixels
+/// share, averaged over them. None when the picture has hardly any colour (grey, black).
+fn preview_color(dir: &Path) -> Option<[f32; 3]> {
+    // Read as the library reads it: the preview is a file of the wallpaper's own folder.
+    let path = wallora_library::read_wallpaper(dir, wallora_library::Source::Local)?.preview?;
+    let picture = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 64, 64, true).ok()?;
+    let (channels, stride) = (picture.n_channels() as usize, picture.rowstride() as usize);
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let bytes = picture.read_pixel_bytes();
+    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| y * stride + x * channels));
+    vivid_color(pixels.filter_map(|at| bytes.get(at..at + 3)).map(|p| [p[0], p[1], p[2]].map(|v| v as f32 / 255.0)))
+}
+
+const HUE_BINS: usize = 24;
+
+fn vivid_color(pixels: impl Iterator<Item = [f32; 3]>) -> Option<[f32; 3]> {
+    let mut bins = [(0.0f32, [0.0f32; 3]); HUE_BINS];
+    let mut count = 0usize;
+    for [r, g, b] in pixels {
+        count += 1;
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let (s, v) = (if max > 0.0 { (max - min) / max } else { 0.0 }, max);
+        if s < 0.15 || v < 0.2 {
+            continue;
+        }
+        let d = max - min;
+        let hue = if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 } * 60.0;
+        let bin = &mut bins[((hue / 360.0 * HUE_BINS as f32) as usize).min(HUE_BINS - 1)];
+        // Squared: the vivid pixels make the colour, the dull ones hardly count.
+        let weight = (s * v) * (s * v);
+        bin.0 += weight;
+        bin.1 = [bin.1[0] + r * weight, bin.1[1] + g * weight, bin.1[2] + b * weight];
+    }
+    let (weight, sum) = bins.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    // Measured on 23 previews of the corpus left in black by their authors: under this, the
+    // picture is grey or black (Doki Doki's credits, Sadako) and has no colour of its own.
+    (count > 0 && weight > 0.003 * count as f32).then(|| sum.map(|c| c / weight))
 }
 
 /// "r g b", each from 0 to 1 (a value above 1 is taken as 0 to 255).
@@ -178,7 +226,12 @@ pub fn follow(dir: &Path, id: &str) -> Option<String> {
     if !enabled() {
         return None;
     }
-    let rgb = scheme_color(dir, id)?;
+    // A wallpaper without a colour of its own: the desktop gets its own back, not the colour
+    // of the wallpaper before.
+    let Some(rgb) = scheme_color(dir, id) else {
+        restore();
+        return None;
+    };
     let (color, fg) = (hex(rgb), fg_for(rgb));
     if let Some(p) = current_path() {
         let _ = crate::atomic::write_atomic(&p, color.as_bytes());
@@ -234,6 +287,19 @@ pub fn restore() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_gives_its_most_present_vivid_colour() {
+        let pink = [0.88, 0.1, 0.54];
+        let grey = [0.5, 0.5, 0.5];
+        let blue = [0.2, 0.4, 0.9];
+        // Grey everywhere (not counted), much pink, a little blue: pink.
+        let picture = std::iter::repeat_n(grey, 500).chain(std::iter::repeat_n(pink, 300)).chain(std::iter::repeat_n(blue, 100));
+        let c = vivid_color(picture).unwrap();
+        assert!((c[0] - pink[0]).abs() < 1e-4 && (c[2] - pink[2]).abs() < 1e-4, "{c:?}");
+        // A grey picture has no colour of its own.
+        assert_eq!(vivid_color(std::iter::repeat_n(grey, 900)), None);
+    }
 
     #[test]
     fn the_exact_colour_and_its_text_colour() {
