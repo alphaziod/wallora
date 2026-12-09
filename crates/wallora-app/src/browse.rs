@@ -7,6 +7,7 @@
 //! fetched from Steam's picture servers and kept in the cache folder.
 
 use crate::collections;
+use crate::i18n::{tr, trf};
 use crate::settings;
 use crate::filters::{self, Filter};
 use crate::steam::{self, Failure};
@@ -98,9 +99,9 @@ fn thousands(n: u32) -> String {
 /// The line under a title: the tags that tell what the wallpaper is (not its size or approval).
 fn tag_line(item: &WorkshopItem) -> String {
     let dull = ["Wallpaper", "Approved", "Everyone", "Questionable", "Mature", "Customizable", "Audio responsive"];
-    let mut tags: Vec<&str> = item.tags.iter().map(String::as_str).filter(|t| !dull.contains(t) && !t.contains(" x ") && !t.contains("resolution") && !t.contains("Definition")).take(4).map(|t| filters::label(t).unwrap_or(t)).collect();
+    let mut tags: Vec<String> = item.tags.iter().map(String::as_str).filter(|t| !dull.contains(t) && !t.contains(" x ") && !t.contains("resolution") && !t.contains("Definition")).take(4).map(|t| tr(filters::label(t).unwrap_or(t))).collect();
     if item.rating() != Rating::Everyone {
-        tags.push(item.rating().label());
+        tags.push(tr(item.rating().label()));
     }
     tags.join(" · ")
 }
@@ -272,15 +273,16 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
 
     // --- what to list: the same row as the library ---
     let filter = Rc::new(RefCell::new(Filter::from_settings(&settings::load())));
-    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher dans le Workshop").hexpand(true).search_delay(700).build();
-    let sort = gtk::DropDown::from_strings(&filters::SORTS.map(|s| s.0));
+    let search = gtk::SearchEntry::builder().placeholder_text(tr("Rechercher dans le Workshop")).hexpand(true).search_delay(700).build();
+    let sort_labels: Vec<String> = filters::SORTS.iter().map(|s| tr(s.0)).collect();
+    let sort = gtk::DropDown::from_strings(&sort_labels.iter().map(String::as_str).collect::<Vec<_>>());
     sort.set_selected(filter.borrow().sort as u32);
-    sort.set_tooltip_text(Some("Ordre de la liste"));
+    sort.set_tooltip_text(Some(&tr("Ordre de la liste")));
     let filters_shown = settings::load().get("workshopfilterpanel").and_then(|v| v.as_bool()).unwrap_or(true);
-    let filters_button = gtk::ToggleButton::builder().active(filters_shown).tooltip_text("Afficher ou cacher les filtres").build();
-    let subscriptions = gtk::Button::builder().label("Abonnements").tooltip_text("Tes abonnements Steam, les collections du Workshop et les téléchargements").build();
+    let filters_button = gtk::ToggleButton::builder().active(filters_shown).tooltip_text(tr("Afficher ou cacher les filtres")).build();
+    let subscriptions = gtk::Button::builder().label(tr("Abonnements")).tooltip_text(tr("Tes abonnements Steam, les collections du Workshop et les téléchargements")).build();
     let controls = gtk::Box::builder().spacing(12).margin_top(10).margin_start(12).margin_end(12).build();
-    controls.append(&gtk::Label::builder().label("Workshop").css_classes(["title-2"]).build());
+    controls.append(&gtk::Label::builder().label(tr("Workshop")).css_classes(["title-2"]).build());
     controls.append(&filters_button);
     controls.append(&search);
     controls.append(&sort);
@@ -316,19 +318,19 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         flow,
         results: gtk::Stack::builder().vexpand(true).hexpand(true).build(),
         empty: adw::StatusPage::builder().icon_name("system-search-symbolic").css_classes(["compact"]).build(),
-        previous: gtk::Button::builder().label("Page précédente").build(),
-        next: gtk::Button::builder().label("Page suivante").build(),
+        previous: gtk::Button::builder().label(tr("Page précédente")).build(),
+        next: gtk::Button::builder().label(tr("Page suivante")).build(),
         page: gtk::Label::builder().css_classes(["dim-label"]).build(),
         side: adw::OverlaySplitView::builder().sidebar_position(gtk::PackType::End).min_sidebar_width(320.0).max_sidebar_width(400.0).show_sidebar(false).build(),
         picture: gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).height_request(200).css_classes(["wallora-inspector-thumb"]).overflow(gtk::Overflow::Hidden).build(),
         title: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["title-3"]).build(),
         tags: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption"]).build(),
         place: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build(),
-        subscribe: gtk::Button::builder().label("S'abonner").css_classes(["suggested-action", "pill"]).build(),
-        download: gtk::Button::builder().label("Télécharger").css_classes(["pill"]).build(),
-        shelf: gtk::MenuButton::builder().label("Ranger dans une collection").css_classes(["flat", "wallora-inline"]).halign(gtk::Align::Start).popover(&gtk::Popover::builder().child(&shelf_box).build()).build(),
+        subscribe: gtk::Button::builder().label(tr("S'abonner")).css_classes(["suggested-action", "pill"]).build(),
+        download: gtk::Button::builder().label(tr("Télécharger")).css_classes(["pill"]).build(),
+        shelf: gtk::MenuButton::builder().label(tr("Ranger dans une collection")).css_classes(["flat", "wallora-inline"]).halign(gtk::Align::Start).popover(&gtk::Popover::builder().child(&shelf_box).build()).build(),
         shelf_box,
-        steam_page: gtk::Button::builder().label("Voir la page sur Steam").css_classes(["flat"]).halign(gtk::Align::Start).build(),
+        steam_page: gtk::Button::builder().label(tr("Voir la page sur Steam")).css_classes(["flat"]).halign(gtk::Align::Start).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
     };
     let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
@@ -346,7 +348,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     let filters_place = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideRight).reveal_child(w.filters.is_active()).build();
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
     // Nothing to show: a page in the middle that says why, and a way to ask again.
-    let again = gtk::Button::builder().label("Réessayer").halign(gtk::Align::Center).css_classes(["pill"]).build();
+    let again = gtk::Button::builder().label(tr("Réessayer")).halign(gtk::Align::Center).css_classes(["pill"]).build();
     w.empty.set_child(Some(&again));
     w.results.add_named(&scroller, Some("grid"));
     w.results.add_named(&w.empty, Some("empty"));
@@ -379,12 +381,12 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                 s.request += 1;
                 (filter.borrow().args(&w.search.text(), s.page, s.hide_mature), s.request)
             };
-            w.status.set_label("Question posée à Steam…");
+            w.status.set_label(&tr("Question posée à Steam…"));
             w.previous.set_sensitive(false);
             w.next.set_sensitive(false);
             let (w, state) = (w.clone(), state.clone());
             glib::spawn_future_local(async move {
-                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
                 if state.borrow().request != id {
                     return;
                 }
@@ -394,9 +396,9 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                         w.status.set_label("");
                         let message = failure.message();
                         // "Steam ne répond pas : lance Steam…": the title, then what to do.
-                        let (title, why) = match message.split_once(" : ") {
+                        let (title, why) = match message.split_once(&tr(" : ")) {
                             Some((title, why)) => (title.to_owned(), capitalised(why)),
-                            None => ("Le Workshop n'a pas répondu".to_owned(), message.clone()),
+                            None => (tr("Le Workshop n'a pas répondu"), message.clone()),
                         };
                         show_empty(&w, &title, &why);
                         let page = state.borrow().page;
@@ -436,7 +438,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             let (w, filter) = (w.clone(), filter.clone());
             move || {
                 let changes = filter.borrow().changes();
-                w.filters.set_label(&if changes == 0 { "Filtres".to_owned() } else { format!("Filtres ({changes})") });
+                w.filters.set_label(&if changes == 0 { tr("Filtres") } else { trf("Filtres ({0})", &[&changes.to_string()]) });
             }
         };
         show_count();
@@ -485,18 +487,18 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         w.subscribe.connect_clicked(move |button| {
             let Some(item) = picked(&state.borrow()) else { return };
             button.set_sensitive(false);
-            w2.note.set_label("Abonnement sur Steam…");
+            w2.note.set_label(&tr("Abonnement sur Steam…"));
             let (w3, state, hooks) = (w2.clone(), state.clone(), hooks.clone());
             glib::spawn_future_local(async move {
                 let args = vec!["subscribe".to_owned(), item.id.clone()];
-                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
                 let (done, note) = match &result {
                     Ok(output) | Err(Failure::Partial(output)) => {
                         let (done, failed) = workshop::parse_changes(output);
                         let note = match failed.first() {
-                            Some((_, why)) => format!("Steam a refusé : {why}"),
-                            None if done.is_empty() => "Steam n'a rien répondu.".to_owned(),
-                            None => format!("Abonné à « {} ». Pour l'avoir sur ce disque : « Télécharger ».", item.title),
+                            Some((_, why)) => trf("Steam a refusé : {0}", &[why]),
+                            None if done.is_empty() => tr("Steam n'a rien répondu."),
+                            None => trf("Abonné à « {0} ». Pour l'avoir sur ce disque : « Télécharger ».", &[&item.title]),
                         };
                         (done, note)
                     }
@@ -564,11 +566,11 @@ fn show_empty(w: &Widgets, title: &str, why: &str) {
 /// What the status line says of a page.
 fn page_summary(total: u32, page: u32, pages: u32, hide_mature: bool) -> String {
     if total == 0 {
-        return "Aucun fond ne correspond.".to_owned();
+        return tr("Aucun fond ne correspond.");
     }
-    let mut text = format!("{} {} · page {} sur {}", thousands(total), if total == 1 { "fond" } else { "fonds" }, thousands(page), thousands(pages));
+    let mut text = trf("{0} {1} · page {2} sur {3}", &[&thousands(total), &tr(if total == 1 { "fond" } else { "fonds" }), &thousands(page), &thousands(pages)]);
     if hide_mature {
-        text.push_str(" · contenu mature masqué (Réglages → Bibliothèque)");
+        text.push_str(&tr(" · contenu mature masqué (Réglages → Bibliothèque)"));
     }
     text
 }
@@ -590,7 +592,7 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
     state.borrow_mut().items = page.items;
     w.status.set_label(&summary);
     if total == 0 {
-        show_empty(w, "Aucun fond ne correspond", "Change la recherche ou les filtres.");
+        show_empty(w, &tr("Aucun fond ne correspond"), &tr("Change la recherche ou les filtres."));
     } else {
         w.results.set_visible_child_name("grid");
     }
@@ -627,17 +629,17 @@ fn show_picked(w: &Widgets, s: &State) {
     w.side.set_show_sidebar(true);
     show_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
     w.title.set_label(&item.title);
-    w.tags.set_label(&item.tags.iter().map(|t| filters::label(t).unwrap_or(t)).collect::<Vec<_>>().join(" · "));
+    w.tags.set_label(&item.tags.iter().map(|t| tr(filters::label(t).unwrap_or(t))).collect::<Vec<_>>().join(" · "));
     // The download folder is looked at again: a download may have ended since the window opened.
     let here = s.present.contains(&item.id) || wallora_library::wallora_workshop_dir().join(&item.id).is_dir();
     let subscribed = s.subscribed.contains(&item.id);
-    w.place.set_label(match (here, subscribed) {
-        (true, true) => "Déjà sur ce disque · abonné",
-        (true, false) => "Déjà sur ce disque",
-        (false, true) => "Abonné · pas encore sur ce disque",
-        (false, false) => "Pas sur ce disque",
+    w.place.set_label(&match (here, subscribed) {
+        (true, true) => tr("Déjà sur ce disque · abonné"),
+        (true, false) => tr("Déjà sur ce disque"),
+        (false, true) => tr("Abonné · pas encore sur ce disque"),
+        (false, false) => tr("Pas sur ce disque"),
     });
-    w.subscribe.set_label(if subscribed { "Abonné ✓" } else { "S'abonner" });
+    w.subscribe.set_label(&if subscribed { tr("Abonné ✓") } else { tr("S'abonner") });
     w.subscribe.set_sensitive(!subscribed);
     w.download.set_visible(!here);
     w.note.set_label("");
@@ -651,7 +653,7 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
     let Some(item) = picked(&state.borrow()) else { return };
     let all = collections::load();
     let here = state.borrow().present.contains(&item.id);
-    let filed = move |name: &str| if here { format!("Rangé dans « {name} ».") } else { format!("Rangé dans « {name} » : il y apparaîtra une fois téléchargé.") };
+    let filed = move |name: &str| if here { trf("Rangé dans « {0} ».", &[name]) } else { trf("Rangé dans « {0} » : il y apparaîtra une fois téléchargé.", &[name]) };
     for c in &all {
         let line = crate::menu_line(&if c.ids.contains(&item.id) { format!("{} ✓", c.name) } else { c.name.clone() });
         line.set_sensitive(!c.ids.contains(&item.id));
@@ -667,12 +669,12 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
         });
         w.shelf_box.append(&line);
     }
-    let new = crate::menu_line("Nouvelle collection…");
+    let new = crate::menu_line(&tr("Nouvelle collection…"));
     let (id, w2, popover, hooks) = (item.id.clone(), w.clone(), popover.clone(), hooks.clone());
     new.connect_clicked(move |_| {
         popover.popdown();
         let (id, w3, hooks, filed) = (id.clone(), w2.clone(), hooks.clone(), filed);
-        crate::ask_name(&w2.root, "Nouvelle collection", "", move |name| match crate::new_collection(&name, vec![id.clone()]) {
+        crate::ask_name(&w2.root, &tr("Nouvelle collection"), "", move |name| match crate::new_collection(&name, vec![id.clone()]) {
             Ok(name) => {
                 w3.note.set_label(&filed(&name));
                 (hooks.changed)(&[]);

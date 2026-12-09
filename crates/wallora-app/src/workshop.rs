@@ -5,6 +5,7 @@
 //! steamcmd and needs neither the Steam client nor Wallpaper Engine installed.
 
 use crate::collections;
+use crate::i18n::{tr, trf};
 use crate::settings;
 use crate::steam::{self, Download, Failure, Step};
 use crate::steamcmd_guide;
@@ -83,16 +84,16 @@ const KEEP_HINT: &str = "Range ces fonds dans une collection de Wallora, à retr
 /// What keeping a Workshop collection as a local one did.
 fn kept(name: &str, created: bool, added: usize, on_disk: usize) -> String {
     let what = match (created, added) {
-        (true, n) => format!("Collection « {name} » créée : {}", count(n, "fond", "fonds")),
-        (false, 0) => format!("La collection « {name} » avait déjà tous ces fonds"),
-        (false, n) => format!("Collection « {name} » complétée : {} de plus", count(n, "fond", "fonds")),
+        (true, n) => trf("Collection « {0} » créée : {1}", &[name, &count(n, "fond", "fonds")]),
+        (false, 0) => trf("La collection « {0} » avait déjà tous ces fonds", &[name]),
+        (false, n) => trf("Collection « {0} » complétée : {1} de plus", &[name, &count(n, "fond", "fonds")]),
     };
-    format!("{what}. {on_disk} sur ce disque pour l'instant ; les autres apparaîtront une fois téléchargés.")
+    trf("{0}. {1} sur ce disque pour l'instant ; les autres apparaîtront une fois téléchargés.", &[&what, &on_disk.to_string()])
 }
 
 /// "1 fond" / "3 fonds": `one` when n is 1, else `many`.
 fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    format!("{n} {}", tr(if n == 1 { one } else { many }))
 }
 
 /// The subscribed ids that are not on this disk yet, in a stable order.
@@ -112,10 +113,10 @@ fn wanted(items: &[WorkshopItem], hide_mature: bool) -> (Vec<&WorkshopItem>, usi
 /// Steam's reason for refusing a login, in French.
 pub(crate) fn refusal(why: &str) -> String {
     match why {
-        "Invalid Password" => "mot de passe refusé".into(),
-        "Rate Limit Exceeded" => "trop d'essais, Steam demande d'attendre avant de réessayer".into(),
-        "Invalid Login Auth Code" | "Two-factor code mismatch" => "code Steam Guard refusé".into(),
-        "Account Logon Denied" | "Account Login Denied Need Two Factor" => "Steam demande un code Steam Guard".into(),
+        "Invalid Password" => tr("mot de passe refusé"),
+        "Rate Limit Exceeded" => tr("trop d'essais, Steam demande d'attendre avant de réessayer"),
+        "Invalid Login Auth Code" | "Two-factor code mismatch" => tr("code Steam Guard refusé"),
+        "Account Logon Denied" | "Account Login Denied Need Two Factor" => tr("Steam demande un code Steam Guard"),
         other => other.to_owned(),
     }
 }
@@ -150,49 +151,49 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     let page = adw::PreferencesPage::new();
 
     // --- picked in the browse window ---
-    let group = adw::PreferencesGroup::builder().title("Fonds choisis").visible(!state.borrow().asked.is_empty()).build();
+    let group = adw::PreferencesGroup::builder().title(tr("Fonds choisis")).visible(!state.borrow().asked.is_empty()).build();
     let asked_row = adw::ActionRow::builder().build();
-    let get_asked = gtk::Button::builder().label("Télécharger").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let get_asked = gtk::Button::builder().label(tr("Télécharger")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
     asked_row.add_suffix(&get_asked);
     group.add(&asked_row);
     page.add(&group);
 
     // --- subscriptions ---
-    let group = adw::PreferencesGroup::builder().title("Abonnements Steam").description("Les fonds auxquels ton compte Steam est abonné sur le Workshop de Wallpaper Engine.").build();
+    let group = adw::PreferencesGroup::builder().title(tr("Abonnements Steam")).description(tr("Les fonds auxquels ton compte Steam est abonné sur le Workshop de Wallpaper Engine.")).build();
     let subscriptions = adw::ActionRow::builder().build();
-    let get_missing = gtk::Button::builder().label("Télécharger").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let get_missing = gtk::Button::builder().label(tr("Télécharger")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
     subscriptions.add_suffix(&get_missing);
     group.add(&subscriptions);
     page.add(&group);
 
     // --- collection ---
-    let group = adw::PreferencesGroup::builder().title("Collection ou fond").description("Colle le numéro ou l'adresse d'une collection ou d'un fond du Workshop, puis « Chercher ».").build();
-    let entry = adw::EntryRow::builder().title("Numéro ou adresse du Workshop").build();
-    let search = gtk::Button::builder().label("Chercher").valign(gtk::Align::Center).build();
+    let group = adw::PreferencesGroup::builder().title(tr("Collection ou fond")).description(tr("Colle le numéro ou l'adresse d'une collection ou d'un fond du Workshop, puis « Chercher ».")).build();
+    let entry = adw::EntryRow::builder().title(tr("Numéro ou adresse du Workshop")).build();
+    let search = gtk::Button::builder().label(tr("Chercher")).valign(gtk::Align::Center).build();
     entry.add_suffix(&search);
     let found = adw::ActionRow::builder().visible(false).build();
-    let subscribe_all = gtk::Button::builder().label("S'abonner à tout").valign(gtk::Align::Center).build();
-    let get_collection = gtk::Button::builder().label("Télécharger").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let subscribe_all = gtk::Button::builder().label(tr("S'abonner à tout")).valign(gtk::Align::Center).build();
+    let get_collection = gtk::Button::builder().label(tr("Télécharger")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
     found.add_suffix(&subscribe_all);
     found.add_suffix(&get_collection);
     group.add(&entry);
     group.add(&found);
-    let keep = adw::ActionRow::builder().title("Collection locale").subtitle(KEEP_HINT).visible(false).build();
-    let keep_button = gtk::Button::builder().label("Garder").valign(gtk::Align::Center).build();
+    let keep = adw::ActionRow::builder().title(tr("Collection locale")).subtitle(tr(KEEP_HINT)).visible(false).build();
+    let keep_button = gtk::Button::builder().label(tr("Garder")).valign(gtk::Align::Center).build();
     keep.add_suffix(&keep_button);
     group.add(&keep);
     page.add(&group);
 
     // --- the Steam account ---
     let group = adw::PreferencesGroup::builder()
-        .title("Compte Steam")
-        .description("Wallora ne garde jamais ton mot de passe. Il le donne une fois à steamcmd, l'outil de Valve ; steamcmd garde ensuite une clé de session, dans un dossier que seul ton compte utilisateur peut lire, et ne le redemande plus.")
+        .title(tr("Compte Steam"))
+        .description(tr("Wallora ne garde jamais ton mot de passe. Il le donne une fois à steamcmd, l'outil de Valve ; steamcmd garde ensuite une clé de session, dans un dossier que seul ton compte utilisateur peut lire, et ne le redemande plus."))
         .build();
-    let account = adw::EntryRow::builder().title("Nom de compte Steam").text(cfg.get("steamaccount").and_then(|v| v.as_str()).unwrap_or("")).build();
-    let session = adw::ActionRow::builder().title("Connexion").build();
-    let install = gtk::Button::builder().label("Comment l'installer").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
-    let login = gtk::Button::builder().label("Se connecter").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
-    let logout = gtk::Button::builder().label("Se déconnecter").valign(gtk::Align::Center).build();
+    let account = adw::EntryRow::builder().title(tr("Nom de compte Steam")).text(cfg.get("steamaccount").and_then(|v| v.as_str()).unwrap_or("")).build();
+    let session = adw::ActionRow::builder().title(tr("Connexion")).build();
+    let install = gtk::Button::builder().label(tr("Comment l'installer")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let login = gtk::Button::builder().label(tr("Se connecter")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let logout = gtk::Button::builder().label(tr("Se déconnecter")).valign(gtk::Align::Center).build();
     session.add_suffix(&install);
     session.add_suffix(&login);
     session.add_suffix(&logout);
@@ -202,19 +203,19 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
 
     // --- download ---
     let group = adw::PreferencesGroup::builder()
-        .title("Téléchargement")
-        .description("Wallora télécharge avec steamcmd dans son propre dossier : Steam n'a pas besoin d'être lancé. Ton compte doit posséder Wallpaper Engine.")
+        .title(tr("Téléchargement"))
+        .description(tr("Wallora télécharge avec steamcmd dans son propre dossier : Steam n'a pas besoin d'être lancé. Ton compte doit posséder Wallpaper Engine."))
         .build();
     let throttle_now = cfg.get("downloadthrottle").and_then(|v| v.as_f64()).unwrap_or(0.0) / KBIT_PER_MB;
     let throttle = adw::SpinRow::builder()
-        .title("Limite de débit")
-        .subtitle("En Mo par seconde ; 0 = sans limite")
+        .title(tr("Limite de débit"))
+        .subtitle(tr("En Mo par seconde ; 0 = sans limite"))
         .digits(1)
         .adjustment(&gtk::Adjustment::new(throttle_now, 0.0, 100.0, 0.5, 5.0, 0.0))
         .build();
     let status = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).css_classes(["dim-label"]).build();
     let progress = gtk::ProgressBar::builder().visible(false).valign(gtk::Align::Center).build();
-    let cancel = gtk::Button::builder().label("Annuler").visible(false).valign(gtk::Align::Center).build();
+    let cancel = gtk::Button::builder().label(tr("Annuler")).visible(false).valign(gtk::Align::Center).build();
     let state_box = gtk::Box::builder().spacing(12).margin_top(12).build();
     state_box.append(&status);
     state_box.append(&progress);
@@ -226,7 +227,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&page));
-    let dialog = adw::Dialog::builder().title("Abonnements et téléchargements").content_width(620).content_height(640).child(&toolbar).build();
+    let dialog = adw::Dialog::builder().title(tr("Abonnements et téléchargements")).content_width(620).content_height(640).child(&toolbar).build();
 
     let w = Widgets { dialog, asked: asked_row, get_asked, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, session, install, login, logout, throttle, status, progress, cancel };
     // The session steamcmd may already hold is closed to the machine's other accounts.
@@ -241,7 +242,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
             let (w3, state) = (w2.clone(), state.clone());
             steamcmd_guide::open(&w2.dialog, move || {
                 refresh(&w3, &state.borrow());
-                w3.status.set_label("steamcmd est installé. Tu peux te connecter.");
+                w3.status.set_label(&tr("steamcmd est installé. Tu peux te connecter."));
             });
         });
     }
@@ -253,8 +254,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     {
         let (w2, state) = (w.clone(), state.clone());
         w.logout.connect_clicked(move |_| {
-            let dialog = adw::AlertDialog::new(Some("Se déconnecter de Steam ?"), Some("La session gardée par steamcmd est effacée de cet ordinateur. Ton mot de passe sera redemandé à la prochaine connexion."));
-            dialog.add_responses(&[("cancel", "Annuler"), ("forget", "Se déconnecter")]);
+            let dialog = adw::AlertDialog::new(Some(&tr("Se déconnecter de Steam ?")), Some(&tr("La session gardée par steamcmd est effacée de cet ordinateur. Ton mot de passe sera redemandé à la prochaine connexion.")));
+            let (cancel, forget) = (tr("Annuler"), tr("Se déconnecter"));
+            dialog.add_responses(&[("cancel", cancel.as_str()), ("forget", forget.as_str())]);
             dialog.set_response_appearance("forget", adw::ResponseAppearance::Destructive);
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
@@ -264,8 +266,8 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
                     return;
                 }
                 match workshop::forget_login(&workshop::steamcmd_home()) {
-                    Ok(()) => w3.status.set_label("Session effacée de cet ordinateur."),
-                    Err(e) => w3.status.set_label(&format!("La session n'a pas pu être effacée : {e}")),
+                    Ok(()) => w3.status.set_label(&tr("Session effacée de cet ordinateur.")),
+                    Err(e) => w3.status.set_label(&trf("La session n'a pas pu être effacée : {0}", &[&e.to_string()])),
                 }
                 refresh(&w3, &state.borrow());
             });
@@ -324,12 +326,12 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
                 return;
             }
             button.set_sensitive(false);
-            w2.found.set_subtitle(&format!("Abonnement à {}…", count(ids.len(), "fond", "fonds")));
+            w2.found.set_subtitle(&trf("Abonnement à {0}…", &[&count(ids.len(), "fond", "fonds")]));
             let (w3, state, changed) = (w2.clone(), state.clone(), changed.clone());
             glib::spawn_future_local(async move {
                 let mut args = vec!["subscribe".to_owned()];
                 args.extend(ids);
-                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
                 let (output, note) = match result {
                     Ok(output) => (output, None),
                     Err(Failure::Partial(output)) => (output, Some(Failure::Partial(String::new()).message())),
@@ -339,12 +341,14 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
                 let added = done.len();
                 state.borrow_mut().subscribed.extend(done.iter().cloned());
                 refresh(&w3, &state.borrow());
-                let mut text = format!("{} ajouté{}", count(added, "abonnement", "abonnements"), if added == 1 { "" } else { "s" });
+                let counted = count(added, "abonnement", "abonnements");
+                let mut text = if added == 1 { trf("{0} ajouté", &[&counted]) } else { trf("{0} ajoutés", &[&counted]) };
                 if !failed.is_empty() {
-                    text.push_str(&format!(", {} refusé{}", failed.len(), if failed.len() == 1 { "" } else { "s" }));
+                    let refused = failed.len().to_string();
+                    text.push_str(&if failed.len() == 1 { trf(", {0} refusé", &[&refused]) } else { trf(", {0} refusés", &[&refused]) });
                 }
                 if let Some(note) = note {
-                    text = if added == 0 && failed.is_empty() { note } else { format!("{text}. {note}") };
+                    text = if added == 0 && failed.is_empty() { note } else { trf("{0}. {1}", &[&text, &note]) };
                 }
                 w3.found.set_subtitle(&text);
                 if added > 0 {
@@ -379,7 +383,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
         let w2 = w.clone();
         w.cancel.connect_clicked(move |_| {
             stop(&state);
-            finished(&w2, "Téléchargement annulé.");
+            finished(&w2, &tr("Téléchargement annulé."));
             refresh(&w2, &state.borrow());
         });
     }
@@ -409,7 +413,7 @@ fn still_to_get(asked: &[String], present: &HashSet<String>) -> Vec<String> {
 /// Updates the rows and buttons from the state.
 fn refresh(w: &Widgets, s: &State) {
     let (installed, saved, idle) = (workshop::steamcmd().is_some(), workshop::saved_login(), s.download.is_none());
-    w.session.set_subtitle(session_text(installed, saved));
+    w.session.set_subtitle(&session_text(installed, saved));
     w.install.set_visible(!installed);
     w.login.set_visible(installed && !saved);
     w.login.set_sensitive(idle);
@@ -419,17 +423,17 @@ fn refresh(w: &Widgets, s: &State) {
     let absent = missing(&s.subscribed, &s.present).len();
     w.subscriptions.set_title(&count(s.subscribed.len(), "abonnement", "abonnements"));
     w.subscriptions.set_subtitle(&match (s.subscribed.len(), absent) {
-        (0, _) => "Aucun abonnement trouvé pour les comptes Steam de cette machine.".to_owned(),
-        (_, 0) => "Tous sont déjà sur ce disque.".to_owned(),
-        (_, 1) => "1 n'est pas encore sur ce disque.".to_owned(),
-        (_, n) => format!("{n} ne sont pas encore sur ce disque."),
+        (0, _) => tr("Aucun abonnement trouvé pour les comptes Steam de cette machine."),
+        (_, 0) => tr("Tous sont déjà sur ce disque."),
+        (_, 1) => tr("1 n'est pas encore sur ce disque."),
+        (_, n) => trf("{0} ne sont pas encore sur ce disque.", &[&n.to_string()]),
     });
     w.get_missing.set_sensitive(can_download && absent > 0);
     let to_get = still_to_get(&s.asked, &s.present).len();
     w.asked.set_title(&count(s.asked.len(), "fond choisi dans le Workshop", "fonds choisis dans le Workshop"));
     w.asked.set_subtitle(&match to_get {
-        0 => "Déjà sur ce disque.".to_owned(),
-        n => format!("{} à télécharger.", count(n, "fond", "fonds")),
+        0 => tr("Déjà sur ce disque."),
+        n => trf("{0} à télécharger.", &[&count(n, "fond", "fonds")]),
     });
     w.get_asked.set_sensitive(can_download && to_get > 0);
 
@@ -446,9 +450,14 @@ fn collection_summary(s: &State) -> String {
     let (kept, left_out) = wanted(&s.collection, s.hide_mature);
     let on_disk = kept.iter().filter(|i| s.present.contains(&i.id)).count();
     let subscribed = kept.iter().filter(|i| s.subscribed.contains(&i.id)).count();
-    let mut text = format!("{} · {on_disk} déjà sur ce disque · {subscribed} déjà en abonnement", count(kept.len(), "fond", "fonds"));
+    let mut text = trf("{0} · {1} déjà sur ce disque · {2} déjà en abonnement", &[&count(kept.len(), "fond", "fonds"), &on_disk.to_string(), &subscribed.to_string()]);
     if left_out > 0 {
-        text.push_str(&format!(" · {left_out} au contenu mature laissé{} de côté (masqué dans les Réglages)", if left_out == 1 { "" } else { "s" }));
+        let left = left_out.to_string();
+        text.push_str(&if left_out == 1 {
+            trf(" · {0} au contenu mature laissé de côté (masqué dans les Réglages)", &[&left])
+        } else {
+            trf(" · {0} au contenu mature laissés de côté (masqué dans les Réglages)", &[&left])
+        });
     }
     text
 }
@@ -456,26 +465,26 @@ fn collection_summary(s: &State) -> String {
 /// Asks Steam what the collection named in `text` holds.
 fn look_up(w: &Widgets, state: &Rc<RefCell<State>>, text: &str) {
     w.found.set_visible(true);
-    w.keep.set_subtitle(KEEP_HINT);
+    w.keep.set_subtitle(&tr(KEEP_HINT));
     state.borrow_mut().collection.clear();
     refresh(w, &state.borrow());
     let Some(id) = workshop::workshop_id(text) else {
-        w.found.set_title("Numéro introuvable");
-        w.found.set_subtitle("Il faut un numéro, ou une adresse du Workshop qui contient « id=… ».");
+        w.found.set_title(&tr("Numéro introuvable"));
+        w.found.set_subtitle(&tr("Il faut un numéro, ou une adresse du Workshop qui contient « id=… »."));
         return;
     };
-    w.found.set_title(&format!("Workshop {id}"));
-    w.found.set_subtitle("Question posée à Steam…");
+    w.found.set_title(&trf("Workshop {0}", &[&id.to_string()]));
+    w.found.set_subtitle(&tr("Question posée à Steam…"));
     let (w, state) = (w.clone(), state.clone());
     glib::spawn_future_local(async move {
         let ask = |command: &str| {
             let args = vec![command.to_owned(), id.to_string()];
             gio::spawn_blocking(move || steam::helper(&args))
         };
-        let mut result = ask("collection").await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+        let mut result = ask("collection").await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
         // Not a collection: the number of one wallpaper, shown as a list of one.
         if matches!(result, Err(Failure::Partial(_))) {
-            let single = ask("details").await.unwrap_or_else(|_| Err(Failure::Other("arrêt inattendu".into())));
+            let single = ask("details").await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
             if let Some(item) = single.as_deref().ok().and_then(single_wallpaper) {
                 result = Ok(format!("collection {id}\t{}\n{}", item.title, single.unwrap_or_default()));
             } else if !matches!(single, Ok(_) | Err(Failure::Partial(_))) {
@@ -494,11 +503,11 @@ fn look_up(w: &Widgets, state: &Rc<RefCell<State>>, text: &str) {
                 w.found.set_subtitle(&collection_summary(&state.borrow()));
             }
             Err(Failure::Partial(_)) => {
-                w.found.set_title(&format!("{id} : rien trouvé"));
-                w.found.set_subtitle("Steam ne montre ni collection ni fond sous ce numéro (supprimé, privé, ou d'un autre jeu).");
+                w.found.set_title(&trf("{0} : rien trouvé", &[&id.to_string()]));
+                w.found.set_subtitle(&tr("Steam ne montre ni collection ni fond sous ce numéro (supprimé, privé, ou d'un autre jeu)."));
             }
             Err(failure) => {
-                w.found.set_title("Steam n'a pas répondu");
+                w.found.set_title(&tr("Steam n'a pas répondu"));
                 w.found.set_subtitle(&failure.message());
             }
         }
@@ -542,7 +551,8 @@ fn ask(w: &Widgets, state: &Rc<RefCell<State>>, heading: &str, body: &str, secre
         gtk::Entry::builder().activates_default(true).build().upcast()
     };
     dialog.set_extra_child(Some(&field));
-    dialog.add_responses(&[("cancel", "Annuler"), ("ok", "Valider")]);
+    let (cancel, ok) = (tr("Annuler"), tr("Valider"));
+    dialog.add_responses(&[("cancel", cancel.as_str()), ("ok", ok.as_str())]);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("cancel");
@@ -559,11 +569,11 @@ fn ask(w: &Widgets, state: &Rc<RefCell<State>>, heading: &str, body: &str, secre
             if let Some(running) = &state.borrow().download {
                 running.download.answer(&text);
             }
-            w2.status.set_label("Connexion à Steam…");
+            w2.status.set_label(&tr("Connexion à Steam…"));
         } else {
             let login_only = state.borrow().download.as_ref().is_some_and(|r| r.login_only);
             stop(&state);
-            finished(&w2, if login_only { "Connexion annulée." } else { "Connexion annulée : rien n'a été téléchargé." });
+            finished(&w2, &if login_only { tr("Connexion annulée.") } else { tr("Connexion annulée : rien n'a été téléchargé.") });
             refresh(&w2, &state.borrow());
         }
     });
@@ -571,21 +581,21 @@ fn ask(w: &Widgets, state: &Rc<RefCell<State>>, heading: &str, body: &str, secre
 }
 
 /// What the "Connexion" line says.
-fn session_text(installed: bool, saved: bool) -> &'static str {
+fn session_text(installed: bool, saved: bool) -> String {
     match (installed, saved) {
-        (false, _) => "steamcmd n'est pas installé : il le faut pour télécharger depuis le Workshop.",
-        (true, true) => "Session gardée : le mot de passe ne sera pas redemandé.",
-        (true, false) => "Pas connecté : le mot de passe sera demandé une fois.",
+        (false, _) => tr("steamcmd n'est pas installé : il le faut pour télécharger depuis le Workshop."),
+        (true, true) => tr("Session gardée : le mot de passe ne sera pas redemandé."),
+        (true, false) => tr("Pas connecté : le mot de passe sera demandé une fois."),
     }
 }
 
 /// What a run that only logs in ends on.
 pub(crate) fn login_outcome(refused: Option<&str>, logged_in: bool, saved: bool) -> String {
     match (refused, logged_in, saved) {
-        (Some(why), _, _) => format!("Steam a refusé la connexion : {why}."),
-        (None, true, true) => "Connecté. La session est gardée : le mot de passe ne sera plus demandé.".to_owned(),
-        (None, true, false) => "Connecté, mais steamcmd n'a pas gardé de session : le mot de passe sera redemandé.".to_owned(),
-        (None, false, _) => "La connexion n'a pas abouti.".to_owned(),
+        (Some(why), _, _) => trf("Steam a refusé la connexion : {0}.", &[why]),
+        (None, true, true) => tr("Connecté. La session est gardée : le mot de passe ne sera plus demandé."),
+        (None, true, false) => tr("Connecté, mais steamcmd n'a pas gardé de session : le mot de passe sera redemandé."),
+        (None, false, _) => tr("La connexion n'a pas abouti."),
     }
 }
 
@@ -603,7 +613,7 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
     }
     let account = w.account.text().trim().to_owned();
     if account.is_empty() {
-        w.status.set_label("Écris d'abord ton nom de compte Steam ci-dessus.");
+        w.status.set_label(&tr("Écris d'abord ton nom de compte Steam ci-dessus."));
         w.account.grab_focus();
         return;
     }
@@ -616,12 +626,12 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
     let download = match Download::start(&account, &ids, throttle) {
         Ok(d) => Rc::new(d),
         Err(why) => {
-            w.status.set_label(&format!("steamcmd n'a pas pu démarrer : {why}"));
+            w.status.set_label(&trf("steamcmd n'a pas pu démarrer : {0}", &[why.as_str()]));
             return;
         }
     };
     state.borrow_mut().download = Some(Running { download: download.clone(), login_only, logged_in: false, total: ids.len(), done: 0, failed: Vec::new(), refused: None });
-    w.status.set_label("Connexion à Steam… (la première fois, steamcmd se met d'abord à jour : une minute ou deux)");
+    w.status.set_label(&tr("Connexion à Steam… (la première fois, steamcmd se met d'abord à jour : une minute ou deux)"));
     w.progress.set_fraction(0.0);
     w.progress.set_visible(!login_only);
     w.cancel.set_visible(true);
@@ -635,16 +645,16 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
         }
         for step in download.take() {
             match step {
-                Step::Event(SteamcmdEvent::NoSavedLogin) => w.status.set_label("Pas de connexion enregistrée pour ce compte."),
+                Step::Event(SteamcmdEvent::NoSavedLogin) => w.status.set_label(&tr("Pas de connexion enregistrée pour ce compte.")),
                 Step::Event(SteamcmdEvent::WantsPassword) => {
-                    w.status.set_label("Steam demande ton mot de passe.");
-                    ask(&w, &state, "Mot de passe Steam", &format!("Pour le compte « {account} ». Il est donné à steamcmd ; Wallora ne l'enregistre pas."), true);
+                    w.status.set_label(&tr("Steam demande ton mot de passe."));
+                    ask(&w, &state, &tr("Mot de passe Steam"), &trf("Pour le compte « {0} ». Il est donné à steamcmd ; Wallora ne l'enregistre pas.", &[&account]), true);
                 }
                 Step::Event(SteamcmdEvent::WantsGuardCode) => {
-                    w.status.set_label("Steam demande un code Steam Guard.");
-                    ask(&w, &state, "Code Steam Guard", "Le code reçu par e-mail, ou celui affiché par l'application Steam de ton téléphone.", false);
+                    w.status.set_label(&tr("Steam demande un code Steam Guard."));
+                    ask(&w, &state, &tr("Code Steam Guard"), &tr("Le code reçu par e-mail, ou celui affiché par l'application Steam de ton téléphone."), false);
                 }
-                Step::Event(SteamcmdEvent::WantsPhoneApproval) => w.status.set_label("Valide la connexion dans l'application Steam de ton téléphone."),
+                Step::Event(SteamcmdEvent::WantsPhoneApproval) => w.status.set_label(&tr("Valide la connexion dans l'application Steam de ton téléphone.")),
                 Step::Event(SteamcmdEvent::LoggedIn) => {
                     let total = match state.borrow_mut().download.as_mut() {
                         Some(r) => {
@@ -653,7 +663,7 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
                         }
                         None => 0,
                     };
-                    w.status.set_label(&if total == 0 { "Connecté. steamcmd enregistre la session…".to_owned() } else { format!("Connecté. Téléchargement de {}…", count(total, "fond", "fonds")) });
+                    w.status.set_label(&if total == 0 { tr("Connecté. steamcmd enregistre la session…") } else { trf("Connecté. Téléchargement de {0}…", &[&count(total, "fond", "fonds")]) });
                 }
                 Step::Event(SteamcmdEvent::LoginRefused(why)) => {
                     if let Some(r) = state.borrow_mut().download.as_mut() {
@@ -666,7 +676,7 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
                     if let Some(r) = s.download.as_mut() {
                         r.done += 1;
                         w.progress.set_fraction((r.done + r.failed.len()) as f64 / r.total.max(1) as f64);
-                        w.status.set_label(&format!("{} / {} téléchargés", r.done, r.total));
+                        w.status.set_label(&trf("{0} / {1} téléchargés", &[&r.done.to_string(), &r.total.to_string()]));
                     }
                 }
                 Step::Event(SteamcmdEvent::DownloadFailed(id, _)) => {
@@ -680,9 +690,12 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
                     stop(&state);
                     let text = match (&r.refused, r.done, r.failed.len()) {
                         _ if r.login_only => login_outcome(r.refused.as_deref(), r.logged_in, workshop::saved_login()),
-                        (Some(why), 0, _) => format!("Steam a refusé la connexion : {why}."),
-                        (_, done, 0) if done == r.total => format!("{} téléchargé{}.", count(done, "fond", "fonds"), if done == 1 { "" } else { "s" }),
-                        (_, done, failed) => format!("{done} / {} téléchargés, {failed} en échec, {} non traités.", r.total, r.total - done - failed),
+                        (Some(why), 0, _) => trf("Steam a refusé la connexion : {0}.", &[why]),
+                        (_, done, 0) if done == r.total => {
+                            let counted = count(done, "fond", "fonds");
+                            if done == 1 { trf("{0} téléchargé.", &[&counted]) } else { trf("{0} téléchargés.", &[&counted]) }
+                        }
+                        (_, done, failed) => trf("{0} / {1} téléchargés, {2} en échec, {3} non traités.", &[&done.to_string(), &r.total.to_string(), &failed.to_string(), &(r.total - done - failed).to_string()]),
                     };
                     finished(&w, &text);
                     state.borrow_mut().present = ids_on_disk();

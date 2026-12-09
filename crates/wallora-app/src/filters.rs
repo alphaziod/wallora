@@ -5,6 +5,7 @@
 //! *requires* its ticked tags ("show only") or *shows* what is ticked: an unticked tag is then
 //! excluded from the list.
 
+use crate::i18n::{tr, trf};
 use crate::settings;
 use adw::prelude::*;
 use serde_json::{Value, json};
@@ -283,10 +284,10 @@ type TagBox = (Mode, &'static str, gtk::CheckButton);
 fn heading(group: &Group, filter: &Filter) -> String {
     let (ticked, all) = (filter.ticked(group), group.tags().count());
     match group.mode {
-        Mode::Only if ticked == 0 => group.title.to_owned(),
-        Mode::Only => format!("{} · {ticked}", group.title),
-        Mode::Shown if ticked == all => group.title.to_owned(),
-        Mode::Shown => format!("{} · {ticked} sur {all}", group.title),
+        Mode::Only if ticked == 0 => tr(group.title),
+        Mode::Only => trf("{0} · {1}", &[&tr(group.title), &ticked.to_string()]),
+        Mode::Shown if ticked == all => tr(group.title),
+        Mode::Shown => trf("{0} · {1} sur {2}", &[&tr(group.title), &ticked.to_string(), &all.to_string()]),
     }
 }
 
@@ -326,8 +327,8 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
 
     let all = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(10).margin_bottom(16).margin_start(12).margin_end(10).build();
     let top = gtk::Box::builder().spacing(8).margin_bottom(4).build();
-    top.append(&gtk::Label::builder().label("Filtres").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
-    let reset = gtk::Button::builder().label("Réinitialiser").css_classes(["flat", "caption"]).tooltip_text("Revenir aux filtres de départ").build();
+    top.append(&gtk::Label::builder().label(tr("Filtres")).xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+    let reset = gtk::Button::builder().label(tr("Réinitialiser")).css_classes(["flat", "caption"]).tooltip_text(tr("Revenir aux filtres de départ")).build();
     top.append(&reset);
     all.append(&top);
     {
@@ -347,7 +348,7 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
         all.append(&expander);
 
         if group.key == RATING && hide_mature {
-            inside.append(&gtk::Label::builder().label("Tout public seulement : le contenu mature est masqué (Réglages → Bibliothèque).").xalign(0.0).wrap(true).max_width_chars(30).css_classes(["caption", "dim-label"]).build());
+            inside.append(&gtk::Label::builder().label(tr("Tout public seulement : le contenu mature est masqué (Réglages → Bibliothèque).")).xalign(0.0).wrap(true).max_width_chars(30).css_classes(["caption", "dim-label"]).build());
             continue;
         }
         let count = group.tags().count();
@@ -355,7 +356,7 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
             // Long lists: everything or nothing in one click.
             let line = gtk::Box::builder().spacing(4).margin_bottom(2).build();
             for (text, ticked) in [("Tout cocher", true), ("Tout décocher", false)] {
-                let button = gtk::Button::builder().label(text).css_classes(["flat", "caption"]).build();
+                let button = gtk::Button::builder().label(tr(text)).css_classes(["flat", "caption"]).build();
                 let (filter, apply) = (filter.clone(), apply.clone());
                 button.connect_clicked(move |_| {
                     for tag in group.tags() {
@@ -369,7 +370,7 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
         }
         for section in group.sections {
             if !section.title.is_empty() {
-                inside.append(&gtk::Label::builder().label(section.title).xalign(0.0).margin_top(6).margin_bottom(2).css_classes(["caption", "dim-label"]).build());
+                inside.append(&gtk::Label::builder().label(tr(section.title)).xalign(0.0).margin_top(6).margin_bottom(2).css_classes(["caption", "dim-label"]).build());
             }
             // Short names side by side, the others one under the other.
             let columns = if count > 8 { 2 } else { 1 };
@@ -377,8 +378,9 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
             for (at, (tag, text)) in section.tags.iter().enumerate() {
                 // A name too long for its column is cut with "…" (whole in its tooltip)
                 // instead of going past the panel.
-                let name = gtk::Label::builder().label(*text).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
-                let check = gtk::CheckButton::builder().child(&name).tooltip_text(*text).build();
+                let shown = tr(text);
+                let name = gtk::Label::builder().label(&shown).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+                let check = gtk::CheckButton::builder().child(&name).tooltip_text(&shown).build();
                 boxes.borrow_mut().push((group.mode, tag, check.clone()));
                 let (filter, apply, syncing) = (filter.clone(), apply.clone(), syncing.clone());
                 check.connect_toggled(move |check| {
