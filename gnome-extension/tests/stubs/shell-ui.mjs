@@ -5,6 +5,8 @@ class BackgroundManager {
     constructor(params = {}) {
         this._vignette = params.vignette ?? false;
         this._monitor = params.monitor ?? 0;
+        this._controlPosition = params.controlPosition ?? true;
+        this._useContentSize = params.useContentSize ?? true;
         this.backgroundActor = this._createBackgroundActor();
     }
     _createBackgroundActor() {
@@ -32,6 +34,9 @@ export const byName = {
     'main.js': {
         overview: {visible: false},
         layoutManager: {
+            monitors: [],
+            workAreas: [],
+            getWorkAreaForMonitor(i) { return this.workAreas[i]; },
             made: [],
             // Once per screen, as the layout manager does.
             _updateBackgrounds() { if (!this.made.length) this.made.push(new BackgroundManager({container: {}})); },

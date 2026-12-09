@@ -9,6 +9,7 @@ export class Actor {
     disconnect(id) { for (const m of this._h.values()) m.delete(id); }
     emit(sig, ...args) { for (const fn of [...(this._h.get(sig)?.values() ?? [])]) fn(this, ...args); }
     add_child(c) { c.parent = this; this.children.push(c); }
+    set_clip(x, y, w, h) { this._clip = [x, y, w, h]; }
     get_parent() { return this.parent; }
     // GNOME drops a destroyed window actor from the window list, but only once it is gone: it
     // is still listed while its handlers run, which is what the extension's `gone` argument

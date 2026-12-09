@@ -219,6 +219,20 @@ assert.notEqual(plainOld.destroyed, true, 'a background without Wallora fades ou
 plain.fadeEnds();
 assert.equal(plainOld.destroyed, true, 'and goes when its fade ends');
 
+// The overview's workspace card: GNOME draws its background over the whole screen and shows
+// only the work area (the screen without the top bar); the copy is cut the same way.
+Main.layoutManager.monitors = [{x: 0, y: 0, width: 2048, height: 1152}];
+Main.layoutManager.workAreas = [{x: 0, y: 32, width: 2048, height: 1120}];
+const card = new BackgroundManager({monitor: 0, controlPosition: false, useContentSize: false});
+const cardWidget = card.backgroundActor._walloraCopy._widget;
+Object.assign(cardWidget, {width: 1024, height: 576});
+cardWidget.emit('notify::allocation');
+assert.deepEqual(cardWidget._clip, [0, 16, 1024, 560], 'the card\'s copy shows the work area only, at the card\'s scale');
+const plainBg = new BackgroundManager({monitor: 0});
+Object.assign(plainBg.backgroundActor._walloraCopy._widget, {width: 1024, height: 576});
+plainBg.backgroundActor._walloraCopy._widget.emit('notify::allocation');
+assert.equal(plainBg.backgroundActor._walloraCopy._widget._clip, undefined, 'the desktop\'s copy is not cut');
+
 // The shell animates a new window in, and the end of that effect shows its picture again: a
 // window minimised in the middle of it was drawn over every other window. The effect is ended
 // before the window is minimised, and a minimised window's picture shown again is hidden.

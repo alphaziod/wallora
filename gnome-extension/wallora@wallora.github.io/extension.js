@@ -201,6 +201,24 @@ class LiveCopy {
     // The window the copy shows (null while Wallora is not started or between two windows),
     // and the screen this background belongs to: GetState reports them, so Wallora can tell
     // when a copy did not follow (the screen then keeps GNOME's own, older picture).
+    // In the overview's workspace card, GNOME draws its background over the whole screen,
+    // shrunk with the card, and shows only the work area of it (the screen without the top
+    // bar): the copy is cut the same way, else it spreads past the card.
+    clipLikeCard() {
+        const clip = () => {
+            const i = this._bg.monitor;
+            const m = Main.layoutManager.monitors[i];
+            const {width, height} = this._widget;
+            if (!m || !(width > 0) || !(height > 0))
+                return;
+            const wa = Main.layoutManager.getWorkAreaForMonitor(i);
+            const sx = width / m.width, sy = height / m.height;
+            this._widget.set_clip((wa.x - m.x) * sx, (wa.y - m.y) * sy, wa.width * sx, wa.height * sy);
+        };
+        this._widget.connect('notify::allocation', clip);
+        clip();
+    }
+
     // Whether the copy shows a Wallora window now.
     get live() {
         return this._clone !== null;
@@ -259,6 +277,9 @@ export default class WalloraExtension extends Extension {
                 const bg = original.call(this);
                 const copy = new LiveCopy(bg, findWindowActor, !this._vignette);
                 bg._walloraCopy = copy;
+                // The overview's workspace card (GNOME lets it place and size its background).
+                if (!this._controlPosition && !this._useContentSize)
+                    copy.clipLikeCard();
                 self._copies.add(copy);
                 copy._widget.connect('destroy', () => self._copies.delete(copy));
                 copy._widget.connect('button-press-event', (_widget, event) => self._relay(() => self._walloraPress(event)));
