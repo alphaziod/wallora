@@ -37,6 +37,10 @@ const POINTER_EVERY_MS = 16;
 // The position is sent again this long after a Wallora window appeared: the player only
 // starts listening once its windows exist.
 const POINTER_AGAIN_MS = 500;
+// A Wallora window that is not minimised takes the desktop with it. Mutter keeps a plain window
+// down by itself, but anything can raise one (a workspace change, a client request): the windows
+// are looked at this often, and put back down.
+const MINIMISED_EVERY_MS = 500;
 
 const DBUS_XML = `
 <node>
@@ -155,6 +159,7 @@ export default class WalloraExtension extends Extension {
         this._pointerTickId = 0;
         this._pointerAgainId = 0;
         this._buttonId = 0;
+        this._minimisedId = 0;
         // The unfiltered list, kept before Wallora's windows are filtered out of it below.
         this._allActors = Shell.Global.prototype.get_window_actors.bind(global);
 
@@ -298,6 +303,33 @@ export default class WalloraExtension extends Extension {
         this._pointer.right = false;
     }
 
+    // Every Wallora window must stay minimised: the copies show them, the windows themselves
+    // must never be in front of the desktop. The signal handler does it at once; this looks
+    // again, for anything that raised a window without telling the extension.
+    _watchMinimised() {
+        if (this._minimisedId)
+            return;
+        this._minimisedId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MINIMISED_EVERY_MS, () => {
+            let keep = false;
+            this._relay(() => {
+                for (const w of this._windowSignals.keys()) {
+                    if (!w.minimized)
+                        w.minimize();
+                }
+                keep = this._windowSignals.size > 0;
+            }, 'Wallora: keeping the windows minimised failed');
+            if (!keep)
+                this._minimisedId = 0;
+            return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _unwatchMinimised() {
+        if (this._minimisedId)
+            GLib.source_remove(this._minimisedId);
+        this._minimisedId = 0;
+    }
+
     // 'left' or 'right' for a press or release of one of those buttons, else null.
     _sideOf(event) {
         const button = event.get_button();
@@ -400,13 +432,17 @@ export default class WalloraExtension extends Extension {
             w.connect('position-changed', place),
             w.connect('unmanaged', () => {
                 this._windowSignals.delete(w);
-                // The last one is gone: the pointer is nobody's now.
-                if (this._windowSignals.size === 0)
+                // The last one is gone: the pointer is nobody's now, and no window is left to
+                // keep down.
+                if (this._windowSignals.size === 0) {
                     this._relay(() => this._unwatchPointer());
+                    this._relay(() => this._unwatchMinimised());
+                }
             }),
         ];
         this._windowSignals.set(w, ids);
         this._relay(() => this._watchPointer());
+        this._relay(() => this._watchMinimised());
         place();
         // The copies of this screen may have been made before the window existed.
         this._reloadBackgrounds();
@@ -462,6 +498,7 @@ export default class WalloraExtension extends Extension {
 
     disable() {
         this._unwatchPointer();
+        this._unwatchMinimised();
         this._pointer = null;
         if (this._nameId)
             Gio.bus_unown_name(this._nameId);

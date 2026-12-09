@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict';
 import {loadExtension} from './harness.mjs';
 
-const {Extension, Meta, Shell, Actor} = await loadExtension();
+const {Extension, GLib, Meta, Shell, Actor} = await loadExtension();
 const errors = [];
 globalThis.logError = (e, why) => errors.push(`${why}: ${e}`);
 
@@ -111,6 +111,12 @@ win.unminimize();
 win.emit('notify::minimized');
 assert.ok(win.minimized, 'a window that comes back up is minimised again');
 
+// And again by the timer, for anything that raised a window without telling the extension.
+win.unminimize();
+GLib.runDue();
+assert.ok(win.minimized, 'the timer puts a window that came back up down again');
+
 assert.deepEqual(errors, [], `nothing was reported: ${JSON.stringify(errors)}`);
 ext.disable();
+assert.deepEqual(GLib.timersAlive(), [], 'every source removed');
 console.log('Placing and minimising a Wallora window: all assertions passed');
