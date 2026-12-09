@@ -17,7 +17,7 @@
 //! covers a screen, while the screens sleep…), unless --no-pause.
 //! Under GNOME with fractional scaling each screen is drawn at its true pixel size.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wallora_render::{Assets, Cache, Gpu, Layers, Renderer, diagnostics::Cover};
@@ -94,6 +94,12 @@ struct Live {
     picture_retry: Option<Instant>,
     /// How many times the still was tried without every screen being captured.
     picture_tries: u32,
+    /// The "first frame on screen" marker: printed once, when a window has really presented
+    /// an image.
+    frame: wallora_desktop::marker::Frame,
+    /// The wallpaper the app had applied when this player started: when it changes, another
+    /// wallpaper took over, and this one must not give GNOME its picture any more.
+    applied: Option<String>,
     screens: Vec<ScreenInfo>,
 }
 
@@ -124,6 +130,22 @@ fn still_decision(captured: usize, screens: usize, tries: u32) -> Still {
     } else {
         Still::Retry
     }
+}
+
+/// The line the player prints when its first frame is on screen: the words a human reads,
+/// and the token the launcher looks for.
+fn first_frame_line(elapsed: Duration, token: Option<&str>) -> String {
+    format!("[{:.2} s] first frame on screen (that frame took {:.2} s){}", since_start(), elapsed.as_secs_f32(), wallora_desktop::marker::suffix_of(token))
+}
+
+/// The GNOME screen an X11 window covers, and the true pixels to draw it at: the screen's
+/// own, when they differ from the window's logical size. The screen is looked up again
+/// whenever the window is resized: it may have moved to another screen, and the screen's
+/// scale may have changed.
+fn x11_binding(screens: &[wallora_desktop::gnome::Screen], pos: (i32, i32), size: (u32, u32)) -> (Option<wallora_desktop::gnome::Screen>, Option<(u32, u32)>) {
+    let screen = wallora_desktop::gnome::screen_of(screens, pos, size).cloned();
+    let native = screen.as_ref().map(|s| s.native).filter(|&n| n != size);
+    (screen, native)
 }
 
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
@@ -285,8 +307,9 @@ impl App {
             .collect();
         if let Some(screens) = (self.desktop && !self.gnome_ext && std::env::var_os("WALLORA_X11_SIZE").is_none()).then(wallora_desktop::gnome::bus).flatten().and_then(|b| wallora_desktop::gnome::screens(&b)) {
             for (w, r) in wins.iter_mut().zip(&rects) {
-                w.gnome = wallora_desktop::gnome::screen_of(&screens, (r.x, r.y), (r.w, r.h)).cloned();
-                w.native = w.gnome.as_ref().map(|s| s.native).filter(|&n| n != (r.w, r.h));
+                let (screen, native) = x11_binding(&screens, (r.x, r.y), (r.w, r.h));
+                w.gnome = screen;
+                w.native = native;
                 if let Some((nw, nh)) = w.native {
                     println!("window {}×{}: drawn at the screen's true {nw}×{nh}", r.w, r.h);
                 }
@@ -377,6 +400,8 @@ impl App {
             picture_set: false,
             picture_retry: None,
             picture_tries: 0,
+            frame: wallora_desktop::marker::Frame::new(),
+            applied: wallora_desktop::applied_wallpaper(),
         })
     }
 
@@ -502,9 +527,12 @@ impl App {
             let surface = (w.config.width, w.config.height);
             let pixels = if self.desktop { w.gnome.as_ref().map(|screen| screen.native).or(w.native).unwrap_or(surface) } else { surface };
             outputs.extend(RenderTarget::screen(&w.renderer, surface, pixels));
+            l.frame.presented();
         }
-        if l.drawn == 0 {
-            println!("[{:.2} s] first frame on screen (that frame took {:.2} s)", since_start(), begin.elapsed().as_secs_f32());
+        if l.frame.due() {
+            // The app waits for this line before it stops the previous wallpaper: it is
+            // printed only once a window has really presented an image.
+            println!("{}", first_frame_line(begin.elapsed(), wallora_desktop::marker::token().as_deref()));
         }
         l.drawn += 1;
         // GNOME shows its own desktop picture where Wallora is not drawn: in the overview
@@ -516,7 +544,8 @@ impl App {
             match still_decision(shots.len(), l.wins.len(), l.picture_tries) {
                 Still::Write => {
                     l.picture_set = true;
-                    std::thread::spawn(move || gnome_picture(shots));
+                    let applied = l.applied.clone();
+                    std::thread::spawn(move || gnome_picture(shots, applied));
                 }
                 Still::Retry => {
                     l.picture_tries += 1;
@@ -576,13 +605,43 @@ fn saved_background_path() -> Option<PathBuf> {
     wallora_desktop::Settings::path().map(|p| p.with_file_name("gnome-background-before.json"))
 }
 
+/// The home the still is written in: GNOME Shell's own, so the shell's user can read
+/// the picture. The reader's own home is another one when GNOME runs in a container, and the
+/// shell's user could not read the picture there.
+fn still_home(shell: Option<PathBuf>, reader: Option<PathBuf>) -> Option<PathBuf> {
+    shell.or(reader)
+}
+
+/// Where the still is written, and the URI GNOME reads it at: the path the shell sees,
+/// for the URI, and the same path through the shell's own root, for the writing.
+fn still_paths(root: &Path, home: &Path, name: &str) -> (PathBuf, String) {
+    let inside = home.join(".cache/wallora").join(name);
+    let outside = root.join(inside.strip_prefix("/").unwrap_or(&inside));
+    (outside, format!("file://{}", inside.display()))
+}
+
+/// Whether this player may still give GNOME its picture: the app applied another wallpaper
+/// since this player started, and that one writes its own still — two stills would fight
+/// over GNOME's picture, and the last one written would win.
+fn may_write_still(started: Option<&str>, applied: Option<&str>) -> bool {
+    started == applied
+}
+
 /// Gives GNOME a still of the wallpaper as its desktop picture, spanned over the screens as
 /// they are laid out. GNOME's own picture is saved first (`--restore-background` puts it back).
-fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen)>) {
+fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen)>, applied: Option<String>) {
     use image::{imageops, RgbaImage};
     use wallora_desktop::gnome;
     let (Some(bus), root) = (gnome::bus(), gnome::shell_root()) else { return };
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+    // The picture belongs to the shell: it is written in the shell's own home, and GNOME
+    // reads it at the path the shell sees.
+    let Some(home) = still_home(gnome::shell_home(), std::env::var_os("HOME").map(PathBuf::from)) else { return };
+    // Another wallpaper took over while the still was being captured: it writes its own
+    // still, and this one would show the old background in the overview.
+    if !may_write_still(applied.as_deref(), wallora_desktop::applied_wallpaper().as_deref()) {
+        eprintln!("GNOME desktop picture: not written, another wallpaper was applied");
+        return;
+    }
     // The picture covers the screens' bounding box, at the finest screen scale.
     let (mut x0, mut y0, mut x1, mut y1, mut f) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN, 1.0f64);
     for (_, s) in &shots {
@@ -604,8 +663,7 @@ fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen)>) {
     let Some(before) = gnome::background(&root) else { return };
     // Two file names in turn, so GNOME sees a new picture each time.
     let name = if before.uri.ends_with("wallora-a.png") { "wallora-b.png" } else { "wallora-a.png" };
-    let inside = home.join(".cache/wallora").join(name);
-    let outside = root.join(inside.strip_prefix("/").unwrap_or(&inside));
+    let (outside, uri) = still_paths(&root, &home, name);
     if std::fs::create_dir_all(outside.parent().unwrap_or(&outside)).is_err() || canvas.save(&outside).is_err() {
         eprintln!("GNOME picture not written: {}", outside.display());
         return;
@@ -615,9 +673,13 @@ fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen)>) {
             let json = serde_json::json!({ "picture-uri": before.uri, "picture-uri-dark": before.uri_dark, "picture-options": before.options });
             let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p)).and_then(|_| std::fs::write(&p, json.to_string()));
         }
-    let uri = format!("file://{}", inside.display());
     let ok = gnome::set_background(&root, &bus, &gnome::Background { uri: uri.clone(), uri_dark: uri, options: "spanned".into() });
-    println!("{}", if ok { "GNOME desktop picture: still of the wallpaper (overview)" } else { "GNOME desktop picture not set" });
+    if ok {
+        // The token marks the line the app waits for: a script error cannot be taken for it.
+        println!("{}{}", wallora_desktop::marker::STILL_LINE, wallora_desktop::marker::suffix());
+    } else {
+        println!("GNOME desktop picture not set");
+    }
 }
 
 /// Puts back GNOME's own desktop picture, as it was before Wallora.
@@ -661,6 +723,7 @@ impl ApplicationHandler for App {
             },
             WindowEvent::Resized(size) => {
                 let gnome_ext = self.gnome_ext;
+                let desktop = self.desktop;
                 if let Some(w) = l.wins.iter_mut().find(|w| w.window.id() == id) {
                     if (w.config.width, w.config.height) != (size.width.max(1), size.height.max(1)) {
                         println!("window resized to {}×{}", size.width, size.height);
@@ -669,8 +732,18 @@ impl ApplicationHandler for App {
                     w.config.height = size.height.max(1);
                     // The screen may have moved, turned or changed scale: reread its true size
                     // so the scene is rendered for the right pixels.
-                    if gnome_ext && let Some(connector) = w.connector.clone() {
-                        w.gnome = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).and_then(|screens| screens.into_iter().find(|s| s.connector == connector));
+                    if gnome_ext {
+                        if let Some(connector) = w.connector.clone() {
+                            w.gnome = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).and_then(|screens| screens.into_iter().find(|s| s.connector == connector));
+                        }
+                    } else if desktop && std::env::var_os("WALLORA_X11_SIZE").is_none() {
+                        // The same without the extension: the window may be on another screen
+                        // now, and the screen's scale may have changed.
+                        let pos = w.window.outer_position().unwrap_or_default();
+                        let screens = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default();
+                        let (screen, native) = x11_binding(&screens, (pos.x, pos.y), (w.config.width, w.config.height));
+                        w.gnome = screen;
+                        w.native = native;
                     }
                     w.surface.configure(l.gpu.device(), &w.config);
                     w.stale = true;
@@ -872,6 +945,69 @@ mod tests {
         // No screens list at all (the bus is unreachable): the names winit gives are kept, and
         // an output without a name still has no connector.
         assert_eq!(connectors_for(&[some("DP-1"), None], &[]), vec![some("DP-1"), None]);
+    }
+
+    #[test]
+    fn a_resized_window_is_drawn_for_the_screen_it_is_on_now() {
+        let screen = |x: f64, y: f64, w: f64, h: f64, nw: u32, nh: u32, connector: &str| wallora_desktop::gnome::Screen {
+            logical: [x, y, w, h],
+            native: (nw, nh),
+            scale: 1.0,
+            refresh_hz: None,
+            transform: 0,
+            primary: false,
+            connector: connector.to_string(),
+        };
+        let screens = vec![
+            screen(0.0, 0.0, 1920.0, 1080.0, 3840, 2160, "DP-1"),
+            screen(1920.0, 0.0, 1920.0, 1080.0, 1920, 1080, "HDMI-1"),
+        ];
+        // The window on the first screen is drawn at the screen's true pixels.
+        let (found, native) = x11_binding(&screens, (0, 0), (1920, 1080));
+        assert_eq!(found.map(|s| s.connector), Some("DP-1".to_string()));
+        assert_eq!(native, Some((3840, 2160)));
+        // After a resize that moved it to the other screen, the screen is looked up again:
+        // the true pixels of the screen it is on now, not the ones it had.
+        let (found, native) = x11_binding(&screens, (1920, 0), (1920, 1080));
+        assert_eq!(found.map(|s| s.connector), Some("HDMI-1".to_string()));
+        assert_eq!(native, None);
+    }
+
+    #[test]
+    fn the_still_is_written_where_gnome_reads_it() {
+        // The shell's own home, and its own root: another one when GNOME runs in a container.
+        let root = Path::new("/proc/42/root");
+        let home = Path::new("/srv/gnome/home");
+        let (outside, uri) = still_paths(root, home, "wallora-a.png");
+        // GNOME reads the still at the path the shell sees...
+        assert_eq!(uri, "file:///srv/gnome/home/.cache/wallora/wallora-a.png");
+        // ...and the file is written there, through the shell's own root.
+        assert_eq!(outside, root.join("srv/gnome/home/.cache/wallora/wallora-a.png"));
+        // Without a root of its own (GNOME not in a container), both are the same path.
+        let (outside, uri) = still_paths(Path::new("/"), home, "wallora-b.png");
+        assert_eq!(outside, Path::new("/srv/gnome/home/.cache/wallora/wallora-b.png"));
+        assert_eq!(uri, "file:///srv/gnome/home/.cache/wallora/wallora-b.png");
+    }
+
+    #[test]
+    fn the_still_is_written_in_the_shells_own_home() {
+        // GNOME Shell's own home: the picture is written there, and GNOME reads it there.
+        assert_eq!(still_home(Some("/srv/gnome/home".into()), Some("/srv/gnome/reader".into())), Some(PathBuf::from("/srv/gnome/home")));
+        // Without the shell's home (its environment cannot be read), the reader's own is used.
+        assert_eq!(still_home(None, Some("/srv/gnome/reader".into())), Some(PathBuf::from("/srv/gnome/reader")));
+        assert_eq!(still_home(None, None), None);
+    }
+
+    #[test]
+    fn a_replaced_wallpaper_does_not_give_gnome_its_picture() {
+        // The wallpaper this player shows is the one the app applied: it gives GNOME its
+        // still.
+        assert!(may_write_still(Some("/srv/gnome/wallpapers/a"), Some("/srv/gnome/wallpapers/a")));
+        // Another wallpaper was applied since: that one writes its own still, and this one
+        // would show the old background in the overview.
+        assert!(!may_write_still(Some("/srv/gnome/wallpapers/a"), Some("/srv/gnome/wallpapers/b")));
+        // No wallpaper applied at all: the still is written as before.
+        assert!(may_write_still(None, None));
     }
 
     #[test]

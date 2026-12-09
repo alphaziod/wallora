@@ -35,6 +35,11 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - Two identical screens (a mirror) are matched one by one: the second monitor was always taken for the first one, and a fullscreen window on the second screen paused the wrong one (`wallora-desktop`).
 - The extension's state is read even when it reports no window: the screens, the copies and the overview were lost with it, and the app took the extension for absent (`wallora-desktop`).
 - The wallpaper brought back on the screen that did not follow is read from a player only: a process that had taken the old player's pid gave another program's folder (`wallora-app`).
+- The `first frame on screen` line is printed only once a window has really presented an image: a frame that could not be presented was announced all the same, and the launcher stopped the previous wallpaper too early (`wallora-view`, `wallora-wayland`, `wallora-desktop`).
+- The launcher reads the player's log by a token it gives to the player: a script error that happened to say `first frame on screen` was taken for a frame on screen, and the two streams of the log, opened in two modes on one file, could overwrite each other (`wallora-app`, `wallora-desktop`, `wallora-view`, `wallora-wayland`).
+- The still of the wallpaper is written in GNOME Shell's own home, and read at the path the shell sees: it was written in the reader's home, where the shell's user could not read it (`wallora-view`, `wallora-desktop`).
+- The screen of a window is looked up again when the window is resized: without the extension the scene was drawn for the old resolution and stretched (`wallora-view`).
+- A wallpaper replaced while its still was being captured does not give GNOME its picture any more: the old still was written after the new one, and the overview showed the old background (`wallora-view`, `wallora-desktop`).
 
 #### 2026-12-08
 
