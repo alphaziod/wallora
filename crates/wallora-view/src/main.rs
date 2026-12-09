@@ -883,6 +883,23 @@ fn still_paths(root: &Path, home: &Path, name: &str) -> (PathBuf, String) {
     (outside, format!("file://{}", inside.display()))
 }
 
+/// A still's file name, from the time it is written: never the name GNOME shows now.
+fn still_name(now_ms: u128, shown: &str) -> String {
+    let name = format!("wallora-still-{now_ms}.png");
+    if shown.ends_with(&format!("/{name}")) { format!("wallora-still-{now_ms}-1.png") } else { name }
+}
+
+/// The stills of the folder that are not kept: Wallora's own (`wallora-still-…png`, and the
+/// `wallora-a.png`/`wallora-b.png` of the versions that used two names in turn), nothing else.
+fn stale_stills<'a>(names: &'a [String], keep: &[&str]) -> Vec<&'a str> {
+    names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| (n.starts_with("wallora-still-") && n.ends_with(".png")) || *n == "wallora-a.png" || *n == "wallora-b.png")
+        .filter(|n| !keep.contains(n))
+        .collect()
+}
+
 /// Whether this player may still give GNOME its picture: the app applied another wallpaper
 /// since this player started, and that one writes its own still — two stills would fight
 /// over GNOME's picture, and the last one written would win.
@@ -924,9 +941,11 @@ fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen, Frame)>, appl
         imageops::overlay(&mut canvas, &part, ((x - x0) * f).round() as i64, ((y - y0) * f).round() as i64);
     }
     let Some(before) = gnome::background(&root) else { return };
-    // Two file names in turn, so GNOME sees a new picture each time.
-    let name = if before.uri.ends_with("wallora-a.png") { "wallora-b.png" } else { "wallora-a.png" };
-    let (outside, uri) = still_paths(&root, &home, name);
+    // A file name GNOME has never seen: GNOME keeps the pictures it loaded by file name, and
+    // a name used before (two names in turn, as it was) could show the picture it held for
+    // it — the still of an older wallpaper — while the new one was being put on screen.
+    let name = still_name(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), &before.uri);
+    let (outside, uri) = still_paths(&root, &home, &name);
     if std::fs::create_dir_all(outside.parent().unwrap_or(&outside)).is_err() || canvas.save(&outside).is_err() {
         eprintln!("GNOME picture not written: {}", outside.display());
         return;
@@ -938,6 +957,17 @@ fn gnome_picture(shots: Vec<(Shot, wallora_desktop::gnome::Screen, Frame)>, appl
         }
     let ok = gnome::set_background(&root, &bus, &gnome::Background { uri: uri.clone(), uri_dark: uri, options: "spanned".into() });
     if ok {
+        // The stills GNOME no longer shows go: the one it showed until now stays, for the
+        // background that fades out.
+        if let Some(dir) = outside.parent()
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+            let before_name = before.uri.rsplit('/').next().unwrap_or("");
+            for stale in stale_stills(&names, &[&name, before_name]) {
+                let _ = std::fs::remove_file(dir.join(stale));
+            }
+        }
         // The token marks the line the app waits for: a script error cannot be taken for it.
         println!("{}{}", wallora_desktop::marker::STILL_LINE, wallora_desktop::marker::suffix());
     } else {
@@ -1579,6 +1609,26 @@ mod tests {
         // Without the shell's home (its environment cannot be read), the reader's own is used.
         assert_eq!(still_home(None, Some("/srv/gnome/reader".into())), Some(PathBuf::from("/srv/gnome/reader")));
         assert_eq!(still_home(None, None), None);
+    }
+
+    #[test]
+    fn every_still_has_a_name_gnome_has_not_seen() {
+        // Two stills written one after the other never share a name: GNOME would show the
+        // picture it kept for the first one.
+        assert_ne!(still_name(1000, "file:///h/.cache/wallora/wallora-a.png"), still_name(1001, "file:///h/.cache/wallora/wallora-still-1000.png"));
+        // Even in the same millisecond, the name GNOME shows is not taken again.
+        let shown = format!("file:///h/.cache/wallora/{}", still_name(5, ""));
+        assert_ne!(still_name(5, &shown), still_name(5, ""));
+    }
+
+    #[test]
+    fn only_the_stills_gnome_no_longer_shows_are_removed() {
+        let names: Vec<String> = ["wallora-a.png", "wallora-b.png", "wallora-still-1.png", "wallora-still-2.png", "wallora-still-3.png", "wallora.log", "wallora-b.log", "reports"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // The new still and the one shown until now stay; logs and folders are never touched.
+        assert_eq!(stale_stills(&names, &["wallora-still-3.png", "wallora-still-2.png"]), ["wallora-a.png", "wallora-b.png", "wallora-still-1.png"]);
     }
 
     #[test]
