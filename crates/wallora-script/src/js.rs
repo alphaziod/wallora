@@ -125,7 +125,9 @@ unsafe extern "C" fn free(handle: &Buffers, data: *mut std::ffi::c_void, len: us
     if !data.is_null() {
         unsafe { std::alloc::dealloc(data as *mut u8, buffer_layout(len)) };
     }
-    let _ = handle.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| Some(used.saturating_sub(len)));
+    // V8 gives back the length it asked for. A larger one would mean the budget drifted: the
+    // counter is then left as it is instead of being emptied, which would make the budget useless.
+    let _ = handle.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_sub(len));
 }
 
 /// The allocator is gone: the budget with it.
