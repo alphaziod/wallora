@@ -302,13 +302,17 @@ impl App {
                         .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
                         .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
                     // This window provides a background texture, so it must not compete with fullscreen apps.
+                    //
+                    // Not fullscreen: the extension sizes the window on its screen and minimises it,
+                    // and mutter mishandles a minimised fullscreen window — it fails an assertion
+                    // (`meta_window_set_stack_position_no_sync`) and the window can stay in front of
+                    // the whole desktop. A plain window at the screen's size is minimised cleanly.
                     Some((
                         ScreenKey::Connector(connector.clone()),
                         base.clone()
                             .with_title(format!("@wallora@{connector}"))
                             .with_decorations(false)
                             .with_inner_size(size)
-                            .with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))))
                             .with_active(false),
                     ))
                 })

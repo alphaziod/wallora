@@ -113,7 +113,7 @@ global.display.focus_window = winFocus;
 const ext = new Extension();
 ext.enable();
 assert.ok(winOld.minimized && winNew.minimized, 'the Wallora windows are minimised');
-assert.ok(!winUnknown.minimized, 'the one it cannot place stays up');
+assert.ok(winUnknown.minimized, 'the one it cannot place is minimised all the same: one left up hides the desktop');
 // Wallora's windows stay out of the shell's own list, while the extension keeps the unfiltered
 // one its copies are made from.
 assert.equal(global.get_window_actors().length, global.window_actors.length - 3, 'the shell lists no Wallora window');

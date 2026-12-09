@@ -357,18 +357,40 @@ export default class WalloraExtension extends Extension {
             return;
         // Placing and minimising a Wallora window runs in the shell's own handlers (a screen
         // unplugged between two reads makes it fail): reported, never thrown at the shell.
+        //
+        // A window is placed, then minimised, and left alone while it is minimised and its screen
+        // has not changed: mutter fails an assertion when a window that is not in the stack is
+        // moved or resized. `place` must not run inside itself either — moving a window makes
+        // mutter emit `position-changed` before the call returns.
+        let placing = false;
+        let placedAt = null;
         const place = () => this._relay(() => {
-            const m = monitorForConnector(w.title.slice(PREFIX.length));
-            if (m === null)
+            if (placing)
                 return;
-            const r = global.display.get_monitor_geometry(m);
-            if (w.get_monitor() !== m)
-                w.move_to_monitor(m);
-            const f = w.get_frame_rect();
-            if (f.x !== r.x || f.y !== r.y || f.width !== r.width || f.height !== r.height)
-                w.move_resize_frame(false, r.x, r.y, r.width, r.height);
-            if (!w.minimized)
-                w.minimize();
+            placing = true;
+            try {
+                const m = monitorForConnector(w.title.slice(PREFIX.length));
+                const r = m === null ? null : global.display.get_monitor_geometry(m);
+                const same = r !== null && placedAt !== null && r.x === placedAt.x && r.y === placedAt.y &&
+                    r.width === placedAt.width && r.height === placedAt.height;
+                if (!w.minimized || !same) {
+                    if (r !== null) {
+                        if (w.get_monitor() !== m)
+                            w.move_to_monitor(m);
+                        const f = w.get_frame_rect();
+                        if (f.x !== r.x || f.y !== r.y || f.width !== r.width || f.height !== r.height)
+                            w.move_resize_frame(false, r.x, r.y, r.width, r.height);
+                        placedAt = {x: r.x, y: r.y, width: r.width, height: r.height};
+                    }
+                    // Minimised whatever happened above: a Wallora window left in front of the
+                    // desktop hides the whole interface, which is worse than a screen that keeps
+                    // GNOME's own picture until the next wallpaper.
+                    if (!w.minimized)
+                        w.minimize();
+                }
+            } finally {
+                placing = false;
+            }
         }, 'Wallora: placing a window failed');
         const ids = [
             w.connect('notify::minimized', () => this._relay(() => {
