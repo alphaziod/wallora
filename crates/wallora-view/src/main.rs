@@ -134,6 +134,11 @@ struct Live {
     /// read from the X server.
     x11_input: Option<wallora_desktop::x11_input::X11Input>,
     x11_last: wallora_desktop::x11_input::X11Pointer,
+    /// On an X11 desktop the windows are created hidden and shown once they have presented an
+    /// image. Measured under Openbox (picom): a window shown at once had no image for 0.4 s,
+    /// faded in over the old wallpaper — neither wallpaper on the screen — before the new one
+    /// appeared.
+    hidden: bool,
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
     /// The screens the playback rules were started with, by connector (GNOME with the
@@ -419,7 +424,10 @@ impl App {
             Vec::new()
         };
         let mut made = Vec::new();
+        // On an X11 desktop the windows stay hidden until they have an image (see `hidden`).
+        let hide = self.desktop && !self.gnome_ext;
         for (key, attrs) in self.window_attributes(el, &gnome_screens) {
+            let attrs = if hide { attrs.with_visible(false) } else { attrs };
             let connector = attrs.title.strip_prefix("@wallora@").map(str::to_string);
             let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
             if self.gnome_ext {
@@ -562,6 +570,7 @@ impl App {
             pointer_seen: false,
             x11_input,
             x11_last: Default::default(),
+            hidden: hide,
             playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors.clone())),
             playback_screens: connectors,
             paused_since: None,
@@ -848,7 +857,15 @@ impl App {
             outputs.extend(RenderTarget::screen(&w.renderer, shown, pixels));
             l.frame.presented();
         }
-        if l.frame.due() {
+        if l.hidden && l.wins.iter().all(|w| w.drawn_here > 0) {
+            // Every window has an image: shown now, and the line below comes with the next
+            // frame, drawn in the shown windows (the old wallpaper is stopped on that line).
+            for w in &l.wins {
+                w.window.set_visible(true);
+                w.window.request_redraw();
+            }
+            l.hidden = false;
+        } else if !l.hidden && l.frame.due() {
             // The app waits for this line before it stops the previous wallpaper: it is
             // printed only once a window has really presented an image.
             println!("{}", first_frame_line(begin.elapsed(), wallora_desktop::marker::token().as_deref()));
