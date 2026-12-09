@@ -95,6 +95,16 @@ pub struct Changed {
     pub library: bool,
 }
 
+/// The graphics APIs the wallpaper can draw with: key `renderer`. None: wgpu's own choice
+/// (Vulkan, else OpenGL).
+pub const RENDERERS: [(&str, &str); 2] = [("vulkan", "Vulkan"), ("gl", "OpenGL")];
+
+/// The environment the player gets for the renderer saved: `WGPU_BACKEND=gl` for OpenGL,
+/// nothing for Vulkan (wgpu then falls back to OpenGL by itself when Vulkan is missing).
+pub fn renderer_env() -> Option<(&'static str, &'static str)> {
+    (load().get("renderer").and_then(|v| v.as_str()) == Some("gl")).then_some(("WGPU_BACKEND", "gl"))
+}
+
 /// Interface languages offered. French is the source language, English comes from `i18n/en.json`.
 pub const LANGUAGES: [(&str, &str); 2] = [("fr", "Français"), ("en", "English")];
 
@@ -165,8 +175,20 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         .subtitle(tr("Moins de mémoire graphique, images un peu moins nettes"))
         .active(c.get("resolution").and_then(Value::as_str) == Some("half"))
         .build();
+    let renderer_now = c.get("renderer").and_then(Value::as_str).unwrap_or("vulkan");
+    let renderer_labels: Vec<String> = RENDERERS.iter().map(|r| tr(r.1)).collect();
+    let renderer = combo(&tr("Moteur de rendu"), &tr("Vulkan par défaut (repli sur OpenGL s'il manque). OpenGL : pour une carte ou un pilote où Vulkan pose problème."), &renderer_labels, RENDERERS.iter().position(|r| r.0 == renderer_now).unwrap_or(0));
     quality.add(&render_scale);
     quality.add(&half);
+    quality.add(&renderer);
+    {
+        let (cfg, changed) = (cfg.clone(), changed.clone());
+        renderer.connect_selected_notify(move |row| {
+            let (key, _) = RENDERERS[(row.selected() as usize).min(RENDERERS.len() - 1)];
+            cfg.borrow_mut().insert("renderer".into(), key.into());
+            changed.set(true);
+        });
+    }
     {
         let (cfg, changed) = (cfg.clone(), changed.clone());
         render_scale.connect_value_notify(move |row| {

@@ -891,6 +891,9 @@ fn preview_command(wallpaper: &Path) -> std::process::Command {
         .arg(STREAM_WIDTH.to_string())
         .arg("--fps")
         .arg(STREAM_FPS.to_string());
+    if let Some((k, v)) = crate::settings::renderer_env() {
+        command.env(k, v);
+    }
     // The scenes need Wallpaper Engine's own assets: they are given only when they are there.
     if let Some(assets) = wallora_library::we_assets() {
         command.arg("--assets").arg(assets);

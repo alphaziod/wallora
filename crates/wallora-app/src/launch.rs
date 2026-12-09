@@ -516,6 +516,8 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
         let marker = Marker::new();
         let mut vars = env.clone();
         vars.push(marker.env());
+        // The renderer chosen in Settings (OpenGL instead of Vulkan).
+        vars.extend(crate::settings::renderer_env().map(|(k, v)| format!("{k}={v}")));
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
             // Both streams go to the same log, in append mode: two modes on one file would
