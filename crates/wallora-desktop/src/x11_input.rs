@@ -52,6 +52,16 @@ impl X11Input {
     }
 }
 
+/// Whether a compositor runs on `$DISPLAY` (it owns `_NET_WM_CM_S<screen>`): it fades windows
+/// in and out (picom does by default), so a window just shown is not yet fully drawn.
+pub fn compositing() -> bool {
+    let Some(display) = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty()) else { return false };
+    let Some((conn, screen)) = x11rb::connect(Some(&display)).ok().or_else(|| crate::connect_abstract(&display)) else { return false };
+    let name = format!("_NET_WM_CM_S{screen}");
+    let Some(atom) = conn.intern_atom(false, name.as_bytes()).ok().and_then(|c| c.reply().ok()).map(|r| r.atom) else { return false };
+    conn.get_selection_owner(atom).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.owner != x11rb::NONE)
+}
+
 /// The pointer from the server's answer: the buttons count only when held on the desktop (a
 /// click in a window is that window's, not the wallpaper's).
 pub fn pointer_state(x: i16, y: i16, mask: u16, on_desktop: bool) -> X11Pointer {

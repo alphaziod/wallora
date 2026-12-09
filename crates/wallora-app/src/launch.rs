@@ -7,7 +7,8 @@
 //!
 //! The player runs in a systemd user service, so it outlives the app. Two services take turns
 //! (`wallora`, `wallora-b`): the new wallpaper starts while the old one still shows, and the old
-//! one stops once the new one's first frame is on screen (GNOME extension with relay only).
+//! one stops once the new one's first frame is on screen (GNOME extension with relay, and X11,
+//! where the new windows are mapped above the old ones only once they have an image).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -443,6 +444,14 @@ fn is_scene(dir: &Path) -> bool {
         .is_none_or(|t| t == "scene")
 }
 
+/// Whether the old wallpaper keeps playing until the new one's first frame is on screen. With
+/// the extension's relay, the copies hand over; on X11, the new desktop windows are mapped once
+/// they have an image, above the old ones. Measured under Openbox (picom): stopping the old one
+/// first left the desktop's own background on the screen for 0.3 s between the two.
+fn hands_over(desktop: &Desktop) -> bool {
+    matches!(desktop, Desktop::Gnome { relay: true, .. } | Desktop::X11(_))
+}
+
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
     // The wallpaper runs in a systemd user service: without these two programs nothing starts,
@@ -471,7 +480,7 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     let (target, playing) = pick_unit(states);
     let unit = UNITS[target];
     let mut old = playing.map(|i| UNITS[i]);
-    if !matches!(desktop, Desktop::Gnome { relay: true, .. }) {
+    if !hands_over(&desktop) {
         // Without the extension's relay the old wallpaper would stay above the new one.
         stop_units();
         old = None;

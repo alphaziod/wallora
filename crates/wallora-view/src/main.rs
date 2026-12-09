@@ -139,6 +139,12 @@ struct Live {
     /// faded in over the old wallpaper — neither wallpaper on the screen — before the new one
     /// appeared.
     hidden: bool,
+    /// When the hidden windows were shown, and how long the app is kept waiting after that
+    /// before it stops the old wallpaper: with a compositor, the time its fade-in takes
+    /// (measured under Openbox with picom: the old wallpaper faded out while the new one faded
+    /// in, and the desktop's own background showed between them).
+    shown_at: Option<Instant>,
+    settle: Duration,
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
     /// The screens the playback rules were started with, by connector (GNOME with the
@@ -571,6 +577,8 @@ impl App {
             x11_input,
             x11_last: Default::default(),
             hidden: hide,
+            shown_at: None,
+            settle: if hide && wallora_desktop::x11_input::compositing() { Duration::from_millis(600) } else { Duration::ZERO },
             playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors.clone())),
             playback_screens: connectors,
             paused_since: None,
@@ -715,7 +723,9 @@ impl App {
         // While every screen is paused nothing is drawn, and the wallpaper's time stands still.
         // The first second is always drawn, so a wallpaper started behind maximized windows
         // still has a picture (seen in the overview, or when the windows move).
-        let warming_up = (l.drawn as f32) < self.max_fps.max(1.0);
+        // Drawn also until the first-frame line is out (hidden windows, then the compositor's
+        // fade-in): a pause before it would keep the app waiting on the old wallpaper.
+        let warming_up = (l.drawn as f32) < self.max_fps.max(1.0) || l.hidden || l.shown_at.is_some_and(|t| begin.duration_since(t) <= l.settle + Duration::from_millis(100));
         // The sound of the wallpapers follows the settings and the pause, before anything else:
         // while every screen is paused nothing is drawn, and the sound must hold its place.
         let paused = l.playback.as_ref().is_some_and(|p| p.all_paused());
@@ -865,7 +875,8 @@ impl App {
                 w.window.request_redraw();
             }
             l.hidden = false;
-        } else if !l.hidden && l.frame.due() {
+            l.shown_at = Some(begin);
+        } else if !l.hidden && l.shown_at.is_none_or(|t| begin.duration_since(t) >= l.settle) && l.frame.due() {
             // The app waits for this line before it stops the previous wallpaper: it is
             // printed only once a window has really presented an image.
             println!("{}", first_frame_line(begin.elapsed(), wallora_desktop::marker::token().as_deref()));
