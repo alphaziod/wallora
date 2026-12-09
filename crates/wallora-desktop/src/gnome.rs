@@ -202,14 +202,28 @@ pub fn shell_windows(bus: &str, known: &mut Vec<Screen>) -> Option<ShellState> {
 }
 
 fn parse_shell_state(state: &Value, screens: &[Screen]) -> Option<ShellState> {
-    // Monitor index → connector, through the logical geometry both sides give.
-    let connector_of = |index: u64| -> Option<String> {
-        let m = state["monitors"].as_array()?.iter().find(|m| m["index"].as_u64() == Some(index))?;
-        let g = [m["x"].as_f64()?, m["y"].as_f64()?, m["width"].as_f64()?, m["height"].as_f64()?];
-        screens.iter().find(|s| s.logical.iter().zip(g).all(|(a, b)| (a - b).abs() <= 1.0)).map(|s| s.connector.clone())
-    };
+    // Monitor index → connector, through the logical geometry both sides give. The screens
+    // are taken one by one: two identical screens (a mirror) would otherwise both be taken for
+    // the first one, and a fullscreen window on the second screen would pause the first one.
+    let mut taken = vec![false; screens.len()];
+    let mut connectors: Vec<(u64, String)> = Vec::new();
+    let mut monitors: Vec<&Value> = state["monitors"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    monitors.sort_by_key(|m| m["index"].as_u64());
+    for m in monitors {
+        let Some(index) = m["index"].as_u64() else { continue };
+        let [Some(x), Some(y), Some(width), Some(height)] = [m["x"].as_f64(), m["y"].as_f64(), m["width"].as_f64(), m["height"].as_f64()] else { continue };
+        let g = [x, y, width, height];
+        let found = screens.iter().enumerate().find(|(i, s)| !taken[*i] && s.logical.iter().zip(g).all(|(a, b)| (a - b).abs() <= 1.0));
+        if let Some((i, s)) = found {
+            taken[i] = true;
+            connectors.push((index, s.connector.clone()));
+        }
+    }
+    let connector_of = |index: u64| connectors.iter().find(|(i, _)| *i == index).map(|(_, c)| c.clone());
     let mut out = Vec::new();
-    for w in state["windows"].as_array()? {
+    // A missing or invalid window list leaves the state empty, not unreadable: the monitors,
+    // the copies and the overview are read from the same answer.
+    for w in state["windows"].as_array().unwrap_or(&Vec::new()) {
         let names = ["wmclass", "app"].iter().filter_map(|k| w[*k].as_str()).filter(|s| !s.is_empty()).map(str::to_lowercase).collect();
         out.push(ShellWindow {
             connector: w["monitor"].as_u64().and_then(connector_of),
@@ -728,5 +742,52 @@ mod tests {
         assert!(!reports_pointer(&state(r#"{"relay":true}"#)));
         assert!(!reports_pointer(&state(r#"{"pointer":false}"#)));
         assert!(!reports_pointer(&state(r#"{"pointer":"true"}"#)));
+    }
+
+    #[test]
+    fn two_identical_screens_are_matched_one_by_one() {
+        // Two screens of the same size (a mirror): each monitor must take a screen of its own,
+        // or a fullscreen window on the second screen pauses the first one.
+        let screen = |connector: &str| Screen {
+            logical: [0.0, 0.0, 1920.0, 1080.0],
+            native: (1920, 1080),
+            scale: 1.0,
+            refresh_hz: None,
+            transform: 0,
+            primary: false,
+            connector: connector.into(),
+        };
+        let s = [screen("DP-1"), screen("DP-2")];
+        let state: Value = serde_json::from_str(
+            r#"{"monitors":[{"index":0,"x":0,"y":0,"width":1920,"height":1080},{"index":1,"x":0,"y":0,"width":1920,"height":1080}],
+               "windows":[{"monitor":0,"fullscreen":true,"wmclass":"osu!"},{"monitor":1,"fullscreen":true,"wmclass":"steam"}]}"#,
+        )
+        .unwrap();
+        let w = parse_shell_state(&state, &s).unwrap();
+        assert_eq!(w.windows[0].connector, Some("DP-1".into()));
+        assert_eq!(w.windows[1].connector, Some("DP-2".into()));
+    }
+
+    #[test]
+    fn a_state_without_windows_still_tells_the_screens() {
+        // The extension sends no window list: the state is still read (the monitors, the copies
+        // and the overview), instead of being lost and the app falling back to X11.
+        let state: Value = serde_json::from_str(
+            r#"{"monitors":[{"index":0,"x":0,"y":0,"width":1920,"height":1080}],"clones":[{"monitor":0,"pid":1234}],"overview":true}"#,
+        )
+        .unwrap();
+        let w = parse_shell_state(&state, &[]).unwrap();
+        assert!(w.windows.is_empty());
+        assert_eq!(w.monitors, 1);
+        assert_eq!(w.clones, [ShellClone { monitor: 0, pid: 1234 }]);
+        assert!(w.overview);
+        // A `windows` that is not a list is the same.
+        let state: Value = serde_json::from_str(
+            r#"{"monitors":[{"index":0,"x":0,"y":0,"width":1920,"height":1080}],"windows":42}"#,
+        )
+        .unwrap();
+        let w = parse_shell_state(&state, &[]).unwrap();
+        assert!(w.windows.is_empty());
+        assert_eq!(w.monitors, 1);
     }
 }
