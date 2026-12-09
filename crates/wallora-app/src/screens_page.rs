@@ -184,6 +184,8 @@ struct Framing {
     tick: Rc<RefCell<Option<glib::SourceId>>>,
     /// The window it is shown in.
     dialog: adw::Dialog,
+    /// « Appliquer » was clicked: the zone is written when the window closes.
+    keep: Cell<bool>,
 }
 
 /// Builds the bar.
@@ -473,10 +475,9 @@ impl Inner {
             }
         };
         let frame = setup.as_ref().map(|s| s.frame).unwrap_or(Frame::CENTRED);
-        let view = Rc::new(FramingView::new(&folder, (screen.native.0, screen.native.1), frame, {
-            let (inner, connector) = (self.clone(), connector.clone());
-            move |frame| inner.frame_changed(&connector, frame)
-        }));
+        // Nothing is written while the zone moves: the wallpaper playing would be cut again on
+        // every move of the mouse. « Appliquer » writes the zone chosen, once.
+        let view = Rc::new(FramingView::new(&folder, (screen.native.0, screen.native.1), frame, |_| {}));
 
         let vertical = screen.orientation == Orientation::Portrait;
         let question = if vertical {
@@ -486,13 +487,15 @@ impl Inner {
         };
         let title = gtk::Label::builder().label(question).xalign(0.0).wrap(true).css_classes(["title-3"]).build();
         let subtitle = gtk::Label::builder()
-            .label(format!("{} · {}. Glisse la zone, tire ses coins, ou zoome à la molette.", orientation_label(screen.orientation), details_of(screen, &self.state.borrow().screens)))
+            .label(format!("{} · {}. Glisse la zone, tire ses coins, ou zoome à la molette, puis applique.", orientation_label(screen.orientation), details_of(screen, &self.state.borrow().screens)))
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label", "caption"])
             .build();
-        let done = gtk::Button::builder().label("Terminé").css_classes(["suggested-action", "pill"]).build();
+        let cancel = gtk::Button::builder().label("Annuler").css_classes(["pill"]).build();
+        let done = gtk::Button::builder().label("Appliquer").css_classes(["suggested-action", "pill"]).build();
         let actions = gtk::Box::builder().spacing(10).halign(gtk::Align::End).build();
+        actions.append(&cancel);
         actions.append(&done);
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
         content.append(&title);
@@ -507,14 +510,20 @@ impl Inner {
             .content_height(if vertical { 900 } else { 720 })
             .child(&content)
             .build();
+        let framing = Rc::new(Framing { connector, view: view.clone(), tick: Rc::default(), dialog: dialog.clone(), keep: Cell::new(false) });
+        {
+            let framing = framing.clone();
+            done.connect_clicked(move |_| {
+                framing.keep.set(true);
+                framing.dialog.close();
+            });
+        }
         {
             let dialog = dialog.clone();
-            done.connect_clicked(move |_| {
+            cancel.connect_clicked(move |_| {
                 dialog.close();
             });
         }
-
-        let framing = Rc::new(Framing { connector, view: view.clone(), tick: Rc::default(), dialog: dialog.clone() });
         // The size of the wallpaper's picture, once the preview has answered.
         {
             let (view, subtitle, tick) = (view.clone(), subtitle.clone(), framing.tick.clone());
@@ -529,7 +538,7 @@ impl Inner {
             });
             *framing.tick.borrow_mut() = Some(id);
         }
-        // Closed, whichever way: the framing shown is the one that is kept.
+        // Closed, whichever way: the zone is kept only through « Appliquer ».
         {
             let (inner, framing) = (self.clone(), framing.clone());
             dialog.connect_closed(move |_| inner.framing_closed(&framing));
@@ -540,7 +549,10 @@ impl Inner {
 
     /// The framing window was closed: what it shows is kept, and its preview stops.
     fn framing_closed(self: &Rc<Self>, framing: &Rc<Framing>) {
-        self.frame_changed(&framing.connector, framing.view.frame());
+        let keep = framing.keep.get();
+        if keep {
+            self.frame_changed(&framing.connector, framing.view.frame());
+        }
         framing.view.stop();
         if let Some(id) = framing.tick.borrow_mut().take() {
             id.remove();
@@ -551,7 +563,9 @@ impl Inner {
         }
         drop(open);
         self.show_details();
-        (self.hooks.say)(format!("{} : cadrage enregistré.", framing.connector));
+        if keep {
+            (self.hooks.say)(format!("{} : cadrage appliqué.", framing.connector));
+        }
     }
 }
 

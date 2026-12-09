@@ -1,8 +1,9 @@
 //! The framing view: the part of a wallpaper's picture that a screen shows.
 //!
-//! The whole wallpaper is shown live (the `wallora-play` stream) and the zone the screen
-//! really shows is drawn on top of it: the user moves it and resizes it with the mouse, and
-//! the caller is told about every change.
+//! One image of the whole wallpaper is shown (the first one of the `wallora-play` stream:
+//! the preview process then stops, so that it does not take the GPU from the wallpaper
+//! playing) and the zone the screen really shows is drawn on top of it: the user moves it and
+//! resizes it with the mouse, and the caller is told about every change.
 //!
 //! What a frame may show is `wallora_scene::framing`'s business (the screen's proportions
 //! kept, the picture never left, never bigger than the largest rectangle, never smaller than
@@ -37,6 +38,8 @@ const WHEEL: f32 = 1.1;
 const STREAM_WIDTH: u32 = 640;
 /// How many frames a second the preview asks for.
 const STREAM_FPS: u32 = 20;
+/// The images shown before the preview stops: one second of the wallpaper.
+const SHOWN_IMAGES: u32 = STREAM_FPS;
 /// How often the main thread looks at the image the reader thread is waiting with.
 const TICK: Duration = Duration::from_millis(25);
 /// The most bytes a streamed frame may take: a stream that asks for more is not one that can
@@ -292,6 +295,7 @@ impl FramingView {
             pipe: Arc::new(Pipe::new()),
             child: RefCell::new(None),
             fallback: Cell::new(false),
+            shown: Cell::new(0),
             tick: RefCell::new(None),
         });
         connect(&inner);
@@ -408,6 +412,9 @@ struct Inner {
     child: RefCell<Option<std::process::Child>>,
     /// The wallpaper's own still picture was already looked for.
     fallback: Cell<bool>,
+    /// The images of the stream shown: at `SHOWN_IMAGES` the preview is stopped, and its end
+    /// is no failure.
+    shown: Cell<u32>,
     /// The timer that brings the waiting image to the screen.
     tick: RefCell<Option<glib::SourceId>>,
 }
@@ -627,8 +634,14 @@ impl Inner {
         }
         if let Some(bytes) = self.take_image() {
             self.show_image(bytes);
+            // A few images, so that the scene has settled (its first one may still be fading
+            // in), are all the framing needs: the preview stops there.
+            self.shown.set(self.shown.get() + 1);
+            if self.shown.get() == SHOWN_IMAGES {
+                stop_preview(&self.pipe, self.child.borrow_mut().as_mut());
+            }
         }
-        if self.pipe.failed.load(Ordering::SeqCst) {
+        if self.shown.get() == 0 && self.pipe.failed.load(Ordering::SeqCst) {
             self.still_picture();
         }
     }
