@@ -36,8 +36,10 @@ for icon in (source / "data/icons").glob(f"hicolor/*/apps/{app}.png"):
     inventory[Path("share") / icon.relative_to(source / "data")] = (icon, 0o644)
 for extension in (source / "gnome-extension").iterdir():
     if extension.is_dir():
-        for name in ("metadata.json", "extension.js"):
-            inventory[Path("share/gnome-shell/extensions") / extension.name / name] = (extension / name, 0o644)
+        # Every file of the extension: extension.js imports the others (accent.js…).
+        for part in sorted(extension.iterdir()):
+            if part.is_file() and (part.suffix == ".js" or part.name == "metadata.json"):
+                inventory[Path("share/gnome-shell/extensions") / extension.name / part.name] = (part, 0o644)
 allowed = set(inventory) | {manifest}
 valid_parents = {parent for rel in allowed for parent in rel.parents if parent != Path(".")}
 

@@ -262,6 +262,17 @@ pub fn set_interface_string(root: &Path, bus: &str, key: &str, value: &str) -> b
     gsettings(root, Some(bus)).args(["set", INTERFACE, key, value]).status().is_ok_and(|s| s.success())
 }
 
+/// A setting of the shell itself (`org.gnome.shell`), as `gsettings get` prints it.
+pub fn shell_setting(root: &Path, key: &str) -> Option<String> {
+    let out = gsettings(root, None).args(["get", "org.gnome.shell", key]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Sets a setting of the shell itself, `value` in GVariant text form.
+pub fn set_shell_setting(root: &Path, bus: &str, key: &str, value: &str) -> bool {
+    gsettings(root, Some(bus)).args(["set", "org.gnome.shell", key, value]).status().is_ok_and(|s| s.success())
+}
+
 /// The accent colour GNOME uses now.
 pub fn accent(root: &Path) -> Option<String> {
     let out = gsettings(root, None).args(["get", INTERFACE, "accent-color"]).output().ok()?;

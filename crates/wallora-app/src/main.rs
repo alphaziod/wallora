@@ -22,6 +22,7 @@ mod props;
 mod report;
 mod screens;
 mod accent;
+mod extension;
 mod screens_page;
 mod settings;
 mod steam;

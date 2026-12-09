@@ -170,7 +170,7 @@ impl Desktop {
                 }
                 std::thread::sleep(EXTENSION_GRACE_POLL);
             }
-            let (display, auth) = gnome::xwayland().ok_or_else(|| tr("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable."))?;
+            let (display, auth) = gnome::xwayland().ok_or_else(|| tr("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable : installe l'extension (Réglages → Bureau)."))?;
             return Ok(Self::GnomeX11 { display, auth });
         }
         if let Ok(w) = std::env::var("WAYLAND_DISPLAY")
@@ -187,7 +187,7 @@ impl Desktop {
     fn name(&self) -> String {
         match self {
             Self::Gnome { .. } => tr("GNOME, Wayland natif (extension Wallora)"),
-            Self::GnomeX11 { .. } => tr("GNOME, fenêtre X11 (extension Wallora absente)"),
+            Self::GnomeX11 { .. } => tr("GNOME sans l'extension Wallora (moins fluide, sans pause) : Réglages → Bureau pour l'installer"),
             Self::Wayland(_) => tr("Wayland (layer-shell)"),
             Self::X11(_) => tr("X11"),
         }

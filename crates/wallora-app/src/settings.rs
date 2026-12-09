@@ -129,6 +129,76 @@ pub fn language_row() -> adw::ComboRow {
     row
 }
 
+/// « Extension GNOME de Wallora » : under GNOME only (elsewhere the extension carried by the app
+/// stays asleep). Its state, Install / Update, the previous version when an update kept one,
+/// and, unfolded, the whole procedure, by hand too.
+fn extension_row() -> Option<adw::ExpanderRow> {
+    use crate::extension::{self, State};
+    let state = extension::state();
+    if state == State::NotGnome {
+        return None;
+    }
+    let running = extension::running();
+    let row = adw::ExpanderRow::builder()
+        .title(tr("Extension GNOME de Wallora"))
+        .subtitle(match (state, running) {
+            (State::Missing, _) => tr("Pas installée : sans elle, Wallora passe par Xwayland (moins fluide, sans pause sous les fenêtres)."),
+            (State::Outdated, _) => tr("Une autre version est installée : mets-la à jour."),
+            (_, false) => tr("Installée : déconnecte-toi puis reconnecte-toi pour l'activer."),
+            _ => tr("Installée, à jour et active."),
+        })
+        .expanded(state != State::Current || !running)
+        .build();
+    let install = gtk::Button::builder().label(if state == State::Missing { tr("Installer") } else { tr("Mettre à jour") }).valign(gtk::Align::Center).visible(state != State::Current).css_classes(["suggested-action"]).build();
+    let back = gtk::Button::builder().label(tr("Version précédente")).valign(gtk::Align::Center).visible(extension::backup_dir().join("metadata.json").is_file()).build();
+    row.add_suffix(&back);
+    row.add_suffix(&install);
+    let folder = extension::shown_folder().map(|f| f.display().to_string()).unwrap_or_default();
+    let steps = gtk::Label::builder()
+        .label(trf(
+            "1. Clique sur « Installer » : Wallora copie l'extension dans\n{0}\net l'active dans GNOME.\n2. Déconnecte-toi puis reconnecte-toi : GNOME ne charge une extension qu'à l'ouverture de session.\n3. Rouvre Wallora : cette ligne doit dire « active ».\n\nÀ la main : copie le dossier gnome-extension/{1} des sources de Wallora dans le dossier ci-dessus, lance « gnome-extensions enable {1} » (ou active-la dans l'appli Extensions), puis reconnecte-toi.\nUne mise à jour garde l'ancienne version : « Version précédente » la remet.",
+            &[&folder, extension::UUID],
+        ))
+        .wrap(true)
+        .xalign(0.0)
+        .selectable(true)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    row.add_row(&steps);
+    let after = |row: &adw::ExpanderRow, buttons: [&gtk::Button; 2], res: Result<(), String>, ok: String| {
+        row.set_subtitle(&res.map_or_else(|e| trf("Échec : {0}", &[&e]), |_| ok));
+        for b in buttons {
+            b.set_visible(false);
+        }
+    };
+    {
+        let (row, back) = (row.clone(), back.clone());
+        install.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let (row, b, back) = (row.clone(), b.clone(), back.clone());
+            gtk::glib::spawn_future_local(async move {
+                let res = gtk::gio::spawn_blocking(extension::install).await.unwrap_or_else(|_| Err(String::new()));
+                after(&row, [&b, &back], res, tr("Installée : déconnecte-toi puis reconnecte-toi pour l'activer."));
+            });
+        });
+    }
+    {
+        let (row, install) = (row.clone(), install.clone());
+        back.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let (row, b, install) = (row.clone(), b.clone(), install.clone());
+            gtk::glib::spawn_future_local(async move {
+                let res = gtk::gio::spawn_blocking(extension::restore_backup).await.unwrap_or_else(|_| Err(String::new()));
+                after(&row, [&b, &install], res, tr("Version précédente remise : déconnecte-toi puis reconnecte-toi pour la charger."));
+            });
+        });
+    }
+    Some(row)
+}
+
 fn combo(title: &str, subtitle: &str, labels: &[String], selected: usize) -> adw::ComboRow {
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(&labels)).build();
@@ -338,6 +408,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         }
     });
     desktop.add(&start);
+    if let Some(row) = extension_row() {
+        desktop.add(&row);
+    }
     page.add(&desktop);
 
     dialog.add(&page);
