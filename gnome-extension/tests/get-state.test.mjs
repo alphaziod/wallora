@@ -50,7 +50,11 @@ globalThis.global = Object.assign(new Shell.Global(), {
 });
 
 // A window as the extension reads it; `legacy` windows drop the accessors a newer shell added.
+// Each one gets the next stable sequence, as mutter numbers the windows it makes.
+let made = 0;
 const fakeWindow = (o = {}) => Object.assign({
+    sequence: ++made,
+    get_stable_sequence() { return this.sequence; },
     title: '', minimized: false, monitor: 0, maximized: false, fullscreen: false, pid: 0,
     wmclass: '', app: null, sandboxed: null, type: Meta.WindowType.NORMAL, workspace: ACTIVE,
     _h: new Map(), _n: 1,
@@ -171,6 +175,24 @@ GLib.runDue();
 assert.deepEqual(state().clones, [{monitor: 0, pid: 4242}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4242}], 'the copy that waited took the new window');
 assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [], 'no copy waits any more');
 
+// The wallpaper changes on the first screen. The new window can sit anywhere in the stacking
+// order (a minimised window does not keep its place): the copies show it as soon as it is
+// managed, without waiting for the old one to close.
+const winSwitch = fakeWindow({title: '@wallora@DP-1', pid: 4545});
+const actorSwitch = Object.assign(new Actor(), {meta_window: winSwitch});
+global.window_actors.unshift(actorSwitch);
+ext._manage(winSwitch);
+assert.deepEqual(state().clones, [{monitor: 0, pid: 4545}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4545}], 'the copies moved to the new window at once, wherever it is stacked');
+// A background GNOME makes now (its picture changed) shows the new window too, not the old one.
+new BackgroundManager({monitor: 0});
+const late = [...ext._copies].at(-1);
+assert.equal(late.sourceWindow.get_pid(), 4545, 'a background made during the change shows the newest window');
+late.destroy();
+// The old window closes: nothing moves.
+winOld.emit('unmanaged');
+actorOld.destroy();
+assert.deepEqual(state().clones, [{monitor: 0, pid: 4545}, {monitor: 1, pid: 5151}, {monitor: 0, pid: 4545}], 'the old window closing changes nothing');
+
 assert.deepEqual(errors, [], 'nothing failed so far');
 
 // A screen unplugged between two reads makes placing throw. The extension reports it and the
@@ -198,10 +220,10 @@ ext.disable();
 assert.deepEqual(GLib.timersAlive(), [], 'every source removed');
 assert.equal(ext._copies.size, 0, 'every copy destroyed');
 assert.equal(Gio.state().exported, null, 'the D-Bus object is unexported');
-assert.equal(winOld.minimized, false, 'the window it minimised is given back');
+assert.equal(winSwitch.minimized, false, 'the window it minimised is given back');
 assert.equal(winHdmi.minimized, false, 'and the one it minimised last');
 // A destroyed copy no longer follows its source: closing the window must not start it again.
-actorOld.destroy();
+actorSwitch.destroy();
 actorHdmi.destroy();
 assert.deepEqual(GLib.timersAlive(), [], 'a destroyed copy does not look for a window any more');
 for (const c of copies)

@@ -110,6 +110,9 @@ class LiveCopy {
             }
             return;
         }
+        if (this._pollId)
+            GLib.source_remove(this._pollId);
+        this._pollId = 0;
         this._clone = new Clutter.Clone({source: actor, x_expand: true, y_expand: true});
         this._sourceGone = actor.connect('destroy', () => {
             this._clone?.destroy();
@@ -119,6 +122,23 @@ class LiveCopy {
         });
         this._sourceActor = actor;
         this._widget.add_child(this._clone);
+    }
+
+    // A new Wallora window on this screen: the copy shows it at once. The new window maps with
+    // its first picture already drawn, so nothing is missed; the old one is left to close.
+    // Waiting for the old one to close kept the old wallpaper on screen while the new one ran,
+    // and GNOME's own backgrounds, made again in between, could pick either of the two.
+    follow() {
+        const actor = this._find(this._bg.monitor);
+        if (!actor || actor === this._sourceActor)
+            return;
+        if (this._sourceActor && this._sourceGone)
+            this._sourceActor.disconnect(this._sourceGone);
+        this._sourceActor = null;
+        this._sourceGone = 0;
+        this._clone?.destroy();
+        this._clone = null;
+        this._attach();
     }
 
     _cleanup() {
@@ -165,13 +185,16 @@ export default class WalloraExtension extends Extension {
 
         const self = this;
         // Wallora's window for a screen, found among all window actors (unfiltered). While the
-        // wallpaper changes, the old and the new one both exist for a moment: the copy stays on
-        // the old one until it is closed, then moves to the newest one, with no gap between them.
+        // wallpaper changes, the old and the new one both exist for a moment: the newest one is
+        // taken, by the order mutter made them in — the order of the list is the stacking order,
+        // which a minimised window does not keep.
+        const sequence = w => w.get_stable_sequence?.() ?? 0;
         const findWindowActor = (monitor, gone = null) => {
             let found = null;
             for (const a of self._allActors()) {
                 const w = a.meta_window;
-                if (a !== gone && isWallora(w) && monitorForConnector(w.title.slice(PREFIX.length)) === monitor)
+                if (a !== gone && isWallora(w) && monitorForConnector(w.title.slice(PREFIX.length)) === monitor &&
+                    (found === null || sequence(w) >= sequence(found.meta_window)))
                     found = a;
             }
             return found;
@@ -444,8 +467,10 @@ export default class WalloraExtension extends Extension {
         this._relay(() => this._watchPointer());
         this._relay(() => this._watchMinimised());
         place();
-        // The copies of this screen may have been made before the window existed.
-        this._reloadBackgrounds();
+        // The copies show the new window now: rebuilding GNOME's backgrounds instead showed its
+        // own picture (the still of the wallpaper before) while they were made again.
+        for (const copy of this._copies)
+            this._relay(() => copy.follow(), 'Wallora: moving a copy to the new window failed');
     }
 
     // org.wallora.Shell.GetState: screens, the windows that could cover them, and what every
