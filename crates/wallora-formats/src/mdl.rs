@@ -446,7 +446,11 @@ fn skeleton(r: &mut Reader) -> Result<Skeleton> {
         let bone = r.u32()?;
         r.u32()?;
         ensure((bone as usize) < count, "target bone out of range")?;
-        targets.push((bone, r.f32s()?));
+        let matrix = r.f32s()?;
+        // The target matrix places the bone the animation drives: a NaN there poisons the skinning
+        // as a NaN in the bone matrix does.
+        ensure(matrix.iter().all(|x| x.is_finite()), "non-finite skeleton target matrix")?;
+        targets.push((bone, matrix));
     }
 
     r.zeros(5)?;
@@ -508,7 +512,11 @@ fn attachments(r: &mut Reader, bone_count: usize) -> Result<Vec<Attachment>> {
         let bone = r.u16()?;
         ensure((bone as usize) < bone_count, "attachment bone out of range")?;
         let name = r.cstr()?.to_string();
-        out.push(Attachment { name, bone, matrix: r.f32s()? });
+        let matrix = r.f32s()?;
+        // The attachment matrix places the layers attached to that bone: a NaN there poisons their
+        // transform as a NaN in the bone matrix does.
+        ensure(matrix.iter().all(|x| x.is_finite()), "non-finite attachment matrix")?;
+        out.push(Attachment { name, bone, matrix });
     }
     Ok(out)
 }
@@ -535,7 +543,11 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
             ensure(r.u32()? as usize == frame_count * 36, "bad track size")?;
             let mut keys = reserved(r, frame_count);
             for _ in 0..frame_count {
-                keys.push(r.f32s()?);
+                let key = r.f32s()?;
+                // The key replaces the bone matrix while the animation plays: a NaN there poisons
+                // the skinning as a NaN in the bone matrix does.
+                ensure(key.iter().all(|x| x.is_finite()), "non-finite animation key")?;
+                keys.push(key);
             }
             tracks.push(keys);
         }
@@ -550,6 +562,8 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
         if r.flag()? {
             for _ in 0..r.u32()? {
                 let scale = r.f32()?;
+                // The morph scale multiplies the offsets of the shapes into the vertex positions.
+                ensure(scale.is_finite(), "non-finite morph scale")?;
                 let channels_n = r.u16()?;
                 let mut channels = Vec::with_capacity(channels_n as usize);
                 for i in 0..channels_n {
@@ -558,7 +572,10 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
                     ensure(channel == i && size == frame_count * 4, "bad morph track")?;
                     let mut values = reserved(r, frame_count);
                     for _ in 0..frame_count {
-                        values.push(r.f32()?);
+                        let value = r.f32()?;
+                        // The weight of a morph shape lands in the vertex positions.
+                        ensure(value.is_finite(), "non-finite morph value")?;
+                        values.push(value);
                     }
                     channels.push(values);
                 }
@@ -584,7 +601,11 @@ fn float_tracks(r: &mut Reader, count: usize, frame_count: usize) -> Result<Vec<
             ensure(r.u32()? as usize == frame_count * 4, "bad float track size")?;
             let mut values = reserved(r, frame_count);
             for _ in 0..frame_count {
-                values.push(r.f32()?);
+                let value = r.f32()?;
+                // The opacity of a bone's part decides what is drawn: a value that is not a number
+                // there is not a decision.
+                ensure(value.is_finite(), "non-finite float track value")?;
+                values.push(value);
             }
             Ok(values)
         })
@@ -593,12 +614,22 @@ fn float_tracks(r: &mut Reader, count: usize, frame_count: usize) -> Result<Vec<
 
 fn extra_matrices(r: &mut Reader, bone_count: usize) -> Result<Vec<[f32; 16]>> {
     ensure(r.u32()? as usize == bone_count * 64, "bad MDLE size")?;
-    (0..bone_count).map(|_| r.f32s()).collect()
+    (0..bone_count)
+        .map(|_| {
+            let matrix = r.f32s()?;
+            // The extra matrices are the bone matrices of a second skinning: a NaN there poisons
+            // it as a NaN in the bone matrix does.
+            ensure(matrix.iter().all(|x| x.is_finite()), "non-finite extra matrix")?;
+            Ok(matrix)
+        })
+        .collect()
 }
 
 fn morph_shapes(r: &mut Reader, max_slot: u32) -> Result<Morphs> {
     let shapes_n = r.u16()?;
     let scale = r.f32()?;
+    // The morph scale multiplies the offsets of the shapes into the vertex positions.
+    ensure(scale.is_finite(), "non-finite morph scale")?;
     let count = r.u32()? as usize;
     ensure(count == max_slot as usize, "morph entry count does not match the vertex slots")?;
     let mut shapes = Vec::with_capacity(shapes_n as usize);
@@ -771,4 +802,220 @@ mod tests {
         assert!(Model::parse(&model()).is_ok());
         assert!(Model::parse(&puppet().0).is_ok());
     }
+
+    /// A valid MDLV0021 puppet with everything the engine reads: one bone, one skeleton
+    /// target, one attachment point, one animation (the bone's track and the target's track)
+    /// and the extra matrices. The offsets of the float blocks are returned, so a test can put
+    /// a number that is not a number in one of them.
+    struct Puppet {
+        data: Vec<u8>,
+        target: usize,
+        attachment: usize,
+        key: usize,
+        extra: usize,
+        opacity: usize,
+        morph: usize,
+    }
+
+    /// Appends a section (its tag, the end offset and its body) and returns where the body
+    /// starts in the model.
+    fn push_section(data: &mut Vec<u8>, tag: &[u8], body: &[u8]) -> usize {
+        let at = data.len() + tag.len() + 4;
+        let end = at + body.len();
+        data.extend(tag);
+        words(data, &[end as u32]);
+        data.extend(body);
+        at
+    }
+
+    fn puppet_with_sections() -> Puppet {
+        let mut data = b"MDLV0021\0".to_vec();
+        words(&mut data, &[0x0180_0009, 1, 1]); // flags, one group, one mesh
+        data.extend(b"materials/test.json\0");
+        words(&mut data, &[0]); // the mesh flags
+        words(&mut data, &[0; 6]); // the bounds
+        words(&mut data, &[0x0180_000F, 80]); // the vertex format, the vertex block size
+        let mut vertex = Vec::new();
+        words(&mut vertex, &[0; 6]); // the position, the normal
+        words(&mut vertex, &[0; 4]); // the tangent
+        words(&mut vertex, &[0; 4]); // the bone indices
+        vertex.extend(1.0_f32.to_le_bytes()); // the weights: one bone at full weight
+        vertex.extend([0; 12]);
+        words(&mut vertex, &[0; 2]); // the uv
+        data.extend(&vertex);
+        words(&mut data, &[6]); // the index block size
+        data.extend([0; 6]); // one triangle
+        data.extend([0, 1]); // no auxiliary positions, one bone range
+        words(&mut data, &[16, 0, 0, 0, 3]); // the bone range table
+        // The skeleton: one bone, one target, then the tables that follow them.
+        let mut skeleton = Vec::new();
+        words(&mut skeleton, &[1]); // one bone
+        skeleton.extend(b"bone\0");
+        words(&mut skeleton, &[0]); // a reserved word
+        skeleton.extend((-1i32).to_le_bytes()); // no parent
+        words(&mut skeleton, &[64]); // the matrix size
+        words(&mut skeleton, &[0; 16]); // the bone matrix
+        skeleton.extend(b"\0"); // the metadata
+        skeleton.extend(1u16.to_le_bytes()); // one target
+        skeleton.extend(b"target\0");
+        words(&mut skeleton, &[0]); // the bone it drives
+        words(&mut skeleton, &[0]); // a reserved word
+        let target = skeleton.len();
+        words(&mut skeleton, &[0; 16]); // the target matrix
+        skeleton.extend([0; 5]); // reserved
+        skeleton.extend(0u16.to_le_bytes()); // no auxiliary record
+        skeleton.extend(0u16.to_le_bytes()); // no group
+        skeleton.extend([0; 3]); // the three flags
+        let skeleton_at = push_section(&mut data, b"MDLS0004\0", &skeleton);
+        // The attachment points.
+        let mut attachments = Vec::new();
+        attachments.extend(1u16.to_le_bytes()); // one attachment
+        attachments.extend(0u16.to_le_bytes()); // the bone it follows
+        attachments.extend(b"attach\0");
+        let attachment = attachments.len();
+        words(&mut attachments, &[0; 16]); // the attachment matrix
+        let attachments_at = push_section(&mut data, b"MDAT0001\0", &attachments);
+        // One animation: the bone's track, then the target's track.
+        let mut animation = Vec::new();
+        words(&mut animation, &[1]); // one animation
+        words(&mut animation, &[7]); // its id
+        words(&mut animation, &[0]); // a reserved word
+        animation.extend(b"anim\0");
+        animation.extend(b"loop\0");
+        animation.extend(30.0_f32.to_le_bytes()); // the frame rate
+        words(&mut animation, &[1]); // the intervals: two frames
+        words(&mut animation, &[0]); // a reserved word
+        words(&mut animation, &[1]); // one bone track
+        words(&mut animation, &[0]); // a reserved word
+        words(&mut animation, &[72]); // the track size: two frames of nine floats
+        let key = animation.len();
+        words(&mut animation, &[0; 18]); // the two keys
+        words(&mut animation, &[0]); // a reserved word
+        words(&mut animation, &[72]); // the target track
+        words(&mut animation, &[0; 18]);
+        animation.extend([0; 4]); // reserved
+        animation.push(1); // one opacity track
+        words(&mut animation, &[0]); // a reserved word
+        words(&mut animation, &[8]); // the track size: two frames of one float
+        let opacity = animation.len();
+        words(&mut animation, &[0; 2]); // the two opacity values
+        animation.push(0); // no morph group
+        animation.extend([0; 24]); // reserved
+        animation.push(0); // no second float track
+        animation.extend([0; 4]); // reserved
+        let animation_at = push_section(&mut data, b"MDLA0006\0", &animation);
+        // The extra matrices.
+        let mut extra = Vec::new();
+        words(&mut extra, &[64]); // the size: one bone
+        let extra_rel = extra.len();
+        words(&mut extra, &[0; 16]); // the extra matrix
+        let extra_at = push_section(&mut data, b"MDLE0002\0", &extra);
+        // The morph shapes: no shape, but a scale.
+        let mut morph = Vec::new();
+        morph.extend(0u16.to_le_bytes()); // no shape
+        let morph_rel = morph.len();
+        morph.extend(0.0_f32.to_le_bytes()); // the scale
+        words(&mut morph, &[0]); // no morph slot
+        let morph_at = push_section(&mut data, b"MDMP0001\0", &morph);
+        data.push(0); // the model's last zero byte
+        Puppet {
+            data,
+            target: skeleton_at + target,
+            attachment: attachments_at + attachment,
+            key: animation_at + key,
+            extra: extra_at + extra_rel,
+            opacity: animation_at + opacity,
+            morph: morph_at + morph_rel,
+        }
+    }
+
+    /// The animation key replaces the bone matrix while the animation plays
+    /// (`puppet.rs`): a NaN there poisons the skinning as a NaN in the bone matrix does.
+    #[test]
+    fn a_model_with_a_non_finite_animation_key_is_rejected() {
+        let p = puppet_with_sections();
+        let error = Model::parse(&p.data).err();
+        assert!(error.is_none(), "the witness model must parse: {error:?}");
+        let mut data = p.data.clone();
+        data[p.key..p.key + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let mut data = p.data.clone();
+        data[p.key..p.key + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// The attachment matrix places the layers attached to a bone: a NaN there poisons their
+    /// transform as a NaN in the bone matrix does.
+    #[test]
+    fn a_model_with_a_non_finite_attachment_matrix_is_rejected() {
+        let p = puppet_with_sections();
+        let error = Model::parse(&p.data).err();
+        assert!(error.is_none(), "the witness model must parse: {error:?}");
+        let mut data = p.data.clone();
+        data[p.attachment..p.attachment + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let mut data = p.data.clone();
+        data[p.attachment..p.attachment + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// The extra matrices are the bone matrices of a second skinning: a NaN there poisons it
+    /// as a NaN in the bone matrix does.
+    #[test]
+    fn a_model_with_a_non_finite_extra_matrix_is_rejected() {
+        let p = puppet_with_sections();
+        let error = Model::parse(&p.data).err();
+        assert!(error.is_none(), "the witness model must parse: {error:?}");
+        let mut data = p.data.clone();
+        data[p.extra..p.extra + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let mut data = p.data.clone();
+        data[p.extra..p.extra + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// The skeleton target is the matrix of a bone the animation drives: a NaN there poisons
+    /// the skinning as a NaN in the bone matrix does.
+    #[test]
+    fn a_model_with_a_non_finite_target_matrix_is_rejected() {
+        let p = puppet_with_sections();
+        let error = Model::parse(&p.data).err();
+        assert!(error.is_none(), "the witness model must parse: {error:?}");
+        let mut data = p.data.clone();
+        data[p.target..p.target + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let mut data = p.data.clone();
+        data[p.target..p.target + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// The opacity of a bone's part decides what is drawn: a value that is not a number there is
+    /// not a decision.
+    #[test]
+    fn a_model_with_a_non_finite_opacity_value_is_rejected() {
+        let p = puppet_with_sections();
+        let error = Model::parse(&p.data).err();
+        assert!(error.is_none(), "the witness model must parse: {error:?}");
+        let mut data = p.data.clone();
+        data[p.opacity..p.opacity + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let mut data = p.data.clone();
+        data[p.opacity..p.opacity + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
+
+    /// The morph scale multiplies the offsets of the shapes into the vertex positions.
+    #[test]
+    fn a_model_with_a_non_finite_morph_scale_is_rejected() {
+        let p = puppet_with_sections();
+        let error = Model::parse(&p.data).err();
+        assert!(error.is_none(), "the witness model must parse: {error:?}");
+        let mut data = p.data.clone();
+        data[p.morph..p.morph + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+        let mut data = p.data.clone();
+        data[p.morph..p.morph + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(Model::parse(&data).is_err());
+    }
 }
+
