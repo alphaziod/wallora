@@ -53,6 +53,18 @@ pub fn shrink(picture: RgbaImage) -> RgbaImage {
     image::imageops::resize(&picture, sw, sh, image::imageops::FilterType::Triangle)
 }
 
+/// Shrunk until it just covers `w`×`h` (a card shows it cropped to its own shape), proportions
+/// kept; a smaller picture is kept as it is.
+pub fn covering(picture: RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let (pw, ph) = picture.dimensions();
+    let k = (w as f32 / pw as f32).max(h as f32 / ph as f32);
+    if k >= 1.0 {
+        return picture;
+    }
+    let (sw, sh) = (((pw as f32 * k).round() as u32).max(w), ((ph as f32 * k).round() as u32).max(h));
+    image::imageops::resize(&picture, sw, sh, image::imageops::FilterType::Triangle)
+}
+
 /// The shrunk preview: from the disk when it was made before, else made now and kept.
 pub fn load(preview: &Path) -> Option<RgbaImage> {
     let folder = folder()?;
@@ -94,6 +106,13 @@ mod tests {
         let tall = shrink(RgbaImage::new(1000, 2000));
         assert_eq!(tall.dimensions(), (320, 640));
         assert_eq!(shrink(RgbaImage::new(500, 300)).dimensions(), (500, 300), "a small one is kept as it is");
+    }
+
+    #[test]
+    fn a_card_keeps_only_what_covers_it() {
+        assert_eq!(covering(RgbaImage::new(640, 360), 456, 256).dimensions(), (456, 257), "rounded up: it still covers the card");
+        assert_eq!(covering(RgbaImage::new(512, 512), 456, 256).dimensions(), (456, 456), "a square one still covers the card's width");
+        assert_eq!(covering(RgbaImage::new(300, 200), 456, 256).dimensions(), (300, 200), "a small one is kept");
     }
 
     #[test]

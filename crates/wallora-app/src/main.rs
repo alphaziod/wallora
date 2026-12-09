@@ -1248,7 +1248,9 @@ fn blurred(tex: &gdk::Texture) -> Option<gdk::Texture> {
 
 /// Loads a preview off the main thread into `picture`; `blur`: a blurred copy of it (and nothing at
 /// all if that copy cannot be made).
-fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool) {
+/// `card`: for a card of the grid, the picture is kept at twice the card's size (enough for a
+/// scaled screen); the details panel keeps the larger copy.
+fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool, card: bool) {
     picture.set_paintable(None::<&gdk::Paintable>);
     let Some(path) = path else { return };
     let picture = picture.downgrade();
@@ -1256,7 +1258,8 @@ fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool) {
         let p = path.clone();
         let tex = gio::spawn_blocking(move || {
             // Shrunk once and kept on disk (see `thumbs`); a format it cannot read goes to GTK.
-            let tex = thumbs::load(&p).map(texture_of).or_else(|| gdk::Texture::from_filename(&p).ok())?;
+            let small = |i| if card { thumbs::covering(i, 2 * CARD_W as u32, 2 * CARD_H as u32) } else { i };
+            let tex = thumbs::load(&p).map(small).map(texture_of).or_else(|| gdk::Texture::from_filename(&p).ok())?;
             if blur { blurred(&tex) } else { Some(tex) }
         })
         .await
@@ -1286,7 +1289,7 @@ fn card(w: &Wallpaper, blur: bool) -> gtk::Widget {
         .css_classes(["wallora-thumb"])
         .overflow(gtk::Overflow::Hidden)
         .build();
-    load_preview(&picture, w.preview.clone(), blur);
+    load_preview(&picture, w.preview.clone(), blur, true);
     let title = gtk::Label::builder()
         .label(&w.title)
         .xalign(0.0)
@@ -1397,7 +1400,7 @@ fn clear(i: &Inspector) {
 }
 
 fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
-    load_preview(&i.picture, w.preview.clone(), blur);
+    load_preview(&i.picture, w.preview.clone(), blur, false);
     i.title.set_label(&w.title);
     i.meta.set_label(&meta_line(w));
     i.tags.set_label(&w.tags.join(" · "));
