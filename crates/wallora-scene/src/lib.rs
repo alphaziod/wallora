@@ -1,6 +1,7 @@
 //! Scene description of a wallpaper: `project.json` (metadata + user properties) and
 //! `scene.json` (camera, global settings, objects/layers, effects).
 
+pub mod framing;
 pub mod live;
 
 pub use live::{Live, UserBinding, UserValues};

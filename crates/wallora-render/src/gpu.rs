@@ -1726,6 +1726,9 @@ pub struct Renderer<'a> {
     /// HDR 3D scenes: the floating point scene and its bloom levels (half size, quarter…).
     hdr: Option<(Target, Vec<Target>)>,
     blits: HashMap<wgpu::TextureFormat, (wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
+    /// The part of the picture the screen shows (moved and zoomed by the user); the centred
+    /// largest rectangle until it is set.
+    framing: wallora_scene::framing::Frame,
 }
 
 /// The shadow pass: world-space positions through the light's matrix, linear depth (0..1) written
@@ -1763,7 +1766,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
-        Self { profile: false, frame: Frame::new(gpu, assets), target: None, depth: None, hdr: None, blits: HashMap::new() }
+        Self { profile: false, frame: Frame::new(gpu, assets), target: None, depth: None, hdr: None, blits: HashMap::new(), framing: wallora_scene::framing::Frame::CENTRED }
     }
 
     pub fn enable_timing(&mut self) {
@@ -1776,7 +1779,17 @@ impl<'a> Renderer<'a> {
 
     /// The cover transform used by both the screen blit and the report.
     pub fn cover(&self, surface: (u32, u32)) -> Option<crate::diagnostics::Cover> {
-        Some(crate::diagnostics::Cover::new(self.target.as_ref()?.size, surface))
+        Some(crate::diagnostics::Cover::framed(self.target.as_ref()?.size, surface, self.framing))
+    }
+
+    /// Chooses the part of the picture the screen shows (see `wallora_scene::framing`).
+    pub fn set_framing(&mut self, frame: wallora_scene::framing::Frame) {
+        self.framing = frame.usable();
+    }
+
+    /// The framing the screen shows the picture with.
+    pub fn framing(&self) -> wallora_scene::framing::Frame {
+        self.framing
     }
 
     /// Pointer for the next frame, 0..1 from the top left (None: centre).
@@ -1792,7 +1805,7 @@ impl<'a> Renderer<'a> {
     }
 
     /// Copies the last rendered picture onto `view` (a window's surface), scaled to cover it:
-    /// the picture keeps its proportions and the overflow is cropped, centred.
+    /// the picture keeps its proportions and the overflow is cropped, where the framing says.
     pub fn present(&mut self, view: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32)) {
         let gpu = self.frame.gpu;
         let Some(target) = self.target.as_ref() else { return };
@@ -1845,7 +1858,7 @@ impl<'a> Renderer<'a> {
             });
             (pipeline, layout)
         });
-        let rect = crate::diagnostics::Cover::new(target.size, size).uv;
+        let rect = crate::diagnostics::Cover::framed(target.size, size, self.framing).uv;
         let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&rect), usage: wgpu::BufferUsages::UNIFORM });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2037,6 +2050,63 @@ mod presentation_tests {
                 assert_eq!(red > 127, x < 10 && (7..13).contains(&y), "pixel {x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn a_framed_screen_shows_the_part_of_the_picture_it_was_given() {
+        type Framing = wallora_scene::framing::Frame;
+        let Some(gpu) = gpu_or_skip() else { return };
+        let assets = Assets::test_files(&[
+            ("models/red.json", r#"{"material":"materials/layer.json"}"#),
+            ("models/blue.json", r#"{"material":"materials/layer.json"}"#),
+            ("materials/layer.json", r#"{"passes":[{"blending":"normal"}]}"#),
+        ], None);
+        // A red half on the left of the picture, a blue half on its right (40x20).
+        let scene: wallora_scene::Scene = serde_json::from_str(r#"{
+            "general":{"orthogonalprojection":{"width":40,"height":20}},
+            "objects":[
+                {"id":1,"image":"models/red.json","origin":"10 10 0","size":"20 20","color":"1 0 0"},
+                {"id":2,"image":"models/blue.json","origin":"30 10 0","size":"20 20","color":"0 0 1"}
+            ]
+        }"#).unwrap();
+        let layers = Layers::build(&scene, &assets, &wallora_scene::UserValues::new(), 0.0);
+        let mut renderer = Renderer::new(&gpu, None);
+        renderer.render(&layers, 40, 20, 0.0);
+        // A square screen: the picture is twice as wide as what it shows.
+        let output = gpu.target_as(20, 20, FORMAT);
+        let framed = |renderer: &mut Renderer, frame: Framing| {
+            renderer.set_framing(frame);
+            renderer.present(&output.view, output.format, output.size);
+            gpu.read(&output)
+        };
+        let red = |i: usize| i * 4;
+        let blue = |i: usize| i * 4 + 2;
+        // A pixel on the border of the two halves is a mix of both: what matters is which one wins.
+        let is_red = |p: &[u8], i: usize| p[red(i)] as i32 - p[blue(i)] as i32 > 60;
+        let is_blue = |p: &[u8], i: usize| p[blue(i)] as i32 - p[red(i)] as i32 > 60;
+        let half_red_half_blue = |p: &[u8]| {
+            (0..20).all(|y| (0..10).all(|x| is_red(p, y * 20 + x)))
+                && (0..20).all(|y| (10..20).all(|x| is_blue(p, y * 20 + x)))
+        };
+
+        let pixels = framed(&mut renderer, Framing::CENTRED);
+        assert!(half_red_half_blue(&pixels), "the centred frame shows the middle of the picture");
+        assert_eq!(renderer.cover(output.size).unwrap().uv, [0.25, 0.0, 0.5, 1.0]);
+
+        let pixels = framed(&mut renderer, Framing { x: 0.0, y: 0.5, zoom: 1.0 });
+        assert!((0..400).all(|i| is_red(&pixels, i)), "against the left edge: the red half");
+        let cover = renderer.cover(output.size).unwrap();
+        assert_eq!(cover.uv, [0.0, 0.0, 0.5, 1.0]);
+        // The pointer follows the frame: the screen's bottom right pixel is the picture's middle.
+        assert_eq!(cover.unproject([0.0, 0.0]), [0.0, 0.0]);
+        assert_eq!(cover.unproject([20.0, 20.0]), [0.5, 1.0]);
+
+        let pixels = framed(&mut renderer, Framing { x: 1.0, y: 0.5, zoom: 1.0 });
+        assert!((0..400).all(|i| is_blue(&pixels, i)), "against the right edge: the blue half");
+
+        let pixels = framed(&mut renderer, Framing { x: 0.5, y: 0.5, zoom: 2.0 });
+        assert!(half_red_half_blue(&pixels), "twice as close: the middle, twice as large");
+        assert_eq!(renderer.cover(output.size).unwrap().uv, [0.375, 0.25, 0.25, 0.5]);
     }
 }
 

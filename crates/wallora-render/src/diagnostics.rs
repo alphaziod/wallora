@@ -9,17 +9,17 @@ pub struct Cover {
 }
 
 impl Cover {
-    pub fn new((tw, th): (u32, u32), (sw, sh): (u32, u32)) -> Self {
-        let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
-        let (sw, sh) = (sw.max(1) as f32, sh.max(1) as f32);
-        let (cw, ch) = if tw / th > sw / sh {
-            ((th * sw / sh) / tw, 1.0)
-        } else {
-            (1.0, (tw * sh / sw) / th)
-        };
+    /// The picture is shown as it always was: the largest rectangle with the screen's
+    /// proportions, centred.
+    pub fn new(picture: (u32, u32), surface: (u32, u32)) -> Self {
+        Self::framed(picture, surface, wallora_scene::framing::Frame::CENTRED)
+    }
+
+    /// Like `new`, with the part of the picture the screen shows chosen by the user.
+    pub fn framed(picture: (u32, u32), (sw, sh): (u32, u32), frame: wallora_scene::framing::Frame) -> Self {
         Self {
-            uv: [(1.0 - cw) / 2.0, (1.0 - ch) / 2.0, cw, ch],
-            surface: [sw, sh],
+            uv: wallora_scene::framing::crop(picture, (sw, sh), frame),
+            surface: [sw.max(1) as f32, sh.max(1) as f32],
         }
     }
 
