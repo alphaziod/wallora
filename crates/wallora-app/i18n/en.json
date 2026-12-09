@@ -546,5 +546,7 @@
   "à gauche": "on the left",
   "à gauche de {0}": "left of {0}",
   "échelle": "scale",
-  "écran principal": "primary screen"
+  "écran principal": "primary screen",
+  "Fond fixe dans la vue d'ensemble": "Fixed wallpaper in the overview",
+  "Le fond reste en plein écran, exactement comme sur le bureau, quand la vue d'ensemble s'ouvre : elle se pose par-dessus": "The wallpaper stays full screen, exactly as on the desktop, when the overview opens: the overview comes over it"
 }

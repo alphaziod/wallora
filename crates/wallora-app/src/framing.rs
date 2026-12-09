@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wallora_scene::framing::{Frame, crop, fit, frame_of, largest};
 
 /// The application's dark background (see the palette in `main.rs`).
@@ -41,6 +41,9 @@ const STREAM_WIDTH: u32 = 640;
 const STREAM_FPS: u32 = 20;
 /// The images shown before the preview stops: one second of the wallpaper.
 const SHOWN_IMAGES: u32 = STREAM_FPS;
+/// How long the picture of the scene the player is saving is waited for before a preview of our
+/// own is started.
+const SCENE_WAIT: Duration = Duration::from_secs(3);
 /// How often the main thread looks at the image the reader thread is waiting with.
 const TICK: Duration = Duration::from_millis(25);
 /// The most bytes a streamed frame may take: a stream that asks for more is not one that can
@@ -300,10 +303,17 @@ impl FramingView {
             fallback: Cell::new(false),
             shown: Cell::new(0),
             tick: RefCell::new(None),
+            waiting: Cell::new(None),
         });
         connect(&inner);
         inner.information();
-        start_preview(&inner);
+        // The picture of the whole scene the player saved is shown at once. The player may be
+        // loading this very wallpaper now (it was just applied): its picture is waited for a
+        // moment before a preview of our own is started — a second player loading the same
+        // scene took two seconds to show anything, and slowed the real one down.
+        if !inner.show_scene() {
+            inner.waiting.set(Some(Instant::now()));
+        }
 
         // The timer that brings the waiting image to the screen, and the still picture when
         // the stream cannot be read. The reader thread never touches a widget: it leaves the
@@ -414,6 +424,8 @@ struct Inner {
     shown: Cell<u32>,
     /// The timer that brings the waiting image to the screen.
     tick: RefCell<Option<glib::SourceId>>,
+    /// Since when the player's picture of the scene is waited for (`None`: not waited for).
+    waiting: Cell<Option<Instant>>,
 }
 
 impl Inner {
@@ -625,6 +637,15 @@ impl Inner {
     /// What the main thread does with the reader thread's news: the picture's size, the
     /// image waiting, and the still picture when the stream failed.
     fn tick(&self) {
+        if let Some(since) = self.waiting.get() {
+            if self.show_scene() {
+                self.waiting.set(None);
+            } else if since.elapsed() >= SCENE_WAIT {
+                self.waiting.set(None);
+                start_preview(self);
+            }
+            return;
+        }
         let header = *lock(&self.pipe.header);
         if let Some(header) = header {
             self.set_picture(header.picture);
@@ -672,6 +693,19 @@ impl Inner {
         let bytes = glib::Bytes::from_owned(bytes);
         let texture = gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4);
         self.ui.picture.set_paintable(Some(&texture));
+    }
+
+    /// The picture of the whole scene the player saved for this wallpaper, if there is one: shown,
+    /// with the scene's size, and no preview is needed.
+    fn show_scene(&self) -> bool {
+        let Some(folder) = wallora_desktop::scene_still::folder() else { return false };
+        let Some((path, size)) = wallora_desktop::scene_still::find_in(&folder, &self.wallpaper) else { return false };
+        let Ok(texture) = gdk::Texture::from_file(&gio::File::for_path(path)) else { return false };
+        // Nothing else takes its place: not the preview, not the wallpaper's own still.
+        self.fallback.set(true);
+        self.ui.picture.set_paintable(Some(&texture));
+        self.set_picture(size);
+        true
     }
 
     /// The wallpaper's own still picture, when the live preview cannot be shown.
@@ -839,7 +873,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Starts the live preview: the wallpaper is played to the standard output, and the frames
 /// are read in a thread of their own.
-fn start_preview(inner: &Rc<Inner>) {
+fn start_preview(inner: &Inner) {
     match run_preview(preview_command(&inner.wallpaper), inner.pipe.clone()) {
         Some((child, _reader)) => *inner.child.borrow_mut() = Some(child),
         // No preview: the wallpaper's own still picture takes over.

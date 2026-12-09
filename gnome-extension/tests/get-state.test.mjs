@@ -150,7 +150,7 @@ assert.deepEqual(state().monitors, MONITORS, 'every screen, with its geometry an
 assert.deepEqual(state().windows, WINDOWS, 'the windows that can cover a screen, and only those');
 assert.deepEqual(state().clones, CLONES, 'each copy shows the newest Wallora window of its screen; the screen without one waits');
 assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [1000], 'the copy with no Wallora window on its screen looks again every second');
-assert.deepEqual(Object.keys(state()).sort(), ['accent', 'clones', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
+assert.deepEqual(Object.keys(state()).sort(), ['accent', 'clones', 'fixedOverview', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
 assert.equal(state().relay, true, 'this version switches wallpapers without a gap');
 assert.equal(state().pointer, true, 'this version reports the pointer');
 assert.equal(state().overview, false, 'the overview is closed');
@@ -218,6 +218,36 @@ plain._updateBackgroundActor();
 assert.notEqual(plainOld.destroyed, true, 'a background without Wallora fades out as GNOME does');
 plain.fadeEnds();
 assert.equal(plainOld.destroyed, true, 'and goes when its fade ends');
+
+// « Fond fixe dans la vue d'ensemble »: the overview's workspace background (GNOME shrinks it
+// into a card) is not drawn while the setting is on, and is drawn again when it is turned off.
+const card = new BackgroundManager({monitor: 0, controlPosition: false});
+assert.equal(card.backgroundActor.opacity, 0, 'on by default: the card shows no shrunk wallpaper');
+assert.equal(desktop.backgroundActor.opacity, undefined, 'the desktop background is left alone');
+ext.SetFixedOverview(false);
+assert.equal(card.backgroundActor.opacity, 255, 'turned off: the card shows the wallpaper as GNOME does');
+ext.SetFixedOverview(true);
+assert.equal(card.backgroundActor.opacity, 0, 'turned on again');
+// Behind the overview, one live copy per screen at the screen's own place and size, shown only
+// while the overview is open and the setting on.
+const stage = Object.assign(new Actor(), {insert_child_above(a, s) { this.add_child(a); }, insert_child_below(a, s) { this.add_child(a); }});
+global.stage = stage;
+Main.layoutManager.uiGroup = new Actor();
+Main.layoutManager.monitors = [{x: 0, y: 0, width: 1920, height: 1080}, {x: 1920, y: 0, width: 1080, height: 1920}];
+ext._buildBackdrop();
+const holders = ext._backdrop.children;
+assert.deepEqual(holders.map(h => [h.x, h.y, h.width, h.height]), [[0, 0, 1920, 1080], [1920, 0, 1080, 1920]], 'one copy per screen, the screen\'s own size: nothing is scaled');
+assert.deepEqual([...ext._backdropCopies].map(c => c.sourceWindow?.get_pid()), [4545, 5151], 'each shows its screen\'s Wallora window');
+assert.equal(ext._backdrop.visible, false, 'hidden while the overview is closed');
+Main.overview.visible = true;
+Main.overview.emit('showing');
+assert.equal(ext._backdrop.visible, true, 'shown when the overview opens');
+ext.SetFixedOverview(false);
+assert.equal(ext._backdrop.visible, false, 'not with the setting off');
+ext.SetFixedOverview(true);
+Main.overview.visible = false;
+Main.overview.emit('hidden');
+assert.equal(ext._backdrop.visible, false, 'hidden once the overview is gone');
 
 // The shell animates a new window in, and the end of that effect shows its picture again: a
 // window minimised in the middle of it was drawn over every other window. The effect is ended

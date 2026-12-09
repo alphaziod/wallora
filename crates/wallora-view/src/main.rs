@@ -93,6 +93,9 @@ struct Win {
     /// Resized since its last frame: drawn once more even while paused (GNOME resizes the
     /// windows to their screens after start, often behind maximized windows).
     stale: bool,
+    /// Frames drawn since the window was given its wallpaper: the picture of the whole scene is
+    /// saved for the framing window once it has settled.
+    drawn_here: u32,
 }
 
 /// What tells a screen apart from the others: its connector under GNOME (the name the
@@ -159,6 +162,8 @@ struct Live {
     /// The moment the screens are looked at again: the compositor may say a screen
     /// appeared before the reader knows it (winit learns of the new output later).
     retry: Option<Instant>,
+    /// The wallpapers whose whole scene was saved for the framing window by this player.
+    scenes_saved: std::collections::HashSet<PathBuf>,
 }
 
 impl Live {
@@ -285,7 +290,7 @@ fn make_win(
     println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
     let mut renderer = Renderer::new(gpu, Some(assets));
     renderer.enable_timing();
-    Ok(Win { window, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, stale: false })
+    Ok(Win { window, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, stale: false, drawn_here: 0 })
 }
 
 /// A window for a screen that appeared: the window itself, its surface and what draws
@@ -538,6 +543,7 @@ impl App {
             drawn: 0,
             picture_set: false,
             picture_from: 0,
+            scenes_saved: Default::default(),
             picture_retry: None,
             picture_tries: 0,
             frame: wallora_desktop::marker::Frame::new(),
@@ -754,6 +760,19 @@ impl App {
                 *gpu_ms.get_or_insert(0.0) += sample;
             }
             self.diagnostic.rendered(w.renderer.render(layers, tw, th, time).1);
+            // The whole scene, once the screen has drawn it for a moment (its first frames may
+            // still be fading in): the framing window shows it at once.
+            w.drawn_here = w.drawn_here.saturating_add(1);
+            if w.drawn_here == SCENE_SETTLED {
+                let dir = l.playing[w.playing].wallpaper(wp).dir.clone();
+                if !l.scenes_saved.contains(&dir)
+                    && let Some(shot) = w.renderer.snapshot()
+                {
+                    l.scenes_saved.insert(dir.clone());
+                    let size = (layers.width, layers.height);
+                    std::thread::spawn(move || save_scene(&dir, size, shot));
+                }
+            }
             // Diagnosis: WALLORA_DUMP=DIR saves what is drawn for each screen (first frames and
             // after each resize), with the sizes involved in its name.
             if let Some(dir) = std::env::var_os("WALLORA_DUMP")
@@ -862,6 +881,31 @@ fn gnome_cursor(el: &ActiveEventLoop) {
 
 /// A rendered picture: RGBA pixels, width, height.
 type Shot = (Vec<u8>, u32, u32);
+
+/// Frames a screen draws a wallpaper before its whole scene is saved for the framing window.
+const SCENE_SETTLED: u32 = 20;
+
+/// Saves the picture of a wallpaper's whole scene for the framing window: at most 1920 pixels
+/// wide, in JPEG (quick to write and to read), the scene's own size in the name.
+fn save_scene(dir: &Path, size: (u32, u32), (rgba, w, h): Shot) {
+    use wallora_desktop::scene_still;
+    let Some(folder) = scene_still::folder() else { return };
+    let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else { return };
+    let img = image::DynamicImage::ImageRgba8(img);
+    let img = if w > 1920 { img.resize(1920, u32::MAX, image::imageops::FilterType::Triangle) } else { img };
+    let path = scene_still::path_in(&folder, dir, size);
+    let part = path.with_extension("part");
+    let mut bytes = Vec::new();
+    let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 88).encode_image(&img.to_rgb8());
+    if encoded.is_err() || std::fs::create_dir_all(&folder).is_err() || std::fs::write(&part, &bytes).is_err() || std::fs::rename(&part, &path).is_err() {
+        let _ = std::fs::remove_file(&part);
+        eprintln!("picture of the scene not saved: {}", path.display());
+        return;
+    }
+    for old in scene_still::others_in(&folder, dir, &path) {
+        let _ = std::fs::remove_file(old);
+    }
+}
 
 /// Where GNOME's picture was before Wallora replaced it.
 fn saved_background_path() -> Option<PathBuf> {
@@ -1184,6 +1228,7 @@ impl App {
                 // A new renderer starts centred: the screen's framing is given again.
                 w.renderer.set_framing(w.frame);
                 w.playing = index;
+                w.drawn_here = 0;
                 again = true;
                 println!("wallpaper changed on {}: {}", connector_of(w).unwrap_or("a screen"), wallpaper.title);
             }
@@ -1439,6 +1484,15 @@ fn main() {
     let (wp, project) = open_wallpaper(&dir, assets).unwrap_or_else(|e| refuse(&dir, &e));
     let gnome_ext = args.iter().any(|a| a == "--gnome");
     let desktop = gnome_ext || args.iter().any(|a| a == "--desktop");
+    // « Fond fixe dans la vue d'ensemble »: the extension starts with it on at every login; the
+    // user's choice is given to it here, by the wallpaper that starts at login too.
+    if gnome_ext {
+        std::thread::spawn(|| {
+            if let Some(bus) = wallora_desktop::gnome::bus() {
+                wallora_desktop::gnome::set_fixed_overview(&bus, wallora_desktop::gnome::fixed_overview_wanted());
+            }
+        });
+    }
     let settings = wallora_desktop::Settings::load();
     let max_fps = opt("--fps").and_then(|f| f.parse().ok()).unwrap_or(if desktop { settings.fps } else { 60.0 });
     if desktop {
