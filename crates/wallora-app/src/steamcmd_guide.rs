@@ -2,6 +2,7 @@
 //! the user's own system first.
 
 use adw::prelude::*;
+use crate::i18n::{tr, trf};
 
 /// Valve's own archive, for systems without a package.
 const MANUAL: &str = "mkdir -p ~/.local/share/steamcmd\nd=$(mktemp -d) && curl -sqL -o \"$d/steamcmd_linux.tar.gz\" \"https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\" && echo \"cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c  $d/steamcmd_linux.tar.gz\" | sha256sum -c - && tar zxf \"$d/steamcmd_linux.tar.gz\" -C ~/.local/share/steamcmd";
@@ -75,13 +76,13 @@ pub fn guide_for(os_release: &str) -> usize {
 /// The commands of a guide, ready to select or copy.
 fn commands(guide: &Guide) -> gtk::Box {
     let text = gtk::Label::builder().label(guide.commands).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::Char).selectable(true).hexpand(true).css_classes(["monospace"]).build();
-    let copy = gtk::Button::builder().label("Copier").valign(gtk::Align::Start).build();
+    let copy = gtk::Button::builder().label(tr("Copier")).valign(gtk::Align::Start).build();
     let text_to_copy = guide.commands;
     copy.connect_clicked(move |b| {
         b.clipboard().set_text(text_to_copy);
-        b.set_label("Copié ✓");
+        b.set_label(&tr("Copié ✓"));
         let b = b.clone();
-        gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || b.set_label("Copier"));
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || b.set_label(&tr("Copier")));
     });
     let line = gtk::Box::builder().spacing(12).margin_top(10).margin_bottom(10).margin_start(12).margin_end(12).build();
     line.append(&text);
@@ -94,26 +95,26 @@ fn commands(guide: &Guide) -> gtk::Box {
 pub fn widget(on_found: impl Fn() + 'static) -> gtk::Box {
     let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let mine = guide_for(&os_release);
-    let system = os_field(&os_release, "PRETTY_NAME").or_else(|| os_field(&os_release, "NAME")).unwrap_or_else(|| "non reconnu".to_owned());
+    let system = os_field(&os_release, "PRETTY_NAME").or_else(|| os_field(&os_release, "NAME")).unwrap_or_else(|| tr("non reconnu"));
     let all = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
 
     let group = adw::PreferencesGroup::builder()
-        .title(format!("Installer steamcmd sur {}", gtk::glib::markup_escape_text(&system)))
-        .description("steamcmd est l'outil officiel de Valve pour télécharger les fonds du Workshop. Copie ces commandes dans un terminal, puis reviens ici.")
+        .title(trf("Installer steamcmd sur {0}", &[&gtk::glib::markup_escape_text(&system)]))
+        .description(tr("steamcmd est l'outil officiel de Valve pour télécharger les fonds du Workshop. Copie ces commandes dans un terminal, puis reviens ici."))
         .build();
     group.add(&adw::PreferencesRow::builder().activatable(false).child(&commands(&GUIDES[mine])).build());
     if !GUIDES[mine].note.is_empty() {
-        group.add(&adw::ActionRow::builder().title(GUIDES[mine].name).subtitle(GUIDES[mine].note).build());
+        group.add(&adw::ActionRow::builder().title(tr(GUIDES[mine].name)).subtitle(tr(GUIDES[mine].note)).build());
     }
-    let check = adw::ActionRow::builder().title("Une fois installé").subtitle("Wallora cherche steamcmd dans ~/.local/share/steamcmd, puis parmi les programmes du système.").build();
-    let verify = gtk::Button::builder().label("Vérifier").valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
+    let check = adw::ActionRow::builder().title(tr("Une fois installé")).subtitle(tr("Wallora cherche steamcmd dans ~/.local/share/steamcmd, puis parmi les programmes du système.")).build();
+    let verify = gtk::Button::builder().label(tr("Vérifier")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
     check.add_suffix(&verify);
     group.add(&check);
     all.append(&group);
 
-    let group = adw::PreferencesGroup::builder().title("Autres systèmes").build();
+    let group = adw::PreferencesGroup::builder().title(tr("Autres systèmes")).build();
     for (_, guide) in GUIDES.iter().enumerate().filter(|(i, _)| *i != mine) {
-        let expander = adw::ExpanderRow::builder().title(guide.name).subtitle(guide.note).build();
+        let expander = adw::ExpanderRow::builder().title(tr(guide.name)).subtitle(tr(guide.note)).build();
         expander.add_row(&adw::PreferencesRow::builder().activatable(false).child(&commands(guide)).build());
         group.add(&expander);
     }
@@ -121,13 +122,13 @@ pub fn widget(on_found: impl Fn() + 'static) -> gtk::Box {
 
     verify.connect_clicked(move |_| match wallora_library::steam::steamcmd() {
         Some(_) => {
-            check.set_title("steamcmd est installé");
+            check.set_title(&tr("steamcmd est installé"));
             check.set_subtitle("");
             on_found();
         }
         None => {
-            check.set_title("steamcmd n'est pas encore trouvé");
-            check.set_subtitle("Vérifie que les commandes se sont terminées sans erreur, puis réessaie.");
+            check.set_title(&tr("steamcmd n'est pas encore trouvé"));
+            check.set_subtitle(&tr("Vérifie que les commandes se sont terminées sans erreur, puis réessaie."));
         }
     });
     all
@@ -135,7 +136,7 @@ pub fn widget(on_found: impl Fn() + 'static) -> gtk::Box {
 
 /// Opens the guide in a window over `parent`; it closes when steamcmd is found.
 pub fn open(parent: &impl IsA<gtk::Widget>, on_found: impl Fn() + 'static) {
-    let dialog = adw::Dialog::builder().title("Installer steamcmd").content_width(640).content_height(620).build();
+    let dialog = adw::Dialog::builder().title(tr("Installer steamcmd")).content_width(640).content_height(620).build();
     let closing = dialog.clone();
     let guide = widget(move || {
         on_found();

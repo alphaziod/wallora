@@ -4,6 +4,7 @@
 //! Both are separate programs: a missing or failing one leaves the application standing, with a
 //! sentence saying what to do.
 
+use crate::i18n::{tr, trf};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -32,11 +33,11 @@ impl Failure {
     /// A sentence for the interface.
     pub fn message(&self) -> String {
         match self {
-            Failure::NoHelper => "Le lien avec Steam (wallora-steam) n'est pas installé à côté de Wallora.".into(),
-            Failure::NoSteam => "Steam ne répond pas : lance Steam, connecte-toi avec le compte qui possède Wallpaper Engine, puis réessaie.".into(),
-            Failure::NoAnswer => "Steam n'a pas répondu à temps. Réessaie dans un instant.".into(),
-            Failure::Partial(_) => "Steam a refusé une partie de la demande.".into(),
-            Failure::Other(why) => format!("Le lien avec Steam a échoué : {why}"),
+            Failure::NoHelper => tr("Le lien avec Steam (wallora-steam) n'est pas installé à côté de Wallora."),
+            Failure::NoSteam => tr("Steam ne répond pas : lance Steam, connecte-toi avec le compte qui possède Wallpaper Engine, puis réessaie."),
+            Failure::NoAnswer => tr("Steam n'a pas répondu à temps. Réessaie dans un instant."),
+            Failure::Partial(_) => tr("Steam a refusé une partie de la demande."),
+            Failure::Other(why) => trf("Le lien avec Steam a échoué : {0}", &[why]),
         }
     }
 
@@ -49,7 +50,10 @@ impl Failure {
             Some(4) => Err(Failure::NoAnswer),
             // The loader's status when libsteam_api.so is missing.
             Some(127) => Err(Failure::NoHelper),
-            _ => Err(Failure::Other(stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("arrêt inattendu").trim().to_owned())),
+            _ => Err(Failure::Other(match stderr.lines().rfind(|l| !l.trim().is_empty()) {
+                Some(line) => line.trim().to_owned(),
+                None => tr("arrêt inattendu"),
+            })),
         }
     }
 }
@@ -91,7 +95,7 @@ impl Download {
     /// Its input stays open: with no saved login it then waits for the password (see `answer`)
     /// instead of trying an empty one, which Steam counts as a failed login.
     pub fn start(account: &str, ids: &[String], throttle: u32) -> Result<Self, String> {
-        let program = wallora_library::steam::steamcmd().ok_or("steamcmd n'est pas installé")?;
+        let program = wallora_library::steam::steamcmd().ok_or_else(|| tr("steamcmd n'est pas installé"))?;
         std::fs::create_dir_all(wallora_library::steam::steamcmd_install_dir()).map_err(|e| e.to_string())?;
         Self::start_with(Command::new(program), &wallora_library::steam::steamcmd_home(), account, ids, throttle)
     }
@@ -101,7 +105,7 @@ impl Download {
         // The account goes on steamcmd's command line: a name that is not one could be read
         // as a command, so it is refused before anything starts.
         if !wallora_library::steam::plausible_account(account) {
-            return Err("le nom de compte n'est pas un nom de compte Steam : ni espace, ni signe +, et il ne commence ni par +, ni par -, ni par @.".into());
+            return Err(tr("le nom de compte n'est pas un nom de compte Steam : ni espace, ni signe +, et il ne commence ni par +, ni par -, ni par @."));
         }
         // The session steamcmd keeps there must not be readable by the machine's other accounts.
         wallora_library::steam::secure_home(home).map_err(|e| e.to_string())?;
@@ -117,7 +121,7 @@ impl Download {
             .spawn()
             .map_err(|e| e.to_string())?;
         let stdin = child.stdin.take();
-        let mut stdout = child.stdout.take().ok_or("steamcmd sans sortie")?;
+        let mut stdout = child.stdout.take().ok_or_else(|| tr("steamcmd sans sortie"))?;
         let child = Arc::new(Mutex::new(child));
         let steps = Arc::new(Mutex::new(VecDeque::new()));
         let (child_for_thread, steps_for_thread) = (child.clone(), steps.clone());

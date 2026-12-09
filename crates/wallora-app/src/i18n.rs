@@ -15,8 +15,12 @@ fn catalogue() -> &'static HashMap<String, String> {
     CATALOGUE.get_or_init(|| serde_json::from_str(EN).unwrap_or_default())
 }
 
-/// Whether the interface is shown in English.
+/// Whether the interface is shown in English. The tests speak French: they assert on the source
+/// texts, and `en.json` is checked by its own tests.
 pub fn english() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     static ENGLISH: OnceLock<bool> = OnceLock::new();
     *ENGLISH.get_or_init(|| crate::settings::language() == "en")
 }
