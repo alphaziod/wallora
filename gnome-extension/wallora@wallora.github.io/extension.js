@@ -204,6 +204,50 @@ class LiveCopy {
     // The window the copy shows (null while Wallora is not started or between two windows),
     // and the screen this background belongs to: GetState reports them, so Wallora can tell
     // when a copy did not follow (the screen then keeps GNOME's own, older picture).
+    // The wallpaper at its own size and place on the screen `m` (stage coordinates), whatever
+    // size and place the copy has now: the copy shows the part of it that lies over the copy,
+    // and hides the rest. The copy may be scaled by its parents (the overview's animations):
+    // the scale is undone too.
+    placeFixed(m) {
+        if (!m)
+            return;
+        const [wx, wy] = this._widget.get_transformed_position();
+        const [tw] = this._widget.get_transformed_size();
+        const k = this._widget.width > 0 ? tw / this._widget.width : 0;
+        if (!(k > 0) || !Number.isFinite(wx) || !Number.isFinite(wy))
+            return;
+        this._widget.clip_to_allocation = true;
+        for (const clone of [this._clone, this._under?.clone]) {
+            if (!clone)
+                continue;
+            clone.x_expand = false;
+            clone.y_expand = false;
+            clone.x_align = Clutter.ActorAlign.START;
+            clone.y_align = Clutter.ActorAlign.START;
+            clone.set_size(m.width / k, m.height / k);
+            clone.set_position((m.x - wx) / k, (m.y - wy) / k);
+        }
+        this._fixed = true;
+    }
+
+    // Back to filling the copy (the desktop, and the overview with the setting off).
+    placeFilling() {
+        if (!this._fixed)
+            return;
+        this._fixed = false;
+        this._widget.clip_to_allocation = false;
+        for (const clone of [this._clone, this._under?.clone]) {
+            if (!clone)
+                continue;
+            clone.fixed_position_set = false;
+            clone.set_size(-1, -1);
+            clone.x_align = Clutter.ActorAlign.FILL;
+            clone.y_align = Clutter.ActorAlign.FILL;
+            clone.x_expand = true;
+            clone.y_expand = true;
+        }
+    }
+
     // Whether the copy shows a Wallora window now.
     get live() {
         return this._clone !== null;
@@ -227,13 +271,13 @@ export default class WalloraExtension extends Extension {
         this._injections = new InjectionManager();
         this._copies = new Set();
         this._windowSignals = new Map();
-        // « Fond fixe dans la vue d'ensemble » (Wallora's settings, on unless turned off): the
-        // wallpaper stays on screen exactly as on the desktop when the overview opens, and the
-        // overview comes over it — the workspace's own background, which GNOME shrinks into a
-        // card, is not drawn.
+        // « Fond fixe dans la vue d'ensemble » (Wallora's settings, on unless turned off): when
+        // the overview opens, the wallpaper is not shrunk into the workspace card. It keeps its
+        // size and its place on the screen, still playing, and the card shows the part of it
+        // that lies under the card — what lies outside is hidden, not cut away: when the card
+        // grows back to the whole screen, the whole wallpaper is there as it was.
         this._fixedOverview = true;
-        this._backdropCopies = new Set();
-        this._backdrop = null;
+        this._placeId = 0;
         // The cursor and the wallpaper's presses, reported to Wallora while one of its windows
         // exists (`_watchPointer`, which the windows already there ask for below — before the
         // D-Bus service exists: what cannot be sent yet waits on the next tick).
@@ -272,8 +316,7 @@ export default class WalloraExtension extends Extension {
                 bg._walloraCopy = copy;
                 // The overview's workspace backgrounds are the ones whose position GNOME does
                 // not control (it shrinks them with the workspace).
-                bg._walloraCard = this._controlPosition === false;
-                self._showCard(bg);
+                copy.card = this._controlPosition === false;
                 self._copies.add(copy);
                 copy._widget.connect('destroy', () => self._copies.delete(copy));
                 copy._widget.connect('button-press-event', (_widget, event) => self._relay(() => self._walloraPress(event)));
@@ -365,12 +408,10 @@ export default class WalloraExtension extends Extension {
         this._nameId = Gio.bus_own_name_on_connection(Gio.DBus.session, 'org.wallora.Shell', Gio.BusNameOwnerFlags.NONE, null, null);
 
         // The fixed wallpaper of the overview: made now, and again when the screens change.
-        this._relay(() => this._buildBackdrop(), 'Wallora: making the overview background failed');
         this._overviewIds = [
-            Main.overview.connect('showing', () => this._relay(() => this._updateBackdrop())),
-            Main.overview.connect('hidden', () => this._relay(() => this._updateBackdrop())),
+            Main.overview.connect('showing', () => this._relay(() => this._placeCards())),
+            Main.overview.connect('hidden', () => this._relay(() => this._releaseCards())),
         ];
-        this._monitorsId = Main.layoutManager.connect('monitors-changed', () => this._relay(() => this._buildBackdrop()));
 
         this._reloadBackgrounds();
     }
@@ -595,7 +636,7 @@ export default class WalloraExtension extends Extension {
         this._relay(() => this._hideMinimised(w), 'Wallora: hiding a minimised window failed');
         // The copies show the new window now: rebuilding GNOME's backgrounds instead showed its
         // own picture (the still of the wallpaper before) while they were made again.
-        for (const copy of [...this._copies, ...this._backdropCopies])
+        for (const copy of this._copies)
             this._relay(() => copy.follow(), 'Wallora: moving a copy to the new window failed');
     }
 
@@ -607,54 +648,44 @@ export default class WalloraExtension extends Extension {
     SetFixedOverview(fixed) {
         this._relay(() => {
             this._fixedOverview = Boolean(fixed);
-            for (const copy of this._copies)
-                this._showCard(copy._bg);
-            this._updateBackdrop();
+            if (Main.overview.visible)
+                this._placeCards();
+            else
+                this._releaseCards();
         }, 'Wallora: setting the overview background failed');
     }
 
-    // A workspace background of the overview is not drawn while the wallpaper stays fixed: the
-    // fixed wallpaper shows through, where the card would show it shrunk.
-    _showCard(bg) {
-        if (bg?._walloraCard)
-            bg.opacity = this._fixedOverview ? 0 : 255;
-    }
-
-    // The fixed wallpaper behind the overview: one live copy per screen, at the screen's own
-    // place and size — the desktop's copies, which GNOME hides with the windows in the overview.
-    _buildBackdrop() {
-        this._destroyBackdrop();
-        const system = Main.layoutManager._systemBackground;
-        this._backdrop = new Clutter.Actor({visible: false});
-        if (system?.get_parent?.() === global.stage)
-            global.stage.insert_child_above(this._backdrop, system);
-        else if (Main.layoutManager.uiGroup)
-            global.stage.insert_child_below(this._backdrop, Main.layoutManager.uiGroup);
-        for (const [i, m] of Main.layoutManager.monitors.entries()) {
-            const holder = new St.Widget({x: m.x, y: m.y, width: m.width, height: m.height});
-            holder.monitor = i;
-            this._backdrop.add_child(holder);
-            this._backdropCopies.add(new LiveCopy(holder, this._findWindowActor, false));
-        }
-        this._updateBackdrop();
-    }
-
-    _destroyBackdrop() {
-        // Each copy lets go of its window first: a copy left following a window would look for
-        // a new one when that window closes.
-        for (const copy of this._backdropCopies)
-            copy.destroy();
-        this._backdropCopies.clear();
-        this._backdrop?.destroy();
-        this._backdrop = null;
-    }
-
-    // Shown in the overview when the setting is on and a Wallora window is there to show.
-    _updateBackdrop() {
-        if (!this._backdrop)
+    // While the overview is open, the workspace cards' copies are placed again before every
+    // frame: the cards move and change size while the overview opens and closes.
+    _placeCards() {
+        if (!this._fixedOverview) {
+            this._releaseCards();
             return;
-        const live = [...this._backdropCopies].some(c => c.live);
-        this._backdrop.visible = this._fixedOverview && live && Main.overview.visible;
+        }
+        const place = () => {
+            for (const copy of this._copies) {
+                if (copy.card)
+                    copy.placeFixed(Main.layoutManager.monitors[copy.monitor]);
+            }
+        };
+        place();
+        if (this._placeId)
+            return;
+        this._placeId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._relay(place, 'Wallora: placing the overview background failed');
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    // The overview closed (or the setting is off): the cards' copies fill their card again.
+    _releaseCards() {
+        if (this._placeId)
+            global.compositor.get_laters().remove(this._placeId);
+        this._placeId = 0;
+        for (const copy of this._copies) {
+            if (copy.card)
+                copy.placeFilling();
+        }
     }
 
     SetAccent(color) {
@@ -717,10 +748,7 @@ export default class WalloraExtension extends Extension {
         for (const id of this._overviewIds ?? [])
             Main.overview.disconnect(id);
         this._overviewIds = [];
-        if (this._monitorsId)
-            Main.layoutManager.disconnect(this._monitorsId);
-        this._monitorsId = 0;
-        this._destroyBackdrop();
+        this._releaseCards();
         this._relay(() => this._accent?.destroy(), 'Wallora: giving the shell its accent back failed');
         this._accent = null;
         this._unwatchPointer();

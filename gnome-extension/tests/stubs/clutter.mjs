@@ -9,6 +9,10 @@ export class Actor {
     disconnect(id) { for (const m of this._h.values()) m.delete(id); }
     emit(sig, ...args) { for (const fn of [...(this._h.get(sig)?.values() ?? [])]) fn(this, ...args); }
     add_child(c) { c.parent = this; this.children.push(c); }
+    set_size(w, h) { this._size = [w, h]; }
+    set_position(x, y) { this._position = [x, y]; }
+    // As in Clutter: unsetting the fixed position lets the layout place the actor again.
+    set fixed_position_set(on) { if (!on) this._position = null; }
     get_parent() { return this.parent; }
     // GNOME drops a destroyed window actor from the window list, but only once it is gone: it
     // is still listed while its handlers run, which is what the extension's `gone` argument
@@ -27,8 +31,9 @@ export class Actor {
     }
 }
 export class BinLayout {}
+export const ActorAlign = {FILL: 0, START: 1};
 export class Clone extends Actor {}
 export const EventType = {BUTTON_PRESS: 4, BUTTON_RELEASE: 7};
 export const BUTTON_PRIMARY = 1, BUTTON_SECONDARY = 3;
 export const EVENT_PROPAGATE = false, EVENT_STOP = true;
-export default {Actor, BinLayout, Clone, EventType, BUTTON_PRIMARY, BUTTON_SECONDARY, EVENT_PROPAGATE, EVENT_STOP};
+export default {Actor, ActorAlign, BinLayout, Clone, EventType, BUTTON_PRIMARY, BUTTON_SECONDARY, EVENT_PROPAGATE, EVENT_STOP};

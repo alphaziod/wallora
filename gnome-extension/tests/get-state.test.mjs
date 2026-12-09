@@ -45,7 +45,7 @@ globalThis.global = Object.assign(new Shell.Global(), {
     },
     workspace_manager: {get_active_workspace: () => ACTIVE},
     window_manager: {connect_after() { return 1; }, disconnect() {}},
-    compositor: {get_laters: () => ({add: (_t, fn) => laters.push(fn)})},
+    compositor: {get_laters: () => ({add: (_t, fn) => laters.push(fn), remove: () => {}})},
     window_actors: [],
 });
 
@@ -219,35 +219,34 @@ assert.notEqual(plainOld.destroyed, true, 'a background without Wallora fades ou
 plain.fadeEnds();
 assert.equal(plainOld.destroyed, true, 'and goes when its fade ends');
 
-// « Fond fixe dans la vue d'ensemble »: the overview's workspace background (GNOME shrinks it
-// into a card) is not drawn while the setting is on, and is drawn again when it is turned off.
+// « Fond fixe dans la vue d'ensemble »: in the overview's workspace card, the wallpaper keeps
+// its size and place on the screen: the card shows the part of it under the card, the rest is
+// hidden (not cut away, not shrunk).
 const card = new BackgroundManager({monitor: 0, controlPosition: false});
-assert.equal(card.backgroundActor.opacity, 0, 'on by default: the card shows no shrunk wallpaper');
-assert.equal(desktop.backgroundActor.opacity, undefined, 'the desktop background is left alone');
-ext.SetFixedOverview(false);
-assert.equal(card.backgroundActor.opacity, 255, 'turned off: the card shows the wallpaper as GNOME does');
-ext.SetFixedOverview(true);
-assert.equal(card.backgroundActor.opacity, 0, 'turned on again');
-// Behind the overview, one live copy per screen at the screen's own place and size, shown only
-// while the overview is open and the setting on.
-const stage = Object.assign(new Actor(), {insert_child_above(a, s) { this.add_child(a); }, insert_child_below(a, s) { this.add_child(a); }});
-global.stage = stage;
-Main.layoutManager.uiGroup = new Actor();
-Main.layoutManager.monitors = [{x: 0, y: 0, width: 1920, height: 1080}, {x: 1920, y: 0, width: 1080, height: 1920}];
-ext._buildBackdrop();
-const holders = ext._backdrop.children;
-assert.deepEqual(holders.map(h => [h.x, h.y, h.width, h.height]), [[0, 0, 1920, 1080], [1920, 0, 1080, 1920]], 'one copy per screen, the screen\'s own size: nothing is scaled');
-assert.deepEqual([...ext._backdropCopies].map(c => c.sourceWindow?.get_pid()), [4545, 5151], 'each shows its screen\'s Wallora window');
-assert.equal(ext._backdrop.visible, false, 'hidden while the overview is closed');
+const cardCopy = card.backgroundActor._walloraCopy;
+assert.equal(cardCopy.card, true, 'the overview card is told from the desktop');
+assert.equal(desktop.backgroundActor._walloraCopy.card, false, 'the desktop is not a card');
+// The card: 600×400 laid out, drawn at half scale at (100, 50) on a 1920×1080 screen at (0, 0).
+Object.assign(cardCopy._widget, {width: 600, get_transformed_position: () => [100, 50], get_transformed_size: () => [300, 200]});
+const SCREEN0 = {x: 0, y: 0, width: 1920, height: 1080};
+Main.layoutManager.monitors = [SCREEN0];
+const placed = () => {
+    const c = cardCopy._clone;
+    return {size: c._size, position: c._position, clip: cardCopy._widget.clip_to_allocation};
+};
 Main.overview.visible = true;
 Main.overview.emit('showing');
-assert.equal(ext._backdrop.visible, true, 'shown when the overview opens');
+assert.deepEqual(placed(), {size: [3840, 2160], position: [-200, -100], clip: true},
+    'the whole screen\'s wallpaper, its scale undone, at the screen\'s place: the card shows what lies under it');
+assert.equal(ext._placeId > 0, true, 'placed again before every frame while the overview is open');
 ext.SetFixedOverview(false);
-assert.equal(ext._backdrop.visible, false, 'not with the setting off');
+assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false}, 'setting off: the copy fills its card again');
 ext.SetFixedOverview(true);
+assert.deepEqual(placed().size, [3840, 2160], 'setting on again');
 Main.overview.visible = false;
 Main.overview.emit('hidden');
-assert.equal(ext._backdrop.visible, false, 'hidden once the overview is gone');
+assert.deepEqual(placed(), {size: [-1, -1], position: null, clip: false}, 'the overview closed: the copy fills its card');
+assert.equal(ext._placeId, 0, 'nothing runs before the frames any more');
 
 // The shell animates a new window in, and the end of that effect shows its picture again: a
 // window minimised in the middle of it was drawn over every other window. The effect is ended
