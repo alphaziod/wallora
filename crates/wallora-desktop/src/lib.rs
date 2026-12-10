@@ -364,6 +364,32 @@ fn dpms_asleep(enabled: bool, powered_on: bool) -> bool {
     enabled && !powered_on
 }
 
+/// The file whose presence pauses every wallpaper (Wallora's « pause » shortcut), next to the
+/// settings: the app writes it, the players read it.
+pub fn user_pause_path() -> Option<std::path::PathBuf> {
+    Settings::path().map(|p| p.with_file_name("paused"))
+}
+
+/// Whether the user paused the wallpapers.
+pub fn user_paused() -> bool {
+    user_pause_path().is_some_and(|p| p.exists())
+}
+
+/// Pauses the wallpapers (`true`) or plays them again.
+pub fn set_user_paused(paused: bool) -> std::io::Result<()> {
+    let path = user_pause_path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config folder"))?;
+    if paused {
+        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+        std::fs::write(&path, b"")
+    } else {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod dpms_tests {
     use super::dpms_asleep;
@@ -591,6 +617,10 @@ impl Playback {
                 }
                 if on_battery() {
                     reasons.push((None, settings.battery, "on battery".into()));
+                }
+                // Wallora's « pause » shortcut: every screen, until it is pressed again.
+                if user_paused() {
+                    reasons.push((None, Action::Pause, "paused by the user".into()));
                 }
                 let now = decide(n, &reasons.iter().map(|(h, a, _)| (*h, *a)).collect::<Vec<_>>());
                 let why = reasons.iter().filter(|r| !matches!(r.1, Action::Run | Action::Mute)).map(|r| r.2.as_str()).collect::<Vec<_>>().join(", ");

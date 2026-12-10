@@ -18,6 +18,8 @@ mod collections;
 mod filters;
 mod folders;
 mod framing;
+mod hotkeys;
+mod hotkeys_page;
 mod i18n;
 mod launch;
 mod props;
@@ -131,7 +133,7 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(code) = launch::command_line(&args) {
+    if let Some(code) = launch::command_line(&args).or_else(|| hotkeys::command_line(&args)) {
         return glib::ExitCode::from(code as u8);
     }
     // WALLORA_NON_UNIQUE=1 (development): a second, separate instance next to the one already
@@ -148,8 +150,11 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         gtk::Window::set_default_icon_name("io.github.wallora.Wallora");
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
-        // An entry written by an older version starts the wallpaper with the wrong folders.
-        autostart::refresh();
+        // An entry written by an older version starts the wallpaper with the wrong folders. A
+        // second instance (development, its own folders) leaves the desktop's entry alone.
+        if std::env::var_os("WALLORA_NON_UNIQUE").is_none() {
+            autostart::refresh();
+        }
     });
     app.connect_activate(build);
     app.run()
@@ -567,6 +572,7 @@ fn build(app: &adw::Application) {
     let tabs = adw::ToggleGroup::builder().css_classes(["wallora-tabs", "round"]).valign(gtk::Align::Center).build();
     tabs.add(adw::Toggle::builder().name("library").label(tr("Bibliothèque")).build());
     tabs.add(adw::Toggle::builder().name("workshop").label(tr("Workshop")).build());
+    tabs.add(adw::Toggle::builder().name("hotkeys").label(tr("Raccourcis")).build());
     let header = adw::HeaderBar::builder().title_widget(&tabs).build();
     header.pack_start(&brand);
     let toggle = gtk::ToggleButton::builder()
@@ -957,6 +963,21 @@ fn build(app: &adw::Application) {
             })
         };
         pages.add_named(&browse::page(browse::Hooks { changed, manage }), Some("workshop"));
+    }
+    {
+        // The shortcuts: built again each time the tab is shown (screens plugged in meanwhile,
+        // collections made in the library).
+        let say: hotkeys_page::Say = {
+            let bar = bar.clone();
+            Rc::new(move |text: String| bar.label.set_label(&text))
+        };
+        let (page, rebuild) = hotkeys_page::page(say);
+        pages.add_named(&page, Some("hotkeys"));
+        tabs.connect_active_name_notify(move |tabs| {
+            if tabs.active_name().as_deref() == Some("hotkeys") {
+                rebuild();
+            }
+        });
     }
     {
         // Shown once, the first time Wallora is started: what is ready on this system and what is

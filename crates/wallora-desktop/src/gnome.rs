@@ -236,6 +236,100 @@ fn gsettings(root: &Path, bus: Option<&str>) -> Command {
     c
 }
 
+const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
+const CUSTOM_KEY: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
+const CUSTOM_DIR: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/";
+/// The custom shortcuts Wallora writes are named after it: the others are the user's own.
+const OWN_PREFIX: &str = "wallora-";
+
+/// One of Wallora's shortcuts as GNOME keeps it: its short name (letters, digits, dashes),
+/// what GNOME's settings call it, the command and the keys (`<Super><Alt>r`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomShortcut {
+    pub slug: String,
+    pub name: String,
+    pub command: String,
+    pub binding: String,
+}
+
+/// A GVariant string array as `gsettings get` prints it (`['/a/', '/b/']`, `@as []`).
+fn parse_string_array(text: &str) -> Option<Vec<String>> {
+    let text = text.trim().trim_start_matches("@as").trim();
+    let inner = text.strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = Vec::new();
+    let mut chars = inner.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace() || *c == ',').is_some() {}
+        let Some(quote) = chars.next() else { return Some(out) };
+        if quote != '\'' && quote != '"' {
+            return None;
+        }
+        let mut item = String::new();
+        loop {
+            match chars.next()? {
+                '\\' => item.push(chars.next()?),
+                c if c == quote => break,
+                c => item.push(c),
+            }
+        }
+        out.push(item);
+    }
+}
+
+/// A text as a GVariant string.
+fn gvariant_string(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if c == '\'' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// The list of GNOME's custom shortcuts as it will be: the user's own kept as they are and
+/// in their order, then Wallora's (`slugs`).
+fn custom_list(now: &[String], slugs: &[String]) -> Vec<String> {
+    let own = |p: &String| p.strip_prefix(CUSTOM_DIR).is_some_and(|rest| rest.starts_with(OWN_PREFIX));
+    now.iter().filter(|p| !own(p)).cloned().chain(slugs.iter().map(|s| format!("{CUSTOM_DIR}{s}/"))).collect()
+}
+
+/// Gives GNOME Wallora's shortcuts: `shortcuts` are written as custom shortcuts, Wallora's
+/// former ones that are not there any more are taken out, and the user's own are left alone.
+/// GNOME uses them at once. Says what went wrong.
+pub fn set_custom_shortcuts(root: &Path, bus: &str, shortcuts: &[CustomShortcut]) -> Result<(), String> {
+    let out = gsettings(root, None).args(["get", MEDIA_KEYS, "custom-keybindings"]).output().map_err(|e| format!("gsettings: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    let now = parse_string_array(&String::from_utf8_lossy(&out.stdout)).ok_or("custom-keybindings not read")?;
+    let set = |args: &[&str]| -> Result<(), String> {
+        let status = gsettings(root, Some(bus)).args(args).status().map_err(|e| format!("gsettings: {e}"))?;
+        if status.success() { Ok(()) } else { Err(format!("gsettings {}", args.join(" "))) }
+    };
+    for s in shortcuts {
+        if s.slug.is_empty() || !s.slug.starts_with(OWN_PREFIX) || !s.slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(format!("invalid shortcut name {:?}", s.slug));
+        }
+        let schema = format!("{CUSTOM_KEY}:{CUSTOM_DIR}{}/", s.slug);
+        set(&["set", &schema, "name", &gvariant_string(&s.name)])?;
+        set(&["set", &schema, "command", &gvariant_string(&s.command)])?;
+        set(&["set", &schema, "binding", &gvariant_string(&s.binding)])?;
+    }
+    let slugs: Vec<String> = shortcuts.iter().map(|s| s.slug.clone()).collect();
+    let list = custom_list(&now, &slugs);
+    let text = format!("[{}]", list.iter().map(|p| gvariant_string(p)).collect::<Vec<_>>().join(", "));
+    set(&["set", MEDIA_KEYS, "custom-keybindings", &text])?;
+    // Wallora's former shortcuts: their keys are emptied (a custom shortcut out of the list
+    // does nothing, but its keys would come back if it ever were in it again).
+    for old in now.iter().filter(|p| !list.contains(p)) {
+        set(&["reset-recursively", &format!("{CUSTOM_KEY}:{old}")])?;
+    }
+    Ok(())
+}
+
 const INTERFACE: &str = "org.gnome.desktop.interface";
 
 /// GNOME's accent colours (`accent-color`, GNOME 47 and later), with the colour each one is.
@@ -947,6 +1041,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn gnome_custom_shortcuts_keep_the_users_own() {
+        let dir = |s: &str| format!("{CUSTOM_DIR}{s}/");
+        assert_eq!(parse_string_array("@as []"), Some(vec![]));
+        assert_eq!(parse_string_array("['/a/', '/b\\'c/']"), Some(vec!["/a/".into(), "/b'c/".into()]));
+        assert_eq!(parse_string_array("nope"), None);
+        assert_eq!(gvariant_string("it's \\ ok"), "'it\\'s \\\\ ok'");
+        assert_eq!(parse_string_array(&format!("[{}]", gvariant_string("a'b\\c"))), Some(vec!["a'b\\c".into()]));
+        let now = vec![dir("alacritty"), dir("wallora-pause"), dir("ecran-off"), dir("wallora-random-dp-1")];
+        // The user's own first, in their order; Wallora's former ones replaced by the new ones.
+        assert_eq!(custom_list(&now, &["wallora-random-all".into()]), vec![dir("alacritty"), dir("ecran-off"), dir("wallora-random-all")]);
+        assert_eq!(custom_list(&now, &[]), vec![dir("alacritty"), dir("ecran-off")]);
+    }
 
     #[test]
     fn a_wallpaper_colour_gives_the_closest_gnome_accent() {

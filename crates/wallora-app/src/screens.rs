@@ -115,6 +115,11 @@ fn reading_of(monitor: &gdk::Monitor) -> Reading {
     }
 }
 
+/// The screens of the desktop now (GTK must be started).
+pub fn now() -> Vec<Screen> {
+    screens_from_with(&readings(), desktop().as_deref())
+}
+
 /// What the desktop itself says of its screens: the panel's true pixels, the turn and the
 /// main screen. None when the desktop is not GNOME, or cannot be reached.
 fn desktop() -> Option<Vec<gnome::Screen>> {

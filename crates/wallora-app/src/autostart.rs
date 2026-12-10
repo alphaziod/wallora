@@ -36,14 +36,14 @@ pub fn enabled() -> bool {
 
 /// The program the entry runs: the AppImage itself when the app runs from one (the path
 /// inside it changes at every start), else this program.
-fn program() -> Option<PathBuf> {
+pub(crate) fn program() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::current_exe().ok())
 }
 
 /// The app's own folders, given to the entry: the desktop starts it with the session's
 /// environment, and a session that keeps its settings apart (its own `XDG_CONFIG_HOME`, as
 /// GNOME's) would make `--apply` look for the last wallpaper in a folder the app never wrote.
-fn app_folders() -> [(&'static str, PathBuf); 3] {
+pub(crate) fn app_folders() -> [(&'static str, PathBuf); 3] {
     [
         ("XDG_CONFIG_HOME", crate::launch::config_base()),
         ("XDG_DATA_HOME", crate::launch::data_base()),
@@ -120,9 +120,9 @@ mod tests {
 
     #[test]
     fn the_entry_runs_the_program_with_apply_whatever_its_path() {
-        let folders = [("XDG_CONFIG_HOME", PathBuf::from("/home/u/.config")), ("XDG_DATA_HOME", PathBuf::from("/home/u/my data"))];
+        let folders = [("XDG_CONFIG_HOME", PathBuf::from("/srv/u/.config")), ("XDG_DATA_HOME", PathBuf::from("/srv/u/my data"))];
         let text = entry(Path::new("/opt/a b/Wallora 100%.AppImage"), &folders);
-        assert!(text.contains("Exec=env \"XDG_CONFIG_HOME=/home/u/.config\" \"XDG_DATA_HOME=/home/u/my data\" \"/opt/a b/Wallora 100%%.AppImage\" --apply\n"), "{text}");
+        assert!(text.contains("Exec=env \"XDG_CONFIG_HOME=/srv/u/.config\" \"XDG_DATA_HOME=/srv/u/my data\" \"/opt/a b/Wallora 100%%.AppImage\" --apply\n"), "{text}");
         assert!(text.starts_with("[Desktop Entry]\nType=Application\n"));
         assert_eq!(exec_quoted("/x/$y\"z"), "\"/x/\\\\$y\\\\\"z\"");
     }

@@ -1,0 +1,347 @@
+//! The « Raccourcis » page of the main window: a key for each of Wallora's actions, for every
+//! screen at once and for each screen. A key is set in place: the row listens, the next keys
+//! pressed become its shortcut (Échap cancels, Retour arrière clears). No shortcut is set by
+//! default.
+//!
+//! Under GNOME the shortcuts become GNOME's own custom shortcuts at once; elsewhere the page
+//! gives the lines to put in the desktop's configuration.
+
+use crate::hotkeys::{self, Action, Binding, Config};
+use crate::i18n::{tr, trf};
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// What the page asks of the main window: say a line in the bottom bar.
+pub type Say = Rc<dyn Fn(String)>;
+
+struct Page {
+    root: gtk::Box,
+    config: RefCell<Config>,
+    say: Say,
+    /// The row listening for keys, to stop it when another one starts.
+    listening: RefCell<Option<gtk::Button>>,
+}
+
+/// The page, and the function that builds it again (the screens may have changed).
+pub fn page(say: Say) -> (gtk::Widget, Rc<dyn Fn()>) {
+    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    let page = Rc::new(Page { root: root.clone(), config: RefCell::new(Config::load()), say, listening: RefCell::new(None) });
+    let rebuild: Rc<dyn Fn()> = {
+        let page = Rc::downgrade(&page);
+        Rc::new(move || {
+            if let Some(page) = page.upgrade() {
+                *page.config.borrow_mut() = Config::load();
+                page.build();
+            }
+        })
+    };
+    page.build();
+    // The page lives as long as its widget.
+    let keep = RefCell::new(Some(page));
+    root.connect_destroy(move |_| {
+        keep.borrow_mut().take();
+    });
+    (root.upcast(), rebuild)
+}
+
+impl Page {
+    fn build(self: &Rc<Self>) {
+        while let Some(c) = self.root.first_child() {
+            self.root.remove(&c);
+        }
+        *self.listening.borrow_mut() = None;
+        let prefs = adw::PreferencesPage::new();
+
+        let intro = adw::PreferencesGroup::builder()
+            .title(tr("Raccourcis clavier"))
+            .description(tr("Clique sur une touche puis appuie sur la combinaison voulue. Échap annule, Retour arrière efface. Aucun raccourci n'est mis par défaut."))
+            .build();
+        prefs.add(&intro);
+
+        let global = adw::PreferencesGroup::builder().title(tr("Tous les écrans")).build();
+        for action in hotkeys::GLOBAL {
+            global.add(&self.row(action, None));
+        }
+        global.add(&self.presentable_row());
+        prefs.add(&global);
+
+        let screens = hotkeys::screen_order(&crate::screens::now());
+        for (i, connector) in screens.iter().enumerate() {
+            let group = adw::PreferencesGroup::builder().title(trf("Écran {0} — {1}", &[&(i + 1).to_string(), connector])).build();
+            for action in hotkeys::PER_SCREEN {
+                group.add(&self.row(action, Some(connector)));
+            }
+            prefs.add(&group);
+        }
+        // Shortcuts kept for a screen that is not plugged in now: listed, to clear them.
+        let away: Vec<Binding> = self.config.borrow().bindings.iter().filter(|b| b.screen.as_ref().is_some_and(|s| !screens.contains(s))).cloned().collect();
+        if !away.is_empty() {
+            let group = adw::PreferencesGroup::builder().title(tr("Écrans débranchés")).description(tr("Ces raccourcis reviennent quand l'écran est rebranché.")).build();
+            for b in away {
+                group.add(&self.row(b.action, b.screen.as_deref()));
+            }
+            prefs.add(&group);
+        }
+
+        prefs.add(&self.desktop_group());
+        prefs.set_vexpand(true);
+        self.root.append(&prefs);
+    }
+
+    /// The row of one action: its name, its keys (a button that listens when clicked), and for
+    /// the collection action the collection it picks in.
+    fn row(self: &Rc<Self>, action: Action, screen: Option<&str>) -> adw::ActionRow {
+        let current = self.config.borrow().get(action, screen).cloned();
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&action.label())).build();
+        if action == Action::RandomCollection {
+            let names: Vec<String> = crate::collections::load().into_iter().map(|c| c.name).collect();
+            let mut shown = vec![tr("Choisir une collection")];
+            shown.extend(names.iter().cloned());
+            let list = gtk::DropDown::from_strings(&shown.iter().map(String::as_str).collect::<Vec<_>>());
+            list.set_valign(gtk::Align::Center);
+            let chosen = current.as_ref().and_then(|b| b.collection.as_ref()).and_then(|c| names.iter().position(|n| n == c));
+            list.set_selected(chosen.map_or(0, |i| i as u32 + 1));
+            let (page, screen) = (self.clone(), screen.map(str::to_owned));
+            list.connect_selected_notify(move |l| {
+                let collection = (l.selected() as usize).checked_sub(1).and_then(|i| names.get(i).cloned());
+                let accel = page.config.borrow().get(action, screen.as_deref()).map(|b| b.accel.clone()).unwrap_or_default();
+                page.change(Binding { action, screen: screen.clone(), collection, accel });
+            });
+            row.add_suffix(&list);
+        }
+        let keys = gtk::Label::builder().label(shown(current.as_ref().map(|b| b.accel.as_str()).unwrap_or(""))).build();
+        let button = gtk::Button::builder().child(&keys).valign(gtk::Align::Center).tooltip_text(tr("Cliquer, puis appuyer sur les touches")).build();
+        let clear = gtk::Button::builder().icon_name("edit-clear-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text(tr("Retirer ce raccourci")).sensitive(current.as_ref().is_some_and(|b| !b.accel.is_empty())).build();
+        {
+            let (page, screen) = (self.clone(), screen.map(str::to_owned));
+            clear.connect_clicked(move |_| page.set_keys(action, screen.as_deref(), String::new()));
+        }
+        self.listen(&button, &keys, action, screen);
+        row.add_suffix(&button);
+        row.add_suffix(&clear);
+        row
+    }
+
+    /// The button listens for keys once clicked: the next valid combination is the action's.
+    fn listen(self: &Rc<Self>, button: &gtk::Button, keys: &gtk::Label, action: Action, screen: Option<&str>) {
+        let waiting = Rc::new(std::cell::Cell::new(false));
+        {
+            let (page, keys, waiting) = (self.clone(), keys.clone(), waiting.clone());
+            button.connect_clicked(move |b| {
+                // Another row listening stops when this one takes the focus (see below).
+                page.listening.borrow_mut().replace(b.clone());
+                waiting.set(true);
+                keys.set_label(&tr("Appuie sur les touches…"));
+                b.add_css_class("suggested-action");
+                b.grab_focus();
+            });
+        }
+        let controller = gtk::EventControllerKey::new();
+        {
+            let (page, keys, button, screen, waiting) = (self.clone(), keys.clone(), button.clone(), screen.map(str::to_owned), waiting.clone());
+            controller.connect_key_pressed(move |_, key, _, state| {
+                if !waiting.get() {
+                    return glib::Propagation::Proceed;
+                }
+                let mods = state & gtk::accelerator_get_default_mod_mask();
+                let stop = |page: &Rc<Page>| {
+                    waiting.set(false);
+                    button.remove_css_class("suggested-action");
+                    page.listening.borrow_mut().take();
+                };
+                match capture(key, mods) {
+                    Capture::Wait => glib::Propagation::Stop,
+                    Capture::Cancel => {
+                        stop(&page);
+                        keys.set_label(&shown(page.config.borrow().get(action, screen.as_deref()).map(|b| b.accel.as_str()).unwrap_or("")));
+                        glib::Propagation::Stop
+                    }
+                    Capture::Clear => {
+                        stop(&page);
+                        page.set_keys(action, screen.as_deref(), String::new());
+                        glib::Propagation::Stop
+                    }
+                    Capture::Keys(accel) => {
+                        stop(&page);
+                        page.set_keys(action, screen.as_deref(), accel);
+                        glib::Propagation::Stop
+                    }
+                    Capture::Refused => {
+                        (page.say)(tr("Il faut au moins une touche Super, Ctrl ou Alt (ou une touche F1 à F12) : une touche seule gênerait la frappe partout."));
+                        glib::Propagation::Stop
+                    }
+                }
+            });
+        }
+        button.add_controller(controller);
+        // Clicked away while listening: the row stops listening.
+        let focus = gtk::EventControllerFocus::new();
+        {
+            let (page, keys) = (self.clone(), keys.clone());
+            let screen = screen.map(str::to_owned);
+            focus.connect_leave(move |c| {
+                let Some(b) = c.widget().and_downcast::<gtk::Button>() else { return };
+                if waiting.replace(false) {
+                    b.remove_css_class("suggested-action");
+                    keys.set_label(&shown(page.config.borrow().get(action, screen.as_deref()).map(|b| b.accel.as_str()).unwrap_or("")));
+                }
+            });
+        }
+        button.add_controller(focus);
+    }
+
+    /// The presentable mode's own choice: where its wallpapers come from.
+    fn presentable_row(self: &Rc<Self>) -> adw::ComboRow {
+        let names: Vec<String> = crate::collections::load().into_iter().map(|c| c.name).collect();
+        let mut shown = vec![tr("Toute la bibliothèque (tout public)")];
+        shown.extend(names.iter().cloned());
+        let model = gtk::StringList::new(&shown.iter().map(String::as_str).collect::<Vec<_>>());
+        let row = adw::ComboRow::builder()
+            .title(tr("Fonds du mode présentable"))
+            .subtitle(if hotkeys::presentable_on() { tr("En cours : le raccourci ramène les fonds d'avant") } else { tr("Les fonds mature sont toujours écartés") })
+            .model(&model)
+            .build();
+        let chosen = self.config.borrow().presentable.as_ref().and_then(|p| names.iter().position(|n| n == p));
+        row.set_selected(chosen.map_or(0, |i| i as u32 + 1));
+        let page = self.clone();
+        row.connect_selected_notify(move |r| {
+            let presentable = (r.selected() as usize).checked_sub(1).and_then(|i| names.get(i).cloned());
+            page.config.borrow_mut().presentable = presentable;
+            page.save();
+        });
+        row
+    }
+
+    /// Where the shortcuts go on this desktop.
+    fn desktop_group(&self) -> adw::PreferencesGroup {
+        let gnome = wallora_desktop::gnome::shell_pid().is_some();
+        let group = adw::PreferencesGroup::builder().title(tr("Bureau")).build();
+        if gnome {
+            group.set_description(Some(&tr("Sous GNOME, Wallora ajoute ces raccourcis à ceux de GNOME (Paramètres › Clavier › Raccourcis personnalisés) : ils marchent tout de suite. Tes propres raccourcis ne sont pas touchés.")));
+            return group;
+        }
+        let niri = std::env::var_os("NIRI_SOCKET").is_some();
+        let config = self.config.borrow();
+        let with_keys: Vec<&Binding> = config.bindings.iter().filter(|b| !b.accel.is_empty()).collect();
+        let text: Vec<String> = if niri {
+            with_keys.iter().filter_map(|b| hotkeys::niri_line(b)).collect()
+        } else {
+            with_keys.iter().filter_map(|b| Some(format!("{}  →  {}", b.accel, hotkeys::command(b)?))).collect()
+        };
+        group.set_description(Some(&if niri {
+            tr("niri ne laisse pas une appli prendre des touches : copie ces lignes dans le bloc binds { } de ~/.config/niri/config.kdl.")
+        } else {
+            tr("Ce bureau ne prend pas les raccourcis de Wallora tout seul : associe ces commandes aux touches dans ses réglages.")
+        }));
+        if text.is_empty() {
+            return group;
+        }
+        let lines = text.join("\n");
+        let label = gtk::Label::builder().label(&lines).selectable(true).wrap(true).xalign(0.0).css_classes(["monospace", "caption"]).margin_top(6).build();
+        let copy = gtk::Button::builder().label(tr("Copier")).halign(gtk::Align::Start).margin_top(6).build();
+        copy.connect_clicked(move |b| b.clipboard().set_text(&lines));
+        let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        column.append(&label);
+        column.append(&copy);
+        group.add(&column);
+        group
+    }
+
+    fn set_keys(self: &Rc<Self>, action: Action, screen: Option<&str>, accel: String) {
+        let collection = self.config.borrow().get(action, screen).and_then(|b| b.collection.clone());
+        self.change(Binding { action, screen: screen.map(str::to_owned), collection, accel });
+    }
+
+    /// A shortcut changed: kept, given to the desktop, and the page shows it.
+    fn change(self: &Rc<Self>, binding: Binding) {
+        let lost = self.config.borrow_mut().set(binding);
+        if let Some(lost) = lost {
+            let place = lost.screen.as_deref().map(|s| format!(" ({s})")).unwrap_or_default();
+            (self.say)(trf("Ces touches étaient celles de « {0} »{1} : elles lui sont retirées.", &[&lost.action.label(), &place]));
+        }
+        self.save();
+        self.build();
+    }
+
+    /// Writes the file, then gives the desktop the shortcuts (off the main thread).
+    fn save(self: &Rc<Self>) {
+        let config = self.config.borrow().clone();
+        if let Err(e) = config.save() {
+            (self.say)(e);
+            return;
+        }
+        let say = self.say.clone();
+        glib::spawn_future_local(async move {
+            match gio::spawn_blocking(move || hotkeys::desktop_sync(&config)).await {
+                Ok(Ok(true)) => say(tr("Raccourcis enregistrés et donnés à GNOME.")),
+                Ok(Ok(false)) => say(tr("Raccourcis enregistrés : ajoute les lignes de la page à la configuration du bureau.")),
+                Ok(Err(e)) => say(trf("Raccourcis enregistrés, mais GNOME ne les a pas pris : {0}", &[&e])),
+                Err(_) => {}
+            }
+        });
+    }
+}
+
+/// Keys as the page shows them (`<Super><Alt>r` → « Super+Alt+R »); none: « Aucun ».
+fn shown(accel: &str) -> String {
+    match gtk::accelerator_parse(accel) {
+        Some((key, mods)) if !accel.is_empty() => gtk::accelerator_get_label(key, mods).to_string(),
+        _ => tr("Aucun"),
+    }
+}
+
+/// What a key press means while a row listens.
+#[derive(Debug, PartialEq)]
+enum Capture {
+    /// A modifier alone: the rest is coming.
+    Wait,
+    Cancel,
+    Clear,
+    /// Keys that would get in the way of typing (no Super, Ctrl or Alt, not a function key).
+    Refused,
+    Keys(String),
+}
+
+fn capture(key: gdk::Key, mods: gdk::ModifierType) -> Capture {
+    let key = key.to_lower();
+    if !gtk::accelerator_valid(key, gdk::ModifierType::empty()) && !gtk::accelerator_valid(key, gdk::ModifierType::CONTROL_MASK) {
+        return Capture::Wait;
+    }
+    let held = gdk::ModifierType::SUPER_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::META_MASK;
+    if mods.is_empty() && key == gdk::Key::Escape {
+        return Capture::Cancel;
+    }
+    if mods.is_empty() && key == gdk::Key::BackSpace {
+        return Capture::Clear;
+    }
+    let function = (gdk::Key::F1..=gdk::Key::F12).contains(&key);
+    if !mods.intersects(held) && !function {
+        return Capture::Refused;
+    }
+    if !gtk::accelerator_valid(key, mods) {
+        return Capture::Wait;
+    }
+    Capture::Keys(gtk::accelerator_name(key, mods).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_taken_only_when_they_will_not_get_in_the_way() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let none = gdk::ModifierType::empty();
+        assert_eq!(capture(gdk::Key::Super_L, gdk::ModifierType::SUPER_MASK), Capture::Wait);
+        assert_eq!(capture(gdk::Key::Escape, none), Capture::Cancel);
+        assert_eq!(capture(gdk::Key::BackSpace, none), Capture::Clear);
+        assert_eq!(capture(gdk::Key::r, none), Capture::Refused);
+        assert_eq!(capture(gdk::Key::r, gdk::ModifierType::SHIFT_MASK), Capture::Refused);
+        assert_eq!(capture(gdk::Key::R, gdk::ModifierType::SUPER_MASK | gdk::ModifierType::ALT_MASK), Capture::Keys("<Alt><Super>r".into()));
+        assert_eq!(capture(gdk::Key::F9, none), Capture::Keys("F9".into()));
+    }
+}
