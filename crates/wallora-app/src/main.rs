@@ -148,6 +148,8 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         gtk::Window::set_default_icon_name("io.github.wallora.Wallora");
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        // An entry written by an older version starts the wallpaper with the wrong folders.
+        autostart::refresh();
     });
     app.connect_activate(build);
     app.run()

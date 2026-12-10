@@ -40,15 +40,15 @@ fn home() -> PathBuf {
 /// read the same settings and saved properties: a unit inherits the session's environment, and
 /// an isolated session (its own `XDG_CONFIG_HOME`/`DCONF_PROFILE`) would otherwise leave the
 /// player watching an empty folder while the app writes the real one.
-fn config_base() -> PathBuf {
+pub(crate) fn config_base() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".config"))
 }
 
 /// `$XDG_DATA_HOME`, or `~/.local/share`: same reasoning as `config_base`.
-fn data_base() -> PathBuf {
+pub(crate) fn data_base() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share"))
 }
-fn cache_base() -> PathBuf {
+pub(crate) fn cache_base() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".cache"))
 }
 

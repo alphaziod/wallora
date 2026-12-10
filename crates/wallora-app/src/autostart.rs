@@ -40,20 +40,36 @@ fn program() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::current_exe().ok())
 }
 
-/// The entry's text.
-fn entry(program: &Path) -> String {
+/// The app's own folders, given to the entry: the desktop starts it with the session's
+/// environment, and a session that keeps its settings apart (its own `XDG_CONFIG_HOME`, as
+/// GNOME's) would make `--apply` look for the last wallpaper in a folder the app never wrote.
+fn app_folders() -> [(&'static str, PathBuf); 3] {
+    [
+        ("XDG_CONFIG_HOME", crate::launch::config_base()),
+        ("XDG_DATA_HOME", crate::launch::data_base()),
+        ("XDG_CACHE_HOME", crate::launch::cache_base()),
+    ]
+}
+
+/// The entry's text: `program --apply` with the app's `folders`.
+fn entry(program: &Path, folders: &[(&str, PathBuf)]) -> String {
+    let mut exec = String::from("env");
+    for (var, dir) in folders {
+        exec.push(' ');
+        exec.push_str(&exec_quoted(&format!("{var}={}", dir.display())));
+    }
     format!(
-        "[Desktop Entry]\nType=Application\nName=Wallora\nComment={}\nExec={} --apply\nIcon=io.github.wallora.Wallora\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName=Wallora\nComment={}\nExec={exec} {} --apply\nIcon=io.github.wallora.Wallora\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
         tr("Lance le fond d'écran animé appliqué en dernier"),
-        exec_quoted(program)
+        exec_quoted(&program.to_string_lossy())
     )
 }
 
-/// A path as one argument of an `Exec` key: in double quotes, with `"`, `` ` ``, `$` and `\`
+/// A text as one argument of an `Exec` key: in double quotes, with `"`, `` ` ``, `$` and `\`
 /// escaped, and `%` doubled (the desktop entry specification).
-fn exec_quoted(path: &Path) -> String {
+fn exec_quoted(text: &str) -> String {
     let mut out = String::from("\"");
-    for c in path.to_string_lossy().chars() {
+    for c in text.chars() {
         match c {
             '"' | '`' | '$' | '\\' => {
                 // The value is read as a string first: the backslash itself is escaped too.
@@ -80,7 +96,22 @@ pub fn set(on: bool) -> Result<(), String> {
     }
     let program = program().ok_or_else(|| tr("Programme Wallora introuvable."))?;
     std::fs::create_dir_all(&dir).map_err(|e| trf("{0} : {1}", &[&dir.display().to_string(), &e.to_string()]))?;
-    crate::atomic::write_atomic(&path, entry(&program).as_bytes()).map_err(|e| trf("{0} : {1}", &[&path.display().to_string(), &e.to_string()]))
+    crate::atomic::write_atomic(&path, entry(&program, &app_folders()).as_bytes()).map_err(|e| trf("{0} : {1}", &[&path.display().to_string(), &e.to_string()]))
+}
+
+/// When the wallpaper starts with the session, writes the entry again if it no longer runs
+/// this program with the app's folders (an older entry, a program moved). The app's window
+/// calls it at start: never `--apply`, which runs with the session's environment.
+pub fn refresh() {
+    let (Some(dir), Some(program)) = (dir(), program()) else { return };
+    let path = dir.join(FILE);
+    let Ok(now) = std::fs::read_to_string(&path) else { return };
+    let wanted = entry(&program, &app_folders());
+    if now != wanted
+        && let Err(e) = crate::atomic::write_atomic(&path, wanted.as_bytes())
+    {
+        eprintln!("autostart entry not updated ({}): {e}", path.display());
+    }
 }
 
 #[cfg(test)]
@@ -89,9 +120,10 @@ mod tests {
 
     #[test]
     fn the_entry_runs_the_program_with_apply_whatever_its_path() {
-        let text = entry(Path::new("/opt/a b/Wallora 100%.AppImage"));
-        assert!(text.contains("Exec=\"/opt/a b/Wallora 100%%.AppImage\" --apply\n"), "{text}");
+        let folders = [("XDG_CONFIG_HOME", PathBuf::from("/home/u/.config")), ("XDG_DATA_HOME", PathBuf::from("/home/u/my data"))];
+        let text = entry(Path::new("/opt/a b/Wallora 100%.AppImage"), &folders);
+        assert!(text.contains("Exec=env \"XDG_CONFIG_HOME=/home/u/.config\" \"XDG_DATA_HOME=/home/u/my data\" \"/opt/a b/Wallora 100%%.AppImage\" --apply\n"), "{text}");
         assert!(text.starts_with("[Desktop Entry]\nType=Application\n"));
-        assert_eq!(exec_quoted(Path::new("/x/$y\"z")), "\"/x/\\\\$y\\\\\"z\"");
+        assert_eq!(exec_quoted("/x/$y\"z"), "\"/x/\\\\$y\\\\\"z\"");
     }
 }
