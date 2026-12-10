@@ -103,6 +103,8 @@ report as in step 3, **with your screenshot**.
   (after confirmation). A Workshop collection can be kept as a local one. Local only: nothing is
   published to Steam.
 
+What comes next: [ROADMAP.md](ROADMAP.md).
+
 ## Tested on
 
 | Desktop | Display server | Player |

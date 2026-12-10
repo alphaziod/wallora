@@ -107,6 +107,8 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
   page du Workshop, ou supprimer un téléchargement (après confirmation). Une collection du
   Workshop peut être gardée comme collection locale. Tout reste local : rien n'est publié sur Steam.
 
+La suite : [ROADMAP.fr.md](ROADMAP.fr.md).
+
 ## Testé sur
 
 | Bureau | Serveur d'affichage | Lecteur |
