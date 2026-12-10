@@ -9,6 +9,7 @@
 mod account;
 mod thumbs;
 mod update;
+mod update_ui;
 mod atomic;
 mod autostart;
 mod bugs;
@@ -575,6 +576,7 @@ fn build(app: &adw::Application) {
     header.pack_end(&toggle);
     let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text(tr("Relire la bibliothèque")).build();
     header.pack_start(&refresh);
+    header.pack_start(&update_ui::button());
     let prefs = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text(tr("Réglages (qualité, images par seconde, pauses)")).build();
     header.pack_end(&prefs);
 
@@ -595,9 +597,6 @@ fn build(app: &adw::Application) {
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
-    // Said when a new version is out (looked for at start, unless turned off in Settings).
-    let update_banner = adw::Banner::builder().button_label(tr("Voir")).use_markup(false).revealed(false).build();
-    toolbar.add_top_bar(&update_banner);
     toolbar.set_content(Some(&pages));
     toolbar.add_bottom_bar(&bar_box);
 
@@ -1213,22 +1212,6 @@ fn build(app: &adw::Application) {
 
     window.present();
 
-    // A new version: said in the banner, whose button opens Settings (its update page).
-    {
-        let p = prefs.clone();
-        update_banner.connect_button_clicked(move |b| {
-            b.set_revealed(false);
-            p.emit_clicked();
-        });
-    }
-    if update::appimage().is_some() && settings::load().get(update::CHECK_KEY).and_then(serde_json::Value::as_bool) != Some(false) {
-        glib::spawn_future_local(async move {
-            if let Ok(Ok(Some(r))) = gio::spawn_blocking(update::check).await {
-                update_banner.set_title(&trf("Wallora {0} est disponible : Réglages → Wallora pour l'installer.", &[&r.version]));
-                update_banner.set_revealed(true);
-            }
-        });
-    }
 }
 
 /// Whether the Steam account is subscribed to `w`; `None` when `w` is not a Workshop wallpaper
