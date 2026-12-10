@@ -444,6 +444,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     mature.add(&hide);
     mature.add(&blur);
     library.add(&mature);
+    library.add(&crate::update_ui::settings_group(&dialog));
     dialog.add(&library);
 
     // --- Steam: the account used to download from the Workshop ---

@@ -16,7 +16,8 @@ use std::time::Duration;
 pub const VERSION: &str = "0.12a";
 /// The page where every release can be downloaded by hand.
 pub const RELEASES_PAGE: &str = "https://github.com/alphaziod/wallora/releases";
-const API: &str = "https://api.github.com/repos/alphaziod/wallora/releases?per_page=20";
+/// The five latest releases: enough to find a newer one, and a small answer.
+const API: &str = "https://api.github.com/repos/alphaziod/wallora/releases?per_page=5";
 /// The file a release must carry.
 pub const ASSET: &str = "Wallora-x86_64.AppImage";
 /// The setting: look for a new version when Wallora starts.
@@ -95,12 +96,24 @@ fn agent() -> ureq::Agent {
 
 /// GETs `url`, following redirects only to GitHub's hosts.
 fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    get_if(agent, url, None)
+}
+
+/// GETs `url`; with `etag`, GitHub answers 304 and no body when nothing changed since.
+fn get_if(agent: &ureq::Agent, url: &str, etag: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, String> {
     let mut url = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
         if !allowed(&url) {
             return Err(format!("refused address: {url}"));
         }
-        let answer = agent.get(&url).header("Accept", "application/vnd.github+json, application/octet-stream").call().map_err(|e| e.to_string())?;
+        let mut request = agent.get(&url).header("Accept", "application/vnd.github+json, application/octet-stream");
+        if let Some(tag) = etag {
+            request = request.header("If-None-Match", tag);
+        }
+        let answer = request.call().map_err(|e| e.to_string())?;
+        if answer.status() == 304 {
+            return Ok(answer);
+        }
         if answer.status().is_redirection() {
             url = answer.headers().get("location").and_then(|l| l.to_str().ok()).ok_or("redirect without an address")?.to_owned();
             continue;
@@ -110,14 +123,77 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body
     Err("too many redirects".into())
 }
 
-/// Asks GitHub for a release newer than this one. Blocking: call it off the main thread.
-pub fn check() -> Result<Option<Release>, String> {
-    let mut answer = get(&agent(), API)?;
+/// Where GitHub's last answer is kept, with its tag: the next question sends the tag, and an
+/// answer that did not change comes back without a body (about 1 KB of headers instead of
+/// about 15 KB, measured). It still counts in GitHub's 60 questions an hour.
+fn cache_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = base.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache"))).unwrap_or_default();
+    base.join("wallora/releases.json")
+}
+
+/// The answer kept, and its tag.
+fn cached() -> Option<(String, Value)> {
+    let v: Value = serde_json::from_slice(&std::fs::read(cache_path()).ok()?).ok()?;
+    Some((v["etag"].as_str()?.to_owned(), v["releases"].clone()))
+}
+
+/// GitHub's list of the latest releases, asked only when it changed since the last time.
+/// Blocking.
+fn releases() -> Result<Value, String> {
+    let kept = cached();
+    let mut answer = get_if(&agent(), API, kept.as_ref().map(|(tag, _)| tag.as_str()))?;
+    if answer.status() == 304
+        && let Some((_, releases)) = kept
+    {
+        return Ok(releases);
+    }
+    let etag = answer.headers().get("etag").and_then(|t| t.to_str().ok()).map(str::to_owned);
     let bytes = answer.body_mut().with_config().limit(4 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())?;
     let json: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    // WALLORA_UPDATE_AS: check as if this were another version (to try an update by hand).
-    let current = std::env::var("WALLORA_UPDATE_AS").ok().filter(|v| parse_version(v).is_some()).unwrap_or_else(|| VERSION.to_owned());
-    Ok(pick(&json, &current))
+    if let Some(etag) = etag {
+        let path = cache_path();
+        let text = serde_json::json!({ "etag": etag, "releases": json }).to_string();
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| crate::atomic::write_atomic(&path, text.as_bytes()));
+    }
+    Ok(json)
+}
+
+/// The version compared with GitHub's: this one, or `WALLORA_UPDATE_AS` (to try an update by
+/// hand).
+fn current() -> String {
+    std::env::var("WALLORA_UPDATE_AS").ok().filter(|v| parse_version(v).is_some()).unwrap_or_else(|| VERSION.to_owned())
+}
+
+/// Asks GitHub for a release newer than this one. Blocking: call it off the main thread.
+pub fn check() -> Result<Option<Release>, String> {
+    Ok(pick(&releases()?, &current()))
+}
+
+/// What the releases bring, newest first, from this version on: (version, notes). Read from
+/// the answer kept when there is one, else asked. Blocking.
+pub fn notes() -> Result<Vec<(String, String)>, String> {
+    let releases = match cached() {
+        Some((_, r)) => r,
+        None => releases()?,
+    };
+    Ok(notes_from(&releases, &current()))
+}
+
+fn notes_from(releases: &Value, current: &str) -> Vec<(String, String)> {
+    let mut out: Vec<((u32, u32, String), String, String)> = releases
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?;
+            let v = parse_version(tag)?;
+            (v >= parse_version(current)?).then(|| (v, tag.trim_start_matches(['v', 'V']).to_owned(), r["body"].as_str().unwrap_or("").trim().to_owned()))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.into_iter().map(|(_, v, n)| (v, n)).collect()
 }
 
 /// The AppImage that runs, when Wallora runs from one.
@@ -230,6 +306,17 @@ pub fn restart(appimage: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notes_go_from_this_version_to_the_newest() {
+        let answer = serde_json::json!([
+            {"tag_name": "v0.13a", "body": "new"},
+            {"tag_name": "v0.12a", "body": " this one \n"},
+            {"tag_name": "v0.11a", "body": "old"},
+            {"tag_name": "v0.14a", "body": "draft", "draft": true},
+        ]);
+        assert_eq!(notes_from(&answer, "0.12a"), vec![("0.13a".into(), "new".into()), ("0.12a".into(), "this one".into())]);
+    }
     use serde_json::json;
 
     #[test]

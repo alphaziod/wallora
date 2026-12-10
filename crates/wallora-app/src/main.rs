@@ -95,6 +95,11 @@ menubutton.wallora-inline > button { padding-left: 0; }
 .wallora-filters checkbutton { padding: 2px 0; min-height: 22px; }
 .wallora-filters checkbutton label { font-size: 0.93em; }
 .wallora-filters button.caption { padding: 2px 8px; min-height: 22px; }
+/* The update button: nearly see-through while up to date, blue when a version is out. */
+button.wallora-update-idle { opacity: 0.3; }
+button.wallora-update-idle:hover { opacity: 0.85; }
+button.wallora-update-ready { background-color: #3584e4; color: #ffffff; font-weight: bold; }
+button.wallora-update-ready:hover { background-color: #4a94ec; }
 ";
 
 /// The desktop and Wallora take the theme colour of the wallpaper just applied (off the main
