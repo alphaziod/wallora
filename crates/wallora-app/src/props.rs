@@ -17,6 +17,9 @@ struct State {
     id: String,
     /// The wallpaper's folder.
     dir: std::path::PathBuf,
+    /// Its own still picture, and whether its previews are blurred (for the colour picker).
+    preview: Option<std::path::PathBuf>,
+    blur: bool,
     /// The theme colour GNOME's accent last followed (`schemecolor`).
     scheme_sent: Option<Json>,
     defaults: Map<String, Json>,
@@ -26,8 +29,9 @@ struct State {
     save: Option<glib::SourceId>,
 }
 
-/// Fills `container` with the settings of `w` (anything already there is removed).
-pub fn fill(container: &gtk::Box, w: &Wallpaper) {
+/// Fills `container` with the settings of `w` (anything already there is removed); `blur`: its
+/// previews are blurred (a mature wallpaper), and so is the colour picker's picture.
+pub fn fill(container: &gtk::Box, w: &Wallpaper, blur: bool) {
     while let Some(c) = container.first_child() {
         container.remove(&c);
     }
@@ -53,7 +57,7 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
         }
     }
     let scheme_sent = values.get("schemecolor").cloned();
-    let state = Rc::new(RefCell::new(State { id: w.id.clone(), dir: w.dir.clone(), scheme_sent, defaults, values, conditional: Vec::new(), save: None }));
+    let state = Rc::new(RefCell::new(State { id: w.id.clone(), dir: w.dir.clone(), preview: w.preview.clone(), blur, scheme_sent, defaults, values, conditional: Vec::new(), save: None }));
 
     // Header: title + reset.
     let head = gtk::Box::builder().spacing(8).margin_top(8).build();
@@ -70,7 +74,7 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper) {
                 s.remove();
             }
             let _ = wallora_library::save_user_values(&w.id, &Map::new());
-            fill(&container, &w);
+            fill(&container, &w, blur);
         });
     }
 
@@ -178,7 +182,20 @@ fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widge
                 let c = b.rgba();
                 set(&st, &key, Json::String(format!("{:.5} {:.5} {:.5}", c.red(), c.green(), c.blue())));
             });
+            // The picker: a colour taken from the wallpaper's own picture.
+            let pick = gtk::Button::builder().icon_name("color-select-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text(tr("Pipette : prendre la couleur dans l'image du fond")).build();
+            let (b, s) = (button.clone(), state.clone());
+            pick.connect_clicked(move |p| {
+                let (dir, preview, blur) = {
+                    let s = s.borrow();
+                    (s.dir.clone(), s.preview.clone(), s.blur)
+                };
+                let parent = p.root().and_downcast::<gtk::Window>();
+                let b = b.clone();
+                crate::pipette::open(parent, &dir, preview, blur, move |c| b.set_rgba(&c));
+            });
             let r = adw::ActionRow::builder().title(glib::markup_escape_text(&title_or_key)).build();
+            r.add_suffix(&pick);
             r.add_suffix(&button);
             r.set_activatable_widget(Some(&button));
             r.upcast()

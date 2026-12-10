@@ -127,7 +127,9 @@ quelqu'un l'écrit proprement : les contributions sont les bienvenues.
 
 - Linux avec un pilote graphique Vulkan ou OpenGL (Mesa RADV, ANV, radeonsi, iris, NVIDIA).
 - **Wallpaper Engine sur Steam** pour les fonds du Workshop : le Workshop n'est ouvert qu'à ses
-  propriétaires, et les scènes utilisent les shaders livrés avec lui.
+  propriétaires, et les scènes utilisent les shaders livrés avec lui. Réglages → « Copier dans
+  Wallora » garde une copie de ces fichiers (environ 85 Mo) pour Wallora seul : Wallpaper Engine
+  peut ensuite être désinstallé.
 - GNOME 48–51 (avec l'extension) ou un compositeur Wayland avec layer-shell.
 
 ## Compiler

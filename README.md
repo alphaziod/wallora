@@ -123,7 +123,8 @@ cleanly: contributions are welcome.
 
 - Linux with a Vulkan or OpenGL GPU driver (Mesa RADV, ANV, radeonsi, iris, NVIDIA).
 - **Wallpaper Engine on Steam** for Workshop wallpapers: the Workshop is only open to its
-  owners, and scenes use the shaders shipped with it.
+  owners, and scenes use the shaders shipped with it. Settings → « Copy into Wallora » keeps
+  a copy of those files (about 85 MB) for Wallora alone: Wallpaper Engine can then be uninstalled.
 - GNOME 48–51 (with the extension) or a layer-shell Wayland compositor.
 
 ## Building

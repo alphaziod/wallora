@@ -312,6 +312,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     sound.add(&volume);
     page.add(&sound);
 
+    // --- Wallpaper Engine's files: scenes need them; a copy lets Wallpaper Engine go ---
+    page.add(&we_files_group());
+
     // --- the programs Wallora runs: only those this machine does not have ---
     let required = adw::PreferencesGroup::builder().title(tr("Programmes requis")).build();
     let missing: Vec<wallora_desktop::programs::Program> = wallora_desktop::programs::programs().into_iter().filter(|p| !p.found).collect();
@@ -472,6 +475,81 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         }
     });
     dialog.present(Some(parent));
+}
+
+/// Where Wallpaper Engine's files are found, and a button that copies them into Wallora so
+/// that Wallpaper Engine can be uninstalled from Steam (the copy is never made over a folder or
+/// a link already there).
+fn we_files_group() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("Fichiers de Wallpaper Engine"))
+        .description(tr("Les fonds « scène » utilisent ses shaders. Une fois copiés dans Wallora, Wallpaper Engine peut être désinstallé de Steam."))
+        .build();
+    let row = adw::ActionRow::builder().title(tr("Recherche…")).build();
+    let copy = gtk::Button::builder().label(tr("Copier dans Wallora")).valign(gtk::Align::Center).css_classes(["suggested-action"]).visible(false).build();
+    row.add_suffix(&copy);
+    group.add(&row);
+    we_files_refresh(&row, &copy, None);
+    let r = row.clone();
+    copy.connect_clicked(move |b| {
+        let Some(from) = wallora_library::we_assets() else { return };
+        b.set_sensitive(false);
+        b.set_label(&tr("Copie…"));
+        let (row, b) = (r.clone(), b.clone());
+        gtk::glib::spawn_future_local(async move {
+            let done = gtk::gio::spawn_blocking(move || wallora_library::copy_we_assets(&from, &wallora_library::wallora_assets()).map_err(|e| e.to_string())).await;
+            let error = match done {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e),
+                Err(_) => Some(tr("la copie s'est arrêtée")),
+            };
+            b.set_label(&tr("Copier dans Wallora"));
+            b.set_sensitive(true);
+            we_files_refresh(&row, &b, error);
+        });
+    });
+    group
+}
+
+/// Says where the files are (read off the main thread: the size walks the folder).
+fn we_files_refresh(row: &adw::ActionRow, copy: &gtk::Button, error: Option<String>) {
+    let (row, copy) = (row.clone(), copy.clone());
+    gtk::glib::spawn_future_local(async move {
+        let found = gtk::gio::spawn_blocking(|| {
+            let from = wallora_library::we_assets_from();
+            let size = from.as_ref().map(|f| wallora_library::folder_size(f.path())).unwrap_or(0);
+            let copy_there = std::fs::symlink_metadata(wallora_library::wallora_assets()).is_ok();
+            (from, size, copy_there)
+        })
+        .await;
+        let Ok((from, size, copy_there)) = found else { return };
+        let size = gtk::glib::format_size(size).to_string();
+        let esc = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+        use wallora_library::AssetsFrom;
+        let (title, subtitle, can_copy) = match &from {
+            None => (tr("Introuvables"), tr("Installe Wallpaper Engine dans Steam (avec Proton), puis reviens ici pour copier ses fichiers dans Wallora."), false),
+            Some(AssetsFrom::Wallora(p)) => {
+                let title = match std::fs::read_link(p) {
+                    Ok(target) => trf("Lien vers {0}", &[&target.display().to_string()]),
+                    Err(_) => tr("Copiés dans Wallora"),
+                };
+                (title, trf("{0} · Wallpaper Engine peut être désinstallé de Steam.", &[&size]), false)
+            }
+            Some(AssetsFrom::Steam(p) | AssetsFrom::Env(p)) if copy_there => {
+                (trf("Trouvés : {0}", &[&p.display().to_string()]), trf("{0} · Une copie existe déjà dans Wallora : Wallpaper Engine peut être désinstallé de Steam.", &[&size]), false)
+            }
+            Some(AssetsFrom::Steam(p) | AssetsFrom::Env(p)) => {
+                (trf("Trouvés : {0}", &[&p.display().to_string()]), trf("{0} · Copie-les dans Wallora pour pouvoir désinstaller Wallpaper Engine.", &[&size]), true)
+            }
+        };
+        row.set_title(&esc(&title));
+        let subtitle = match error {
+            Some(e) => trf("Copie impossible : {0}", &[&e]),
+            None => subtitle,
+        };
+        row.set_subtitle(&esc(&subtitle));
+        copy.set_visible(can_copy);
+    });
 }
 
 #[cfg(test)]

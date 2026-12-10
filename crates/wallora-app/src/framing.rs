@@ -62,7 +62,7 @@ type Fractions = [f32; 4];
 ///
 /// The same computation as GTK's `ContentFit::Contain`, so that the zone drawn on top sits
 /// exactly on the picture.
-fn shown_picture(area: (f64, f64), picture: (u32, u32)) -> Pixels {
+pub(crate) fn shown_picture(area: (f64, f64), picture: (u32, u32)) -> Pixels {
     let (w, h) = (area.0.max(1.0), area.1.max(1.0));
     let (pw, ph) = (picture.0.max(1) as f64, picture.1.max(1) as f64);
     let ratio = pw / ph;

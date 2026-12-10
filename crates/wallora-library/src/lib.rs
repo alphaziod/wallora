@@ -221,6 +221,98 @@ pub fn we_assets() -> Option<PathBuf> {
         .find(looks_right)
 }
 
+/// Where the Wallpaper Engine files Wallora uses come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetsFrom {
+    /// `WALLORA_ASSETS`.
+    Env(PathBuf),
+    /// The Wallpaper Engine install of a Steam library.
+    Steam(PathBuf),
+    /// Wallora's own copy (`~/.local/share/wallora/assets`): Wallpaper Engine may be uninstalled.
+    Wallora(PathBuf),
+}
+
+impl AssetsFrom {
+    pub fn path(&self) -> &Path {
+        match self {
+            AssetsFrom::Env(p) | AssetsFrom::Steam(p) | AssetsFrom::Wallora(p) => p,
+        }
+    }
+}
+
+/// Where [`we_assets`] finds the files, and from what.
+pub fn we_assets_from() -> Option<AssetsFrom> {
+    let path = we_assets()?;
+    Some(if std::env::var_os("WALLORA_ASSETS").is_some_and(|e| Path::new(&e) == path) {
+        AssetsFrom::Env(path)
+    } else if path == wallora_assets() {
+        AssetsFrom::Wallora(path)
+    } else {
+        AssetsFrom::Steam(path)
+    })
+}
+
+/// Wallora's own copy of Wallpaper Engine's `assets` folder.
+pub fn wallora_assets() -> PathBuf {
+    data_dir().join("assets")
+}
+
+/// Size in bytes of the files under `dir` (links followed).
+pub fn folder_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| {
+            let path = e.path();
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_dir() => folder_size(&path),
+                Ok(m) => m.len(),
+                Err(_) => 0,
+            }
+        })
+        .sum()
+}
+
+/// Copies Wallpaper Engine's `assets` folder `from` to `to` (Wallora's own copy), so that
+/// Wallpaper Engine can be uninstalled. Nothing already at `to` is ever touched (not even a
+/// link): the copy is made beside it, then renamed in one step, so a copy cut short leaves no
+/// half folder behind. Gives the bytes copied.
+pub fn copy_we_assets(from: &Path, to: &Path) -> std::io::Result<u64> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", to.display())));
+    }
+    if !from.join("shaders").is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} has no shaders folder", from.display())));
+    }
+    let partial = to.with_file_name("assets.partial");
+    if std::fs::symlink_metadata(&partial).is_ok() {
+        std::fs::remove_dir_all(&partial)?;
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let copied = copy_tree(from, &partial).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&partial);
+    })?;
+    std::fs::rename(&partial, to)?;
+    Ok(copied)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<u64> {
+    std::fs::create_dir(to)?;
+    let mut copied = 0;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if std::fs::metadata(&src)?.is_dir() {
+            copied += copy_tree(&src, &dst)?;
+        } else {
+            copied += std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(copied)
+}
+
 /// The folders scanned, with their source, in priority order.
 pub fn folders() -> Vec<(PathBuf, Source)> {
     let mut out: Vec<(PathBuf, Source)> = steam_libraries()
@@ -275,6 +367,38 @@ pub fn scan_test() -> Vec<Wallpaper> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wallpaper_engine_files_are_copied_whole_and_nothing_is_overwritten() {
+        let root = std::env::temp_dir().join(format!("wallora-assets-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let from = root.join("we/assets");
+        std::fs::create_dir_all(from.join("shaders/effects")).unwrap();
+        std::fs::write(from.join("shaders/a.frag"), b"aaaa").unwrap();
+        std::fs::write(from.join("shaders/effects/b.vert"), b"bb").unwrap();
+        std::fs::create_dir_all(from.join("materials")).unwrap();
+        std::fs::write(from.join("materials/m.json"), b"{}").unwrap();
+        let to = root.join("wallora/assets");
+
+        assert_eq!(super::copy_we_assets(&from, &to).unwrap(), 8);
+        assert_eq!(std::fs::read(to.join("shaders/effects/b.vert")).unwrap(), b"bb");
+        assert_eq!(super::folder_size(&to), 8);
+        assert!(!root.join("wallora/assets.partial").exists(), "no half copy left");
+
+        // A second copy never touches the first one, nor a link standing there.
+        std::fs::write(to.join("shaders/a.frag"), b"mine").unwrap();
+        assert!(super::copy_we_assets(&from, &to).is_err());
+        assert_eq!(std::fs::read(to.join("shaders/a.frag")).unwrap(), b"mine");
+        let link = root.join("linked/assets");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&from, &link).unwrap();
+        assert!(super::copy_we_assets(&from, &link).is_err());
+        assert_eq!(std::fs::read(from.join("shaders/a.frag")).unwrap(), b"aaaa", "the linked folder is untouched");
+
+        // A folder without shaders is not Wallpaper Engine's.
+        assert!(super::copy_we_assets(&root.join("we"), &root.join("other/assets")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
 
     fn samples() -> PathBuf {

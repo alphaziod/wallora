@@ -91,7 +91,7 @@ fn steps(f: &Found) -> Vec<Step> {
             id: "assets",
             title: tr("Wallpaper Engine"),
             done: f.we_assets,
-            detail: if f.we_assets { tr("Trouvé : les fonds « scène » peuvent être dessinés.") } else { tr("Introuvable : installe Wallpaper Engine dans Steam (avec Proton). Les fonds « scène » en ont besoin ; les vidéos et images marchent sans.") },
+            detail: if f.we_assets { tr("Trouvé : les fonds « scène » peuvent être dessinés.") } else { tr("Introuvable : installe Wallpaper Engine dans Steam (avec Proton). Les fonds « scène » en ont besoin ; les vidéos et images marchent sans. Ensuite, Réglages → « Copier dans Wallora » permet de le désinstaller.") },
         },
         Step {
             id: "account",

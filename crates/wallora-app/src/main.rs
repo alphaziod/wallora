@@ -25,6 +25,7 @@ mod accent;
 mod extension;
 mod favorites;
 mod onboarding;
+mod pipette;
 mod screens_page;
 mod settings;
 mod steam;
@@ -1526,7 +1527,7 @@ fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
     let reason = wallora_library::unsupported_reason(w);
     i.note.set_label(&reason.map(tr).unwrap_or_default());
     i.note.set_visible(reason.is_some());
-    props::fill(&i.props, w);
+    props::fill(&i.props, w, blur && w.is_mature());
 }
 
 #[cfg(test)]
