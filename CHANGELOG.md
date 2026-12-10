@@ -4,6 +4,33 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.11a] - 2026-12-10
+
+### Added
+
+- Updates from GitHub, in Settings → Wallora: the new version's notes, then download, checksum check and install in one click (AppImage); the version replaced is kept and one click goes back to it. Wallora can look for a new version at start (a banner says it; can be turned off).
+- Favourites: a star on every card and in the details, and a « Favourites » view.
+- Colour picker: a button beside every colour setting of a wallpaper takes a colour from its picture.
+- Settings → Wallpaper Engine files: says where they are found and copies them (about 85 MB) into Wallora, so that Wallpaper Engine can be uninstalled from Steam.
+
+### Changed
+
+- Lighter on the graphics card: effects are drawn at the size they are shown, render targets are reused, one submission per frame (a measured wallpaper: 10.6 ms -> 2.9 ms of GPU per frame).
+- Games come first: the wallpaper's GPU work runs at a low priority, and the other screens slow to 30 frames per second while any fullscreen window shows (with or without GameMode).
+
+### Fixed
+
+- Openbox, i3, Xfce (X11): the wallpaper rests while the X server turns the screens off (it kept drawing with the screens off).
+- A wallpaper follows a screen that is turned (landscape and portrait).
+- The player starts as soon as the display answers after a session change.
+- On a real X server, a game pauses the wallpaper only while it shows.
+
+### Known limits
+
+- 3D scenes cannot work 100 % yet.
+- No start without systemd yet (planned for the next version).
+- Updating from 0.01a: download this version by hand once; later updates come from the app.
+
 ## [0.01a] - 2026-12-09
 
 First public alpha, as an AppImage (`Wallora-x86_64.AppImage`, glibc 2.39+).
