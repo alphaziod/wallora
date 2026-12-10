@@ -4,6 +4,12 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.12a] - 2026-12-10
+
+### Changed
+
+- Updates moved from Settings to a button in the title bar, next to « reload the library »: a download arrow that lights up with « Mise à jour » when a new version is out. It opens the same menu (version, notes, install, restart, going back, look at start). The banner is gone.
+
 ## [0.11a] - 2026-12-10
 
 ### Added

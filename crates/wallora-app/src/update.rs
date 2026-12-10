@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// This version of Wallora, as its release is tagged (`v0.11a`).
-pub const VERSION: &str = "0.11a";
+/// This version of Wallora, as its release is tagged (`v0.12a`).
+pub const VERSION: &str = "0.12a";
 /// The page where every release can be downloaded by hand.
 pub const RELEASES_PAGE: &str = "https://github.com/alphaziod/wallora/releases";
 const API: &str = "https://api.github.com/repos/alphaziod/wallora/releases?per_page=20";
