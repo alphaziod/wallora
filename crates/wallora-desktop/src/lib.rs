@@ -237,6 +237,15 @@ impl X11Windows {
         self.whole_desktop
     }
 
+    /// The X server turned its screens off (DPMS standby, suspend or off): how Openbox, i3 or
+    /// Xfce put them to sleep, where GNOME's own setting is not there to say it. None when the
+    /// server has no DPMS.
+    pub fn screens_asleep(&self) -> Option<bool> {
+        use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
+        let info = self.conn.dpms_info().ok()?.reply().ok()?;
+        Some(dpms_asleep(info.state, info.power_level == DPMSMode::ON))
+    }
+
     /// A window's program names: its process (`_NET_WM_PID`) and its X11 class.
     fn names(&self, window: u32) -> Vec<String> {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
@@ -348,6 +357,24 @@ pub struct Playback {
 /// keep moving, and the game gets the rest of the GPU (a wallpaper at 60 i/s on the other
 /// screen took about 70 % of it and made osu! stutter).
 pub const GAME_FPS: f32 = 30.0;
+
+/// DPMS turned on (`enabled`) and the screens not at full power: they are off, nobody sees
+/// the wallpaper.
+fn dpms_asleep(enabled: bool, powered_on: bool) -> bool {
+    enabled && !powered_on
+}
+
+#[cfg(test)]
+mod dpms_tests {
+    use super::dpms_asleep;
+
+    #[test]
+    fn only_screens_turned_off_by_dpms_are_asleep() {
+        assert!(!dpms_asleep(true, true), "DPMS on, screens on: awake");
+        assert!(dpms_asleep(true, false), "DPMS on, screens in standby, suspend or off: asleep");
+        assert!(!dpms_asleep(false, true), "DPMS off: the screens never sleep through it");
+    }
+}
 
 /// The frame rate while a game shows: at most [`GAME_FPS`], never more than asked.
 pub fn game_rate(max_fps: f32, game_shown: bool) -> f32 {
@@ -556,7 +583,10 @@ impl Playback {
                         }
                     }
                 }
-                if bus.as_deref().and_then(gnome::screens_asleep) == Some(true) {
+                // GNOME says it; elsewhere the X server's DPMS does (the wallpaper kept drawing
+                // with the screens off under Openbox: fans running in an empty room).
+                let asleep = bus.as_deref().and_then(gnome::screens_asleep).or_else(|| x11.as_ref().and_then(X11Windows::screens_asleep));
+                if asleep == Some(true) {
                     reasons.push((None, settings.sleep, "screens asleep".into()));
                 }
                 if on_battery() {

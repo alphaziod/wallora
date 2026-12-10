@@ -23,6 +23,7 @@ mod report;
 mod screens;
 mod accent;
 mod extension;
+mod favorites;
 mod onboarding;
 mod screens_page;
 mod settings;
@@ -180,6 +181,8 @@ struct Ui {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum View {
     Library,
+    /// The wallpapers starred by the user (favorites.json), listed as « Favoris ».
+    Favorites,
     /// The test base (temporary: shown when `testlibrary` names one in config.json).
     Test,
     /// The wallpapers ticked « Il y a un souci » (bugs.json), listed as « À signaler ».
@@ -192,8 +195,8 @@ enum View {
 
 /// The library menu: the library, the test base when there is one, the user's collections, then
 /// the entry that creates one.
-fn menu_entries(test_count: usize, bug_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
-    let mut entries = vec![(View::Library, tr("Ma bibliothèque"))];
+fn menu_entries(test_count: usize, fav_count: usize, bug_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
+    let mut entries = vec![(View::Library, tr("Ma bibliothèque")), (View::Favorites, trf("Favoris ({0})", &[&fav_count.to_string()]))];
     if test_count > 0 {
         entries.push((View::Test, trf("Base de test ({0})", &[&test_count.to_string()])));
     }
@@ -437,6 +440,9 @@ struct Inspector {
     /// « Il y a un souci » ; `bug_busy`: the box is being set for the wallpaper shown, not by the user.
     bug: gtk::CheckButton,
     bug_busy: Rc<Cell<bool>>,
+    /// The star: the wallpaper shown is one of the favourites; `fav_busy` as `bug_busy`.
+    fav: gtk::ToggleButton,
+    fav_busy: Rc<Cell<bool>>,
     /// "Collections": the user's collections this wallpaper is in.
     shelf: gtk::MenuButton,
     shelf_box: gtk::Box,
@@ -683,7 +689,7 @@ fn build(app: &adw::Application) {
     let update_menu: Rc<dyn Fn()> = {
         let (ui, which, busy, rename, delete) = (ui.clone(), which.clone(), menu_busy.clone(), rename.clone(), delete.clone());
         Rc::new(move || {
-            let entries = menu_entries(test_count, bugs::load().len(), &collections::load());
+            let entries = menu_entries(test_count, favorites::load().len(), bugs::load().len(), &collections::load());
             let view = ui.borrow().view.clone();
             let labels: Vec<&str> = entries.iter().map(|(_, label)| label.as_str()).collect();
             let at = entries.iter().position(|(v, _)| *v == view).unwrap_or(0) as u32;
@@ -708,7 +714,13 @@ fn build(app: &adw::Application) {
     // Reads the library again and rebuilds the grid: at startup, on "refresh", when the menu picks
     // something else and when Settings changed what is shown. The wallpaper playing is selected,
     // else the first.
+    // The stars of the cards listed (by wallpaper id), and what a star does: set once the
+    // grid's helpers exist, below. `fav_busy`: a star is being set to follow the other one.
+    let stars: Rc<RefCell<HashMap<String, Vec<gtk::ToggleButton>>>> = Rc::default();
+    let on_star: Rc<RefCell<Option<StarFn>>> = Rc::default();
+    let fav_busy = inspector.fav_busy.clone();
     let reload: Rc<dyn Fn()> = {
+        let (stars, on_star, fav_busy) = (stars.clone(), on_star.clone(), fav_busy.clone());
         let (ui, flow, stack, empty, inspector, update_count, update_menu) = (ui.clone(), flow.clone(), stack.clone(), empty.clone(), inspector.clone(), update_count.clone(), update_menu.clone());
         let (report_all, listed) = (report_all.clone(), listed.clone());
         Rc::new(move || {
@@ -732,6 +744,13 @@ fn build(app: &adw::Application) {
                     available.extend(wallora_library::scan_test());
                     shelves.iter().find(|c| &c.name == name).map(|c| collections::members(c, available)).unwrap_or_default()
                 }
+                View::Favorites => {
+                    let starred = favorites::load();
+                    let mut all = wallora_library::scan();
+                    all.extend(wallora_library::scan_test());
+                    let mut seen = HashSet::new();
+                    all.into_iter().filter(|w| starred.contains(&w.id) && seen.insert(w.id.clone())).collect()
+                }
                 View::Bugs => {
                     let mut all = wallora_library::scan();
                     all.extend(wallora_library::scan_test());
@@ -744,8 +763,23 @@ fn build(app: &adw::Application) {
             let (library, hidden) = visible(all, content.show_mature);
             let blur = content.show_mature && content.blur_mature;
             flow.remove_all();
+            let starred = favorites::load();
+            stars.borrow_mut().clear();
             for w in &library {
-                flow.append(&card(w, blur && w.is_mature()));
+                let (widget, star) = card(w, blur && w.is_mature(), starred.contains(&w.id));
+                let (id, busy, on_star) = (w.id.clone(), fav_busy.clone(), on_star.clone());
+                star.connect_toggled(move |b| {
+                    star_icon(b);
+                    if busy.get() {
+                        return;
+                    }
+                    let f = on_star.borrow().clone();
+                    if let Some(f) = f {
+                        f(&id, b.is_active());
+                    }
+                });
+                stars.borrow_mut().entry(w.id.clone()).or_default().push(star);
+                flow.append(&widget);
             }
             // Reports are made from « À signaler » only.
             let bugs_view = view == View::Bugs;
@@ -758,6 +792,9 @@ fn build(app: &adw::Application) {
             } else if view == View::Bugs {
                 empty.set_title(&tr("Rien à signaler"));
                 empty.set_description(Some(&tr("Coche « Il y a un souci » dans le panneau de détails d'un fond qui s'affiche mal : il est rangé ici, prêt à être signalé. Décoche-le quand il est réparé.")));
+            } else if view == View::Favorites {
+                empty.set_title(&tr("Aucun favori"));
+                empty.set_description(Some(&tr("Clique sur l'étoile d'un fond pour le retrouver ici.")));
             } else if matches!(view, View::Collection(_)) {
                 empty.set_title(&tr("Collection vide"));
                 empty.set_description(Some(&tr("Dans « Ma bibliothèque », fais un clic droit sur un fond (ou le bouton « Collections » du panneau de détails) pour le ranger ici.")));
@@ -942,6 +979,42 @@ fn build(app: &adw::Application) {
                 refresh.set_visible(library);
             });
         }
+    }
+    {
+        // The star of a card and the one of the details panel: saved, the other one follows, and
+        // a wallpaper unstarred in « Favoris » leaves it.
+        let (ui2, stars, busy, fav, update_menu, reload) = (ui.clone(), stars.clone(), fav_busy.clone(), inspector.fav.clone(), update_menu.clone(), reload.clone());
+        let set_star: StarFn = Rc::new(move |id: &str, on: bool| {
+            let ui = &ui2;
+            favorites::set(id, on);
+            busy.set(true);
+            for b in stars.borrow().get(id).into_iter().flatten() {
+                b.set_active(on);
+            }
+            let shown = { let ui = ui.borrow(); ui.selected.and_then(|i| ui.library.get(i)).map(|w| w.id.clone()) };
+            if shown.as_deref() == Some(id) {
+                fav.set_active(on);
+            }
+            busy.set(false);
+            if !on && ui.borrow().view == View::Favorites {
+                let reload = reload.clone();
+                glib::idle_add_local_once(move || reload());
+            } else {
+                update_menu();
+            }
+        });
+        *on_star.borrow_mut() = Some(set_star.clone());
+        let (ui, busy) = (ui.clone(), fav_busy.clone());
+        inspector.fav.connect_toggled(move |b| {
+            star_icon(b);
+            if busy.get() {
+                return;
+            }
+            let shown = { let ui = ui.borrow(); ui.selected.and_then(|i| ui.library.get(i)).map(|w| w.id.clone()) };
+            if let Some(id) = shown {
+                set_star(&id, b.is_active());
+            }
+        });
     }
     {
         // « Il y a un souci » : ticked or unticked for the wallpaper shown (its folder name is its id).
@@ -1289,7 +1362,22 @@ fn meta_line(w: &Wallpaper) -> String {
 }
 
 /// A wallpaper's card in the grid; `blur`: with a blurred preview.
-fn card(w: &Wallpaper, blur: bool) -> gtk::Widget {
+/// What a star does when it is ticked or unticked: the wallpaper id, and starred or not.
+type StarFn = Rc<dyn Fn(&str, bool)>;
+
+/// The star's picture follows whether it is ticked.
+fn star_icon(b: &gtk::ToggleButton) {
+    b.set_icon_name(if b.is_active() { "starred-symbolic" } else { "non-starred-symbolic" });
+}
+
+/// A star to tick: the wallpaper is one of the favourites.
+fn star_button(starred: bool) -> gtk::ToggleButton {
+    let b = gtk::ToggleButton::builder().active(starred).tooltip_text(tr("Favori")).css_classes(["flat", "circular", "wallora-star"]).valign(gtk::Align::Center).build();
+    star_icon(&b);
+    b
+}
+
+fn card(w: &Wallpaper, blur: bool, starred: bool) -> (gtk::Widget, gtk::ToggleButton) {
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Cover)
         .width_request(CARD_W)
@@ -1312,15 +1400,19 @@ fn card(w: &Wallpaper, blur: bool) -> gtk::Widget {
         .xalign(0.0)
         .css_classes(["dim-label", "caption"])
         .build();
+    let star = star_button(starred);
+    let head = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(2).build();
+    head.append(&title);
+    head.append(&star);
     let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["wallora-card"]).build();
     b.append(&picture);
-    b.append(&title);
+    b.append(&head);
     b.append(&meta);
     if !w.kind.supported() {
         b.set_opacity(0.55);
     }
     // Fixed card width: without the clamp, the preview's own size makes the grid two columns wide.
-    adw::Clamp::builder().maximum_size(CARD_W + 12).tightening_threshold(CARD_W + 12).child(&b).build().upcast()
+    (adw::Clamp::builder().maximum_size(CARD_W + 12).tightening_threshold(CARD_W + 12).child(&b).build().upcast(), star)
 }
 
 fn inspector() -> Inspector {
@@ -1336,6 +1428,8 @@ fn inspector() -> Inspector {
         shelf_box,
         bug: gtk::CheckButton::builder().label(tr("Il y a un souci")).tooltip_text(tr("Ce fond s'affiche mal : il est rangé dans « À signaler », en haut de la bibliothèque")).build(),
         bug_busy: Rc::default(),
+        fav: star_button(false),
+        fav_busy: Rc::default(),
         picture: gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .height_request(200)
@@ -1377,7 +1471,11 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
         .margin_end(12)
         .build();
     b.append(&i.picture);
-    b.append(&i.title);
+    let head = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).build();
+    i.title.set_hexpand(true);
+    head.append(&i.title);
+    head.append(&i.fav);
+    b.append(&head);
     b.append(&i.copy);
     b.append(&i.meta);
     b.append(&i.tags);
@@ -1402,6 +1500,7 @@ fn clear(i: &Inspector) {
     i.apply.set_sensitive(false);
     i.steam.set_visible(false);
     i.shelf.set_sensitive(false);
+    i.fav.set_sensitive(false);
     while let Some(c) = i.props.first_child() {
         i.props.remove(&c);
     }
@@ -1417,6 +1516,10 @@ fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
     i.bug_busy.set(true);
     i.bug.set_active(bugs::load().contains(&w.id));
     i.bug_busy.set(false);
+    i.fav_busy.set(true);
+    i.fav.set_active(favorites::load().contains(&w.id));
+    i.fav_busy.set(false);
+    i.fav.set_sensitive(true);
     let ok = w.kind.supported();
     i.shelf.set_sensitive(true);
     i.apply.set_sensitive(ok);
@@ -1482,13 +1585,14 @@ mod tests {
     #[test]
     fn library_menu() {
         let shelves = [collections::Collection { name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
-        let entries = menu_entries(200, 3, &shelves);
+        let entries = menu_entries(200, 5, 3, &shelves);
         let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels, ["Ma bibliothèque", "Base de test (200)", "À signaler (3)", "Calme (2)", "Nouvelle collection…"]);
-        assert_eq!(entries[3].0, View::Collection("Calme".into()));
+        assert_eq!(labels, ["Ma bibliothèque", "Favoris (5)", "Base de test (200)", "À signaler (3)", "Calme (2)", "Nouvelle collection…"]);
+        assert_eq!(entries[1].0, View::Favorites);
+        assert_eq!(entries[4].0, View::Collection("Calme".into()));
         // No test base: its entry is gone, and creating a collection stays last.
-        let entries = menu_entries(0, 0, &[]);
-        assert_eq!(entries.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(), [View::Library, View::Bugs, View::New]);
+        let entries = menu_entries(0, 0, 0, &[]);
+        assert_eq!(entries.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(), [View::Library, View::Favorites, View::Bugs, View::New]);
     }
 
     #[test]
