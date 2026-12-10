@@ -176,7 +176,23 @@ fn row(key: &str, p: &Property, state: &Rc<RefCell<State>>) -> Option<gtk::Widge
         "color" => {
             let dialog = gtk::ColorDialog::builder().with_alpha(false).build();
             let button = gtk::ColorDialogButton::new(Some(dialog));
-            button.set_rgba(&parse_color(&current));
+            // The theme colour left at the wallpaper's own value: the desktop gets the colour
+            // `accent` reads (from the preview when the author left it black), and the button
+            // shows that one, not the black of `project.json`. Set before the signal: nothing
+            // is saved until the user chooses.
+            let shown = {
+                let s = state.borrow();
+                (key == "schemecolor" && s.defaults.get(&key) == Some(&current))
+                    .then(|| crate::accent::scheme_color(&s.dir, &s.id))
+                    .flatten()
+            };
+            match shown {
+                Some([r, g, b]) => {
+                    button.set_rgba(&gdk::RGBA::new(r, g, b, 1.0));
+                    button.set_tooltip_text(Some(&tr("La couleur que le bureau prend de ce fond")));
+                }
+                None => button.set_rgba(&parse_color(&current)),
+            }
             button.set_valign(gtk::Align::Center);
             button.connect_rgba_notify(move |b| {
                 let c = b.rgba();
