@@ -344,7 +344,7 @@ pub struct Playback {
     game: Arc<AtomicBool>,
 }
 
-/// Frames per second of the screens a game leaves visible while it is shown fullscreen: they
+/// Frames per second of the screens a fullscreen window (a game) leaves visible: they
 /// keep moving, and the game gets the rest of the GPU (a wallpaper at 60 i/s on the other
 /// screen took about 70 % of it and made osu! stutter).
 pub const GAME_FPS: f32 = 30.0;
@@ -573,14 +573,15 @@ impl Playback {
                     }
                     last_why = why;
                 }
-                // A GameMode game shows fullscreen: the screens it leaves visible slow down
-                // instead of stopping (minimized or left with Alt+Tab, it no longer shows).
-                let game_shown = game_running && (fullscreen_shown || !windows_seen);
+                // A fullscreen window shows (a game, with or without GameMode, or a video): the
+                // screens it leaves visible slow down instead of stopping. Minimized or left with
+                // Alt+Tab, it no longer shows. Without the windows, GameMode alone says it.
+                let game_shown = if windows_seen { fullscreen_shown } else { game_running };
                 if out_game.swap(game_shown, Ordering::Relaxed) != game_shown {
                     if game_shown {
-                        println!("game shown: visible screens at {GAME_FPS} fps at most");
+                        println!("fullscreen window shown: other screens at {GAME_FPS} fps at most");
                     } else {
-                        println!("game no longer shown: full frame rate");
+                        println!("no fullscreen window shown: full frame rate");
                     }
                 }
                 out_any.store(now.iter().any(|&p| p), Ordering::Relaxed);

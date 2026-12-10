@@ -195,6 +195,53 @@ impl Target {
     }
 }
 
+/// A device whose work the GPU runs after everyone else's (Vulkan global priority LOW): a
+/// wallpaper must never make a game wait (osu! showed 999 frames a second with the wallpaper
+/// frozen, 947 with it drawing at 30 fps on the other screen). None when the driver does not
+/// offer it, or with WALLORA_NORMAL_PRIORITY: the usual device is made then.
+fn low_priority_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
+    if std::env::var_os("WALLORA_NORMAL_PRIORITY").is_some() {
+        return None;
+    }
+    let open = {
+        // SAFETY: the guard keeps the adapter alive; it is let go before the device is made.
+        let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let instance = hal.shared_instance().raw_instance();
+        // SAFETY: the physical device belongs to this instance.
+        let extensions = unsafe { instance.enumerate_device_extension_properties(hal.raw_physical_device()) }.ok()?;
+        let has = |name: &std::ffi::CStr| extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(name));
+        let name: &'static std::ffi::CStr = if has(ash::khr::global_priority::NAME) {
+            ash::khr::global_priority::NAME
+        } else if has(ash::ext::global_priority::NAME) {
+            ash::ext::global_priority::NAME
+        } else {
+            return None;
+        };
+        let mut priority = ash::vk::DeviceQueueGlobalPriorityCreateInfoKHR::default().global_priority(ash::vk::QueueGlobalPriorityKHR::LOW);
+        let priority = &mut priority;
+        // SAFETY: an extension the device offers is added and nothing is removed; the priority
+        // struct outlives the call.
+        unsafe {
+            hal.open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(move |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
+                    args.extensions.push(name);
+                    if let Some(queue) = args.queue_create_infos.first_mut() {
+                        *queue = queue.push_next(priority);
+                    }
+                })),
+            )
+        }
+        .ok()?
+    };
+    // SAFETY: the device was opened from this adapter with the descriptor's features and limits.
+    let pair = unsafe { adapter.create_device_from_hal(open, desc) }.ok()?;
+    println!("GPU priority: low (games go first)");
+    Some(pair)
+}
+
 /// The start of [`Gpu::with_instance`]'s error when no graphics device was found at all.
 pub const NO_ADAPTER: &str = "no graphics adapter";
 
@@ -213,13 +260,16 @@ impl Gpu {
         }))
         .map_err(|e| format!("{NO_ADAPTER}: {e}"))?;
         let limits = adapter.limits();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let desc = wgpu::DeviceDescriptor {
             label: Some("wallora"),
             required_limits: limits.clone(),
             required_features: adapter.features() & crate::timing::FEATURES,
             ..Default::default()
-        }))
-        .map_err(|e| e.to_string())?;
+        };
+        let (device, queue) = match low_priority_device(&adapter, &desc) {
+            Some(pair) => pair,
+            None => pollster::block_on(adapter.request_device(&desc)).map_err(|e| e.to_string())?,
+        };
         Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default(), yuv: Default::default(), batch: Default::default() })
     }
 
@@ -2084,6 +2134,11 @@ impl<'a> Renderer<'a> {
             }
             let t = std::time::Instant::now();
             self.frame.draw_layer(q, target);
+            // A layer with effects is sent at once: the GPU runs the work of other programs
+            // (a game) between two of ours, instead of waiting for a whole frame of ours.
+            if !q.effects.is_empty() {
+                gpu.flush();
+            }
             if self.profile {
                 let cpu = t.elapsed().as_secs_f64() * 1000.0;
                 gpu.flush();

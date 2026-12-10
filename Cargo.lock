@@ -3421,6 +3421,7 @@ name = "wallora-render"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "ash",
  "bytemuck",
  "image",
  "naga",
