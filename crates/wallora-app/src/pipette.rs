@@ -58,37 +58,68 @@ pub fn open(parent: Option<gtk::Window>, wallpaper: &Path, preview: Option<PathB
     window.add_controller(keys);
     window.present();
 
-    let wallpaper = wallpaper.to_path_buf();
+    // The picture, once loaded, and a click made before it was there: it is not lost, the
+    // colour is taken as soon as the picture shows.
+    type Loaded = Rc<std::cell::RefCell<Option<(Rc<image::RgbaImage>, (u32, u32))>>>;
+    let loaded: Loaded = Rc::default();
+    let pending = Rc::new(std::cell::Cell::new(None::<(f64, f64)>));
     let on_pick = Rc::new(on_pick);
+    // The colour is taken on the press itself, not on the release: a release that never comes
+    // (a pen lifted aside, the window manager taking the click to focus) cannot lose it.
+    let pick = {
+        let (loaded, picture, window, on_pick) = (loaded.clone(), picture.clone(), window.clone(), on_pick.clone());
+        Rc::new(move |x: f64, y: f64| -> bool {
+            let Some((image, size)) = loaded.borrow().clone() else { return false };
+            let Some([r, g, b]) = colour_at(&image, size, (picture.width() as f64, picture.height() as f64), (x, y)) else { return false };
+            on_pick(gdk::RGBA::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0));
+            // Closed once the press is handled: its release does not reach the window below.
+            let w = window.clone();
+            glib::idle_add_local_once(move || w.close());
+            true
+        })
+    };
+
+    let motion = gtk::EventControllerMotion::new();
+    let (l, pic, sw, lbl, sh) = (loaded.clone(), picture.clone(), swatch.clone(), hex.clone(), shown.clone());
+    motion.connect_motion(move |_, x, y| {
+        let Some((image, size)) = l.borrow().clone() else { return };
+        let colour = colour_at(&image, size, (pic.width() as f64, pic.height() as f64), (x, y));
+        sh.set(colour);
+        lbl.set_label(&colour.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or_default());
+        sw.queue_draw();
+    });
+    picture.add_controller(motion);
+
+    let click = gtk::GestureClick::new();
+    let (p, l, pend, h) = (pick.clone(), loaded.clone(), pending.clone(), hint.clone());
+    click.connect_pressed(move |_, _, x, y| {
+        if l.borrow().is_none() {
+            pend.set(Some((x, y)));
+            h.set_label(&tr("Chargement de l'image…"));
+            return;
+        }
+        p(x, y);
+    });
+    picture.add_controller(click);
+
+    let wallpaper = wallpaper.to_path_buf();
     glib::spawn_future_local(async move {
-        let loaded = gio::spawn_blocking(move || load(&wallpaper, preview.as_deref(), blur)).await.ok().flatten();
-        let Some(image) = loaded else {
+        let decoded = gio::spawn_blocking(move || load(&wallpaper, preview.as_deref(), blur)).await.ok().flatten();
+        let Some(image) = decoded else {
             hint.set_label(&tr("Aperçu indisponible"));
             return;
         };
         hint.set_label(&tr("Clique sur l'image pour prendre sa couleur. Échap pour annuler."));
         let size = image.dimensions();
         picture.set_paintable(Some(&texture(&image)));
-        let image = Rc::new(image);
-
-        let motion = gtk::EventControllerMotion::new();
-        let (img, pic, sw, lbl, sh) = (image.clone(), picture.clone(), swatch.clone(), hex.clone(), shown.clone());
-        motion.connect_motion(move |_, x, y| {
-            let colour = colour_at(&img, size, (pic.width() as f64, pic.height() as f64), (x, y));
-            sh.set(colour);
-            lbl.set_label(&colour.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or_default());
-            sw.queue_draw();
-        });
-        picture.add_controller(motion);
-
-        let click = gtk::GestureClick::new();
-        let (pic, win) = (picture.clone(), window.clone());
-        click.connect_released(move |_, _, x, y| {
-            let Some([r, g, b]) = colour_at(&image, size, (pic.width() as f64, pic.height() as f64), (x, y)) else { return };
-            on_pick(gdk::RGBA::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0));
-            win.close();
-        });
-        picture.add_controller(click);
+        *loaded.borrow_mut() = Some((Rc::new(image), size));
+        if let Some((x, y)) = pending.take() {
+            // The picture's place is known once it has been laid out.
+            let pick = pick.clone();
+            glib::idle_add_local_once(move || {
+                pick(x, y);
+            });
+        }
     });
 }
 
