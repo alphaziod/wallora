@@ -167,6 +167,10 @@ Sur un fond horizontal, **Cadrage vertical…** permet de préparer une zone por
 | niri | Wayland | `wallora-wayland` (layer-shell) |
 | Openbox | X11 | `wallora-view --desktop` |
 
+KDE Plasma, Hyprland et Sway utilisent le même lecteur layer-shell que niri mais n'ont pas été
+testés. La pause n'y voit que les fenêtres X11 et GameMode, et le changement selon l'appli active
+n'y marche pas encore. Sous Hyprland, la page Raccourcis donne des lignes à copier dans `hyprland.conf`.
+
 Carte graphique utilisée pour ces tests : **AMD Radeon RX 9060 XT** (Mesa RADV pour Vulkan,
 radeonsi pour OpenGL). Les autres cartes et pilotes (Intel, NVIDIA) n'ont pas encore été testés :
 les retours sont les bienvenus.

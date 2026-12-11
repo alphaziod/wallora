@@ -163,6 +163,10 @@ Use **Vertical framing…** on a horizontal wallpaper to save a portrait crop be
 | niri | Wayland | `wallora-wayland` (layer-shell) |
 | Openbox | X11 | `wallora-view --desktop` |
 
+KDE Plasma, Hyprland and Sway use the same layer-shell player as niri but have not been tested.
+There, pausing only sees X11 windows and GameMode, and switching by foreground app is not
+available yet. Under Hyprland, the Shortcuts page gives lines to copy into `hyprland.conf`.
+
 Graphics card used for these tests: **AMD Radeon RX 9060 XT** (Mesa RADV for Vulkan, radeonsi
 for OpenGL). Other cards and drivers (Intel, NVIDIA) have not been tested yet: reports are
 welcome.

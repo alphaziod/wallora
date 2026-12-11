@@ -655,6 +655,7 @@
   "Tous les écrans": "Every screen",
   "Toute la bibliothèque (tout public)": "The whole library (for everyone)",
   "niri ne laisse pas une appli prendre des touches : copie ces lignes dans le bloc binds { } de ~/.config/niri/config.kdl.": "niri does not let an app take keys: copy these lines into the binds { } block of ~/.config/niri/config.kdl.",
+  "Hyprland ne laisse pas une appli prendre des touches : copie ces lignes dans ~/.config/hypr/hyprland.conf.": "Hyprland does not let an app take keys: copy these lines into ~/.config/hypr/hyprland.conf.",
   "Écran {0} — {1}": "Screen {0} — {1}",
   "Écrans débranchés": "Unplugged screens",
   "Ouvrir Wallora": "Open Wallora",

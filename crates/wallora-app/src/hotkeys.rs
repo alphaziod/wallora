@@ -701,6 +701,22 @@ pub fn niri_line(binding: &Binding) -> Option<String> {
     Some(format!("{keys} {{ spawn {}; }}", quoted.join(" ")))
 }
 
+/// The line for `hyprland.conf` that runs `binding`: `bind = SUPER ALT, R, exec, <command>`.
+/// Hyprland hands what follows `exec,` to the shell, so the shell-quoted command is used.
+pub fn hyprland_line(binding: &Binding) -> Option<String> {
+    let (mods, key) = hyprland_keys(&binding.accel)?;
+    Some(format!("bind = {mods}, {key}, exec, {}", command(binding)?))
+}
+
+/// `<Super><Alt>r` as Hyprland writes it: (`SUPER ALT`, `R`).
+fn hyprland_keys(accel: &str) -> Option<(String, String)> {
+    let keys = niri_keys(accel)?;
+    let mut parts: Vec<&str> = keys.split('+').collect();
+    let key = parts.pop()?.to_owned();
+    let mods: Vec<&str> = parts.iter().map(|m| match *m { "Mod" => "SUPER", "Ctrl" => "CTRL", "Alt" => "ALT", _ => "SHIFT" }).collect();
+    Some((mods.join(" "), key))
+}
+
 /// `<Super><Alt>r` as niri writes it: `Mod+Alt+R`.
 fn niri_keys(accel: &str) -> Option<String> {
     let (mut mods, mut rest) = (Vec::new(), accel);
@@ -836,6 +852,13 @@ mod tests {
         assert!(command(&r).unwrap().ends_with("' '--action' 'random' '--screen' 'DP-1'"));
         r.collection = Some("Mes \"fonds\"".into());
         assert!(niri_line(&r).unwrap().starts_with("Mod+R { spawn \""));
+        assert_eq!(hyprland_keys("<Super><Alt>r"), Some(("SUPER ALT".into(), "R".into())));
+        assert_eq!(hyprland_keys("<Control><Shift>F5"), Some(("CTRL SHIFT".into(), "F5".into())));
+        assert_eq!(hyprland_keys("r"), Some(("".into(), "R".into())));
+        assert_eq!(hyprland_keys("<Super>"), None);
+        let line = hyprland_line(&r).unwrap();
+        assert!(line.starts_with("bind = SUPER, R, exec, '"), "{line}");
+        assert!(line.ends_with(&command(&r).unwrap()));
     }
 
     #[test]

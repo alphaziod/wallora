@@ -320,15 +320,20 @@ impl Page {
             return group;
         }
         let niri = std::env::var_os("NIRI_SOCKET").is_some();
+        let hyprland = !niri && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
         let config = self.config.borrow();
         let with_keys: Vec<&Binding> = config.bindings.iter().filter(|b| !b.accel.is_empty()).collect();
         let text: Vec<String> = if niri {
             with_keys.iter().filter_map(|b| hotkeys::niri_line(b)).collect()
+        } else if hyprland {
+            with_keys.iter().filter_map(|b| hotkeys::hyprland_line(b)).collect()
         } else {
             with_keys.iter().filter_map(|b| Some(format!("{}  →  {}", b.accel, hotkeys::command(b)?))).collect()
         };
         group.set_description(Some(&if niri {
             tr("niri ne laisse pas une appli prendre des touches : copie ces lignes dans le bloc binds { } de ~/.config/niri/config.kdl.")
+        } else if hyprland {
+            tr("Hyprland ne laisse pas une appli prendre des touches : copie ces lignes dans ~/.config/hypr/hyprland.conf.")
         } else {
             tr("Ce bureau ne prend pas les raccourcis de Wallora tout seul : associe ces commandes aux touches dans ses réglages.")
         }));
