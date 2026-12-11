@@ -718,5 +718,7 @@
   "Choix automatique dans la collection": "Automatic choice from the collection",
   "Fond indisponible. Choisis un autre fond.": "Wallpaper unavailable. Choose another wallpaper.",
   "Basculer": "Toggle",
-  "Désactive d’abord le mode présentable sur les écrans concernés.": "Turn off presentable mode on the affected screens first."
+  "Désactive d’abord le mode présentable sur les écrans concernés.": "Turn off presentable mode on the affected screens first.",
+  "Toutes les orientations": "All orientations",
+  "Paysage": "Landscape"
 }

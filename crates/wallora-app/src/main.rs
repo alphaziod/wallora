@@ -46,7 +46,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use crate::i18n::{tr, trf};
-use wallora_library::{Source, Wallpaper};
+use wallora_library::{Shape, Source, Wallpaper};
 
 const APP_ID: &str = "io.github.wallora.Wallora";
 const CARD_W: i32 = 228;
@@ -213,6 +213,7 @@ struct Ui {
     changes: HashMap<String, bool>,
     selected: Option<usize>,
     search: String,
+    orientation: OrientationFilter,
     /// What the grid lists: the library, the test base, or one of the user's collections.
     view: View,
     /// The entries of the library menu, in its order.
@@ -460,6 +461,27 @@ fn matches(w: &Wallpaper, q: &str) -> bool {
     q.is_empty() || w.title.to_lowercase().contains(q) || w.tags.iter().any(|t| t.to_lowercase().contains(q)) || w.id.contains(q)
 }
 
+#[derive(Default)]
+struct OrientationFilter {
+    selected: Option<Shape>,
+    cache: HashMap<PathBuf, Option<Shape>>,
+    revision: usize,
+    scanning: bool,
+}
+
+impl OrientationFilter {
+    fn accepts(&self, w: &Wallpaper, query: &str) -> bool {
+        matches(w, query) && self.selected.is_none_or(|shape| self.cache.get(&w.dir) == Some(&Some(shape)))
+    }
+}
+
+fn orientation(w: &Wallpaper) -> Option<Shape> {
+    wallora_library::inspect_shape(w).1.or_else(|| {
+        let (width, height) = image::image_dimensions(w.preview.as_ref()?).ok()?;
+        Shape::from_size(width.into(), height.into())
+    })
+}
+
 const EMPTY_TITLE: &str = "Aucun fond trouvé";
 const EMPTY_TEXT: &str = "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. \
                           Abonne-toi à des fonds sur le Workshop, ou ajoute-les ici bientôt.";
@@ -506,7 +528,7 @@ fn build(app: &adw::Application) {
         window.present();
         return;
     }
-    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), view: View::Library, menu: Vec::new() }));
+    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -563,6 +585,8 @@ fn build(app: &adw::Application) {
     search_row.append(&report_all);
     // The wallpapers shown in « À signaler » (folder, title), for « Créer le rapport ».
     let listed: Rc<RefCell<Vec<(PathBuf, String)>>> = Rc::default();
+    let shape = gtk::DropDown::from_strings(&[&tr("Toutes les orientations"), &tr("Portrait"), &tr("Paysage")]);
+    search_row.append(&shape);
     search_row.append(&search);
     search_row.append(&count);
 
@@ -704,7 +728,7 @@ fn build(app: &adw::Application) {
         move || {
             let ui = ui.borrow();
             let total = ui.library.len();
-            let shown = ui.library.iter().filter(|w| matches(w, &ui.search)).count();
+            let shown = ui.library.iter().filter(|w| ui.orientation.accepts(w, &ui.search)).count();
             let fonds = tr(if total == 1 { "fond" } else { "fonds" });
             let mut text = if shown == total { trf("{0} {1}", &[&total.to_string(), &fonds]) } else { trf("{0} / {1} {2}", &[&shown.to_string(), &total.to_string(), &fonds]) };
             if ui.hidden > 0 {
@@ -721,17 +745,7 @@ fn build(app: &adw::Application) {
         let ui = ui.clone();
         flow.set_filter_func(move |child| {
             let ui = ui.borrow();
-            ui.library.get(child.index() as usize).is_none_or(|w| matches(w, &ui.search))
-        });
-    }
-    {
-        let ui = ui.clone();
-        let flow = flow.clone();
-        let update_count = update_count.clone();
-        search.connect_search_changed(move |s| {
-            ui.borrow_mut().search = s.text().to_lowercase();
-            flow.invalidate_filter();
-            update_count();
+            ui.library.get(child.index() as usize).is_none_or(|w| ui.orientation.accepts(w, &ui.search))
         });
     }
     {
@@ -746,6 +760,88 @@ fn build(app: &adw::Application) {
                 show(&inspector, w, ui.blur && w.is_mature());
                 show_steam(&inspector, subscription(&ui, w));
             }
+        });
+    }
+
+    // Only probe the media on demand. Share one scan between both orientations and
+    // discard results from a previous library if the user reloads mid-scan.
+    let filter_grid: Rc<dyn Fn()> = {
+        let (ui, flow, update_count, inspector) = (ui.clone(), flow.clone(), update_count.clone(), inspector.clone());
+        Rc::new(move || {
+            flow.invalidate_filter();
+            update_count();
+            let next = {
+                let ui = ui.borrow();
+                let visible = |w: &Wallpaper| ui.orientation.accepts(w, &ui.search);
+                if ui.selected.and_then(|i| ui.library.get(i)).is_some_and(visible) {
+                    return;
+                }
+                ui.library.iter().position(visible)
+            };
+            if let Some(child) = next.and_then(|i| flow.child_at_index(i as i32)) {
+                flow.select_child(&child);
+            } else {
+                flow.unselect_all();
+                ui.borrow_mut().selected = None;
+                clear(&inspector);
+            }
+        })
+    };
+    {
+        let (ui, filter_grid) = (ui.clone(), filter_grid.clone());
+        search.connect_search_changed(move |s| {
+            ui.borrow_mut().search = s.text().to_lowercase();
+            filter_grid();
+        });
+    }
+    let scan_shapes: Rc<dyn Fn()> = {
+        let (ui, filter_grid) = (ui.clone(), filter_grid.clone());
+        Rc::new(move || {
+            filter_grid();
+            let mut state = ui.borrow_mut();
+            if state.orientation.selected.is_none() || state.orientation.scanning {
+                return;
+            }
+            let missing: Vec<_> = state.library.iter().filter(|w| !state.orientation.cache.contains_key(&w.dir)).cloned().collect();
+            if missing.is_empty() {
+                return;
+            }
+            state.orientation.scanning = true;
+            let revision = state.orientation.revision;
+            let (ui, filter_grid) = (ui.clone(), filter_grid.clone());
+            glib::spawn_future_local(async move {
+                let mut pending = missing.into_iter();
+                loop {
+                    let batch: Vec<_> = pending.by_ref().take(16).collect();
+                    if batch.is_empty() || ui.borrow().orientation.selected.is_none() {
+                        break;
+                    }
+                    let result = gio::spawn_blocking(move || batch.into_iter().map(|w| {
+                        let shape = orientation(&w);
+                        (w.dir, shape)
+                    }).collect::<Vec<_>>()).await;
+                    if ui.borrow().orientation.revision != revision {
+                        return;
+                    }
+                    let Ok(entries) = result else { break };
+                    ui.borrow_mut().orientation.cache.extend(entries);
+                    filter_grid();
+                }
+                if ui.borrow().orientation.revision == revision {
+                    ui.borrow_mut().orientation.scanning = false;
+                }
+            });
+        })
+    };
+    {
+        let (ui, scan_shapes) = (ui.clone(), scan_shapes.clone());
+        shape.connect_selected_notify(move |s| {
+            ui.borrow_mut().orientation.selected = match s.selected() {
+                1 => Some(Shape::Portrait),
+                2 => Some(Shape::Landscape),
+                _ => None,
+            };
+            scan_shapes();
         });
     }
 
@@ -882,6 +978,9 @@ fn build(app: &adw::Application) {
                 }
                 ui.subscribed = subscribed;
                 ui.library = library;
+                ui.orientation.cache.clear();
+                ui.orientation.revision += 1;
+                ui.orientation.scanning = false;
                 ui.hidden = hidden;
                 ui.blur = blur;
                 ui.selected = None;
@@ -892,6 +991,7 @@ fn build(app: &adw::Application) {
                 Some(child) => flow.select_child(&child),
                 None => clear(&inspector),
             }
+            scan_shapes();
         })
     };
     let shelf = Shelf { ui: ui.clone(), bar: bar.clone(), window: window.clone(), update_menu: update_menu.clone(), reload: reload.clone() };
@@ -1701,7 +1801,7 @@ mod tests {
 
     #[test]
     fn subscription_state_and_outcome() {
-        let mut ui = Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), view: View::Library, menu: Vec::new() };
+        let mut ui = Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() };
         assert_eq!(subscription(&ui, &wallpaper("42", Rating::Everyone)), Some(true));
         assert_eq!(subscription(&ui, &wallpaper("43", Rating::Everyone)), Some(false));
         // A local folder that is not a Workshop number has no Steam line at all.
@@ -1715,6 +1815,31 @@ mod tests {
         let (changed, text) = subscription_outcome("T", true, &Err(steam::Failure::NoSteam));
         assert!(!changed && text.contains("lance Steam"), "{text}");
         assert!(!subscription_outcome("T", true, &Ok(String::new())).0);
+    }
+
+    #[test]
+    fn orientation_uses_real_size_before_preview_and_combines_with_search() {
+        let root = std::env::temp_dir().join(format!("wallora-shape-filter-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut w = wallpaper("42", Rating::Everyone);
+        w.dir = root.clone();
+        w.preview = Some(root.join("preview.png"));
+        image::RgbImage::new(60, 30).save(w.preview.as_ref().unwrap()).unwrap();
+        assert_eq!(orientation(&w), Some(Shape::Landscape));
+        std::fs::write(root.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":600,"height":1200}}}"#).unwrap();
+        assert_eq!(orientation(&w), Some(Shape::Portrait));
+        let mut filter = OrientationFilter { selected: Some(Shape::Portrait), ..Default::default() };
+        filter.cache.insert(root.clone(), orientation(&w));
+        std::fs::write(root.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":600,"height":600}}}"#).unwrap();
+        assert!(filter.accepts(&w, "42"));
+        assert!(!filter.accepts(&w, "unrelated"));
+        filter.cache.insert(root.clone(), orientation(&w));
+        assert!(!filter.accepts(&w, ""));
+        filter.selected = Some(Shape::Landscape);
+        assert!(!filter.accepts(&w, ""));
+        filter.selected = None;
+        assert!(filter.accepts(&w, "42"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

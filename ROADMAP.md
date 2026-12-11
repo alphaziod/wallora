@@ -15,6 +15,7 @@ your Steam client, and whatever is shared lives on GitHub.
 - A banner links to Settings to install or update the GNOME extension and restore the previous version.
 - GNOME pauses a covered screen by default when its top window is maximized.
 - Presentable mode remembers a wallpaper per screen and restores each rotation timer after a global or individual toggle.
+- The local orientation filter uses cached scene, video or preview dimensions alongside text search.
 
 ## Next (0.2 – 0.3)
 

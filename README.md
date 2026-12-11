@@ -117,6 +117,10 @@ If the extension is missing or outdated, open **Settings** from the banner. Expa
 
 By default, the extension pauses a screen when its top window is maximized and covers the work area. A smaller window on top or the overview resumes playback. Your explicit playback settings take precedence.
 
+## Orientation filter
+
+Choose **Portrait** or **Landscape** beside the local search field. Wallora checks the scene or video size in the background, using the preview if needed. Square and unknown sizes appear under **All orientations**. Refresh the library to read changed files.
+
 ## Presentable mode
 
 In **Shortcuts**, choose a presentable wallpaper for each screen or leave the automatic collection choice. Use **Toggle** or assign a shortcut for one screen or all screens. Toggle again to restore the previous wallpapers and resume their timers. Turn off the global mode before toggling individual screens.

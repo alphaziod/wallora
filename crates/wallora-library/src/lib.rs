@@ -745,14 +745,36 @@ pub fn unsupported_reason(w: &Wallpaper) -> Option<&'static str> {
 /// Playback warning and whether the wallpaper is wider than tall. A Workshop thumbnail
 /// may be square even when the scene is not. Read the scene just once for both answers.
 pub fn inspect(w: &Wallpaper) -> (Option<&'static str>, bool) {
+    let (warning, shape) = inspect_shape(w);
+    (warning, shape == Some(Shape::Landscape))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Portrait,
+    Landscape,
+    Square,
+}
+
+impl Shape {
+    pub fn from_size(width: f64, height: f64) -> Option<Self> {
+        if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
+            return None;
+        }
+        Some(if width > height { Self::Landscape } else if width < height { Self::Portrait } else { Self::Square })
+    }
+}
+
+/// Read the actual media before falling back to a possibly cropped preview in the UI.
+pub fn inspect_shape(w: &Wallpaper) -> (Option<&'static str>, Option<Shape>) {
     match w.kind {
-        Kind::Web => return (Some("Les fonds Web ne sont pas encore pris en charge."), false),
-        Kind::Application => return (Some("Les fonds Application ne sont pas encore pris en charge."), false),
-        Kind::Unknown => return (Some("Type de fond inconnu."), false),
-        Kind::Video => return (None, video_is_horizontal(&w.dir).unwrap_or(false)),
+        Kind::Web => return (Some("Les fonds Web ne sont pas encore pris en charge."), None),
+        Kind::Application => return (Some("Les fonds Application ne sont pas encore pris en charge."), None),
+        Kind::Unknown => return (Some("Type de fond inconnu."), None),
+        Kind::Video => return (None, video_shape(&w.dir)),
         Kind::Scene => {}
     }
-    let Some(scene) = read_scene(&w.dir) else { return (None, false) };
+    let Some(scene) = read_scene(&w.dir) else { return (None, None) };
     let three_d = scene["general"].get("orthogonalprojection").is_none_or(|v| v.is_null())
         || scene["objects"].as_array().is_some_and(|o| o.iter().any(|o| o.get("model").and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty())));
     let warning = three_d.then_some("Scène 3D : pas encore prise en charge, le fond restera noir.");
@@ -764,7 +786,7 @@ pub fn inspect(w: &Wallpaper) -> (Option<&'static str>, bool) {
     } else {
         projection["width"].as_f64().zip(projection["height"].as_f64())
     };
-    (warning, !three_d && size.is_some_and(|(w, h)| w > h && h > 0.0))
+    (warning, if three_d { None } else { size.and_then(|(w, h)| Shape::from_size(w, h)) })
 }
 
 fn project_file(dir: &Path) -> Option<String> {
@@ -785,7 +807,7 @@ fn read_scene(dir: &Path) -> Option<serde_json::Value> {
     }
 }
 
-fn video_is_horizontal(dir: &Path) -> Option<bool> {
+fn video_shape(dir: &Path) -> Option<Shape> {
     let video = wallora_formats::paths::safe_join(dir, &project_file(dir)?)?;
     if !video.is_file() {
         return None;
@@ -795,7 +817,7 @@ fn video_is_horizontal(dir: &Path) -> Option<bool> {
         .arg(video).output().ok()?;
     let (width, height) = std::str::from_utf8(&output.stdout).ok()?.trim().split_once('x')?;
     let (w, h) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
-    Some(output.status.success() && w > h && h > 0)
+    if output.status.success() { Shape::from_size(w.into(), h.into()) } else { None }
 }
 
 #[cfg(test)]

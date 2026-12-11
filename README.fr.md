@@ -121,6 +121,10 @@ Si l’extension manque ou doit être mise à jour, ouvre les **Réglages** depu
 
 Par défaut, le fond se met en pause sur l’écran où la fenêtre au premier plan est agrandie et couvre la zone de travail. Une petite fenêtre au-dessus ou la vue d’ensemble relance la lecture. Tes réglages explicites de lecture restent prioritaires.
 
+## Filtre d’orientation
+
+Choisis **Portrait** ou **Paysage** à côté de la recherche locale. Wallora lit les dimensions de la scène ou de la vidéo en arrière-plan, puis celles de l’aperçu si nécessaire. Les fonds carrés ou de taille inconnue restent visibles dans **Toutes les orientations**. Actualise la bibliothèque pour relire les fichiers modifiés.
+
 ## Mode présentable
 
 Dans **Raccourcis**, choisis un fond tout public par écran ou garde le choix automatique dans la collection. Utilise **Basculer** ou attribue un raccourci pour un écran ou pour tous. Une deuxième bascule restaure les fonds et reprend leurs minuteries. Désactive le mode global avant de basculer un seul écran.

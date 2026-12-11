@@ -13,6 +13,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - A banner links to Settings to install or update the GNOME extension and restore the previous version.
 - GNOME pauses a covered screen by default when its top window is maximized.
 - Presentable mode remembers a wallpaper per screen and restores each rotation timer after a global or individual toggle.
+- The local orientation filter uses cached scene, video or preview dimensions alongside text search.
 
 ## [0.12a] - 2026-12-10
 
