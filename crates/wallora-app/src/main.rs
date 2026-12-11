@@ -507,6 +507,17 @@ impl OrientationFilter {
     }
 }
 
+/// After an apply: the portrait crop question, unless the wallpaper is portrait itself (its
+/// real size is read off the UI thread).
+fn ask_framing_later(screen_bar: &Rc<screens_page::ScreenBar>, target: Option<String>, w: Wallpaper) {
+    let screen_bar = screen_bar.clone();
+    glib::spawn_future_local(async move {
+        let measured = w.clone();
+        let shape = gio::spawn_blocking(move || orientation(&measured)).await.ok().flatten();
+        screen_bar.ask_framing(target.as_deref(), &w.dir, shape == Some(Shape::Portrait));
+    });
+}
+
 fn orientation(w: &Wallpaper) -> Option<Shape> {
     wallora_library::inspect_shape(w).1.or_else(|| {
         let (width, height) = image::image_dimensions(w.preview.as_ref()?).ok()?;
@@ -1042,7 +1053,7 @@ fn build(app: &adw::Application) {
                 match screen_bar.apply_here(connector, &w.dir) {
                     Ok(()) => {
                         bar.label.set_label(&trf("{0} : « {1} » appliqué.", &[connector, &w.title]));
-                        screen_bar.ask_framing(Some(connector), &w.dir);
+                        ask_framing_later(&screen_bar, Some(connector.clone()), w.clone());
                         follow_accent(&bar, &w);
                     }
                     Err(e) => bar.label.set_label(&failed(&trf("« {0} » n'a pas pu être appliqué sur {1}", &[&w.title, connector]), &e)),
@@ -1071,7 +1082,7 @@ fn build(app: &adw::Application) {
                 match res {
                     Ok(_) => {
                         set_playing(&bar, Some(&w.title));
-                        screen_bar.ask_framing(target.as_deref(), &w.dir);
+                        ask_framing_later(&screen_bar, target.clone(), w.clone());
                         follow_accent(&bar, &w);
                     }
                     Err(e) => bar.label.set_label(&failed(&trf("« {0} » n'a pas pu démarrer", &[&w.title]), &e)),

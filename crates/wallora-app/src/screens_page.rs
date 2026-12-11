@@ -319,14 +319,22 @@ impl ScreenBar {
     }
 
     /// Ask once for a portrait crop. « Cadrer… » can change it later.
-    pub fn ask_framing(&self, target: Option<&str>, folder: &Path) {
-        if self.inner.sheet.borrow().setups.remembered(folder, true).is_some() {
+    /// Never for a wallpaper that is portrait itself, never twice for the same wallpaper (a
+    /// centred choice or a closed question is not kept as a crop, and would ask again).
+    pub fn ask_framing(&self, target: Option<&str>, folder: &Path, portrait_wallpaper: bool) {
+        if portrait_wallpaper || self.inner.sheet.borrow().setups.remembered(folder, true).is_some() {
+            return;
+        }
+        let asked_file = asked_path();
+        if was_asked(&asked_file, folder) {
             return;
         }
         let screens = self.inner.state.borrow().screens.clone();
-        let asked = screens.into_iter().find(|s| s.orientation == Orientation::Portrait && target.is_none_or(|t| t == s.connector)
-            && self.inner.sheet.borrow().setups.layout(&s.connector).mode == Mode::Fill);
+        let asked = screen_to_ask(&screens, target, |c| self.inner.sheet.borrow().setups.layout(c).mode);
         if let Some(screen) = asked {
+            if let Err(e) = mark_asked(&asked_file, folder) {
+                problem!("framing question not remembered ({}): {e}", asked_file.display());
+            }
             self.inner.open_framing(&screen, Some(folder.to_path_buf()));
         }
     }
@@ -643,6 +651,41 @@ impl Inner {
             (self.hooks.say)(trf("{0} : cadrage appliqué.", &[&framing.connector]));
         }
     }
+}
+
+/// The screen the portrait question is for: a vertical screen that crops (Fill), the one
+/// applied to, or any when every screen was. A horizontal screen is never asked for.
+fn screen_to_ask(screens: &[Screen], target: Option<&str>, mode_of: impl Fn(&str) -> Mode) -> Option<Screen> {
+    screens
+        .iter()
+        .find(|s| s.orientation == Orientation::Portrait && target.is_none_or(|t| t == s.connector) && mode_of(&s.connector) == Mode::Fill)
+        .cloned()
+}
+
+/// The wallpapers whose portrait crop was already asked for once (the app's own file: the
+/// players never read it).
+fn asked_path() -> PathBuf {
+    wallora_library::config_dir().join("framing-asked.json")
+}
+
+fn asked_list(file: &Path) -> Vec<String> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn was_asked(file: &Path, folder: &Path) -> bool {
+    asked_list(file).iter().any(|f| Path::new(f) == folder)
+}
+
+fn mark_asked(file: &Path, folder: &Path) -> std::io::Result<()> {
+    let mut list = asked_list(file);
+    let folder = folder.to_string_lossy().into_owned();
+    if !list.contains(&folder) {
+        list.push(folder);
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::atomic::write_atomic(file, serde_json::to_string_pretty(&list).unwrap_or_default().as_bytes())
 }
 
 /// Without a connected portrait monitor, preview the most common portrait proportions.
@@ -1219,6 +1262,40 @@ mod tests {
         assert!(moved.contains("gauche"), "{moved}");
         let zoomed = frame_label(Frame { x: 0.5, y: 0.5, zoom: 2.0 });
         assert!(zoomed.contains("×2.0"), "{zoomed}");
+    }
+
+    #[test]
+    fn a_horizontal_screen_is_never_asked_for_a_portrait_crop() {
+        let all = two_screens();
+        let (landscape, vertical) = (&all[0], &all[1]);
+        assert_eq!(landscape.orientation, Orientation::Landscape);
+        let fill = |_: &str| Mode::Fill;
+        // Applied to the horizontal screen only: no question.
+        assert_eq!(screen_to_ask(&all, Some(&landscape.connector), fill), None);
+        // Applied everywhere: the question is for the vertical screen, never the other.
+        assert_eq!(screen_to_ask(&all, None, fill).map(|s| s.connector), Some(vertical.connector.clone()));
+        assert_eq!(screen_to_ask(&all, Some(&vertical.connector), fill).map(|s| s.connector), Some(vertical.connector.clone()));
+        // A vertical screen that fits the whole picture does not crop: no question.
+        assert_eq!(screen_to_ask(&all, None, |_| Mode::Fit), None);
+        // Only horizontal screens: never.
+        assert_eq!(screen_to_ask(&all[..1], None, fill), None);
+    }
+
+    #[test]
+    fn the_portrait_question_is_asked_once_per_wallpaper() {
+        let dir = std::env::temp_dir().join(format!("wallora-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("framing-asked.json");
+        let (a, b) = (Path::new("/wallpapers/a"), Path::new("/wallpapers/b"));
+        assert!(!was_asked(&file, a));
+        mark_asked(&file, a).unwrap();
+        mark_asked(&file, a).unwrap();
+        assert!(was_asked(&file, a));
+        assert!(!was_asked(&file, b));
+        assert_eq!(asked_list(&file).len(), 1);
+        std::fs::write(&file, "not json").unwrap();
+        assert!(!was_asked(&file, a), "a damaged file asks again rather than failing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

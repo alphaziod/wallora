@@ -4,6 +4,10 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Fixed
+
+- The portrait framing question no longer comes back at every apply after a centred choice or a closed question, and is not asked for wallpapers that are portrait themselves. A horizontal screen is never asked.
+
 ### Added
 
 - A Journal tab and `~/.local/state/wallora/journal.log`: one line per thing Wallora did (wallpapers, rotation, shortcuts, profiles, extension, updates, errors, crashes), from every Wallora program; the player's log in the same tab.
