@@ -4,6 +4,11 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Added
+
+- Per-wallpaper framing for landscape and portrait screens, with a portrait preview in the library.
+- Rotation by collection and screen, shuffled rounds or ordered playback, pause and back/forward history.
+
 ## [0.12a] - 2026-12-10
 
 ### Changed

@@ -32,11 +32,12 @@ pub enum Action {
     RandomCollection,
     /// The wallpaper one screen showed before.
     Previous,
+    Next,
 }
 
 /// The actions for every screen at once, then those for one screen, as the page lists them.
 pub const GLOBAL: [Action; 4] = [Action::Open, Action::RandomAll, Action::Presentable, Action::Pause];
-pub const PER_SCREEN: [Action; 3] = [Action::Random, Action::RandomCollection, Action::Previous];
+pub const PER_SCREEN: [Action; 4] = [Action::Random, Action::RandomCollection, Action::Previous, Action::Next];
 
 impl Action {
     /// The name `--action` takes, and the file keeps.
@@ -49,6 +50,7 @@ impl Action {
             Action::Random => "random",
             Action::RandomCollection => "random-collection",
             Action::Previous => "previous",
+            Action::Next => "next",
         }
     }
 
@@ -71,6 +73,7 @@ impl Action {
             Action::Random => "Fond au hasard",
             Action::RandomCollection => "Fond au hasard dans une collection",
             Action::Previous => "Fond précédent",
+            Action::Next => "Fond suivant",
         })
     }
 }
@@ -222,6 +225,7 @@ const HISTORY: usize = 20;
 struct State {
     /// Each screen's wallpapers before the one it shows, the last one last.
     history: BTreeMap<String, Vec<PathBuf>>,
+    forward: BTreeMap<String, Vec<PathBuf>>,
     /// The screens before the presentable mode: their file, and the wallpaper playing then
     /// (None: nothing was playing). None: the mode is off.
     before: Option<(Value, Option<PathBuf>)>,
@@ -236,12 +240,13 @@ impl State {
             .map(|(k, l)| (k.clone(), l.as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()))
             .collect();
         let before = v.get("before").filter(|b| b.is_object()).map(|b| (b["screens"].clone(), b["playing"].as_str().map(PathBuf::from)));
-        State { history, before }
+        let forward = serde_json::from_value(v["forward"].clone()).unwrap_or_default();
+        State { history, forward, before }
     }
 
     fn to_json(&self) -> Value {
         let history: Map<String, Value> = self.history.iter().map(|(k, l)| (k.clone(), l.iter().map(|p| p.display().to_string()).collect())).collect();
-        let mut v = json!({ "history": history });
+        let mut v = json!({ "history": history, "forward": self.forward });
         if let Some((screens, playing)) = &self.before {
             v["before"] = json!({ "screens": screens, "playing": playing.as_ref().map(|p| p.display().to_string()) });
         }
@@ -263,12 +268,25 @@ impl State {
 
     /// `screen` showed `old` before: remembered, once in a row.
     fn remember(&mut self, screen: &str, old: &Path) {
+        self.forward.remove(screen);
         let list = self.history.entry(screen.to_owned()).or_default();
         if list.last().map(PathBuf::as_path) != Some(old) {
             list.push(old.to_path_buf());
         }
         let extra = list.len().saturating_sub(HISTORY);
         list.drain(..extra);
+    }
+
+    // The current wallpaper separates two stacks. Going back moves the cursor,
+    // a new pick discards the forward branch.
+    fn navigate(&mut self, screen: &str, current: &Path, next: bool) -> Option<PathBuf> {
+        let (from, to) = if next { (&mut self.forward, &mut self.history) } else { (&mut self.history, &mut self.forward) };
+        let list = from.get_mut(screen)?;
+        let dir = std::iter::from_fn(|| list.pop()).find(|p| p.is_absolute() && p != current && p.is_dir())?;
+        let other = to.entry(screen.to_owned()).or_default();
+        other.push(current.to_path_buf());
+        other.drain(..other.len().saturating_sub(HISTORY));
+        Some(dir)
     }
 }
 
@@ -281,14 +299,14 @@ fn pick(pool: &[PathBuf], avoid: &[PathBuf], random: &mut impl FnMut(usize) -> u
     (!from.is_empty()).then(|| from[random(from.len())].clone())
 }
 
-fn random_index(n: usize) -> usize {
+pub(crate) fn random_index(n: usize) -> usize {
     glib::random_int_range(0, n.clamp(1, i32::MAX as usize) as i32) as usize
 }
 
 /// The wallpapers an action picks in: the library or a collection, those Wallora plays,
 /// without the mature ones when the library hides them (always without them for the
 /// presentable mode).
-fn pool(collection: Option<&str>, everyone_only: bool) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn pool(collection: Option<&str>, everyone_only: bool) -> Result<Vec<PathBuf>, String> {
     let all = wallora_library::scan();
     let list: Vec<Wallpaper> = match collection {
         Some(name) => {
@@ -328,15 +346,22 @@ fn connected() -> Vec<String> {
 
 /// Gives each screen of `picks` its wallpaper, and remembers what they showed (`remember`).
 /// Starts Wallora when nothing plays.
-fn give(picks: &[(String, PathBuf)], remember: bool) -> Result<(), String> {
+pub(crate) fn give(picks: &[(String, PathBuf)], remember: bool) -> Result<(), String> {
+    write_picks(picks, remember, crate::launch::playing())
+}
+
+pub(crate) fn give_playing(picks: &[(String, PathBuf)], started: &Path) -> Result<(), String> {
+    write_picks(picks, true, Some(started.to_owned()))
+}
+
+fn write_picks(picks: &[(String, PathBuf)], remember: bool, playing: Option<PathBuf>) -> Result<(), String> {
     let path = crate::screens::setups_path().ok_or_else(|| tr("Dossier de configuration introuvable."))?;
     let mut setups = crate::screens::load_setups(&path);
-    let playing = crate::launch::playing();
     if remember {
         let mut state = State::load();
-        for (screen, _) in picks {
+        for (screen, new) in picks {
             let old = setups.get(screen).and_then(|s| s.wallpaper.clone()).or_else(|| playing.clone());
-            if let Some(old) = old {
+            if let Some(old) = old && old != *new {
                 state.remember(screen, &old);
             }
         }
@@ -360,6 +385,7 @@ fn give(picks: &[(String, PathBuf)], remember: bool) -> Result<(), String> {
 
 /// Runs one action. Says what it did.
 pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Result<String, String> {
+    let _guard = crate::rotation::settings_lock()?;
     let need_screen = || screen.map(str::to_owned).ok_or_else(|| tr("Cette action demande un écran : --screen CONNECTEUR (ex. DP-1)."));
     match action {
         Action::Open => Ok(String::new()),
@@ -382,14 +408,16 @@ pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Re
             give(&[(screen.clone(), dir.clone())], true)?;
             Ok(trf("{0} : {1}", &[&screen, &name(&dir)]))
         }
-        Action::Previous => {
+        Action::Previous | Action::Next => {
             let screen = need_screen()?;
             let mut state = State::load();
-            let list = state.history.entry(screen.clone()).or_default();
-            // A wallpaper that is not on the disk any more is skipped.
-            let dir = std::iter::from_fn(|| list.pop()).find(|p| p.is_dir()).ok_or_else(|| trf("Pas de fond précédent pour {0}.", &[&screen]))?;
-            state.save();
+            let current = wallora_desktop::assign::Setups::load().get(&screen).and_then(|s| s.wallpaper.clone()).or_else(crate::launch::last);
+            let next = action == Action::Next;
+            let dir = current.and_then(|p| state.navigate(&screen, &p, next)).ok_or_else(|| {
+                if next { trf("Pas de fond suivant pour {0}.", &[&screen]) } else { trf("Pas de fond précédent pour {0}.", &[&screen]) }
+            })?;
             give(&[(screen.clone(), dir.clone())], false)?;
+            state.save();
             Ok(trf("{0} : {1}", &[&screen, &name(&dir)]))
         }
         Action::RandomAll => {
@@ -634,6 +662,22 @@ mod tests {
         let screens: Vec<String> = ["DP-1", "DP-2", "HDMI-A-1"].map(String::from).to_vec();
         let picks = spread(&screens, &pool, &mut first);
         assert_eq!(picks.iter().map(|(_, p)| p.to_str().unwrap()).collect::<Vec<_>>(), ["/a", "/b", "/c"]);
+    }
+
+    #[test]
+    fn history_moves_both_ways_and_a_new_choice_discards_forward_entries() {
+        let mut s = State::default();
+        let dirs = [Path::new("/"), Path::new("/tmp"), Path::new("/usr")];
+        s.remember("A", dirs[0]);
+        s.remember("A", dirs[1]);
+        s.remember("B", dirs[0]);
+        assert_eq!(s.navigate("A", dirs[2], false).as_deref(), Some(dirs[1]));
+        let mut s = State::from_json(&s.to_json());
+        assert_eq!(s.navigate("A", dirs[1], true).as_deref(), Some(dirs[2]));
+        s.navigate("A", dirs[2], false);
+        s.remember("A", dirs[1]);
+        assert_eq!(s.navigate("A", dirs[0], true), None);
+        assert_eq!(s.navigate("B", dirs[1], false).as_deref(), Some(dirs[0]));
     }
 
     #[test]

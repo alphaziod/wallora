@@ -50,7 +50,7 @@ struct Sheet {
     /// What each screen shows.
     setups: Setups,
     /// The setups that are not written yet: the changes are grouped into one write.
-    waiting: Option<Setups>,
+    waiting: std::collections::BTreeMap<(PathBuf, bool), Frame>,
     /// What is wrong with the file, if anything: it is there, but it could not be read.
     trouble: Option<String>,
 }
@@ -74,7 +74,7 @@ impl Sheet {
             Some(path) => (screens::load_setups(path), trouble(path)),
             None => (Setups::default(), Some(tr("Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable."))),
         };
-        Sheet { path, setups, waiting: None, trouble }
+        Sheet { path, setups, waiting: Default::default(), trouble }
     }
 
     fn frame(&self, folder: &Path, portrait: bool) -> Frame {
@@ -85,6 +85,7 @@ impl Sheet {
     /// and writes the setups at once: the choice is the user's, and nothing else is waiting
     /// for it. A relative path is refused, and nothing is written then.
     fn choose(&mut self, connector: &str, folder: Option<PathBuf>) -> Result<(), String> {
+        self.merge_changes();
         let mut setups = self.setups.clone();
         screens::set_wallpaper(&mut setups, connector, folder)?;
         self.setups = setups;
@@ -97,15 +98,25 @@ impl Sheet {
             return false;
         }
         self.setups.remember(folder, portrait, frame);
-        self.waiting = Some(self.setups.clone());
+        self.waiting.insert((folder.to_owned(), portrait), frame);
         true
+    }
+
+    /// Only overlay the edited crops. A timer or shortcut may have changed the screens.
+    fn merge_changes(&mut self) {
+        let Some(path) = self.path.as_deref() else { return };
+        self.setups = screens::load_setups(path);
+        for ((dir, portrait), frame) in &self.waiting {
+            self.setups.remember(dir, *portrait, *frame);
+        }
     }
 
     /// Writes what is waiting, if anything: nothing is written twice.
     fn flush(&mut self) -> Result<(), String> {
-        if self.waiting.take().is_none() {
+        if self.waiting.is_empty() {
             return Ok(());
         }
+        self.merge_changes();
         self.write()
     }
 
@@ -114,9 +125,9 @@ impl Sheet {
         let Some(path) = self.path.clone() else {
             return Err(tr("Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable."));
         };
-        self.waiting = None;
         match screens::save_setups(&self.setups, &path) {
             Ok(()) => {
+                self.waiting.clear();
                 self.trouble = None;
                 Ok(())
             }
@@ -127,7 +138,7 @@ impl Sheet {
     /// Reads the file again. Nothing is read while a change is waiting to be written: the
     /// file would give back what the user has just changed, and lose it.
     fn reread(&mut self) {
-        if self.waiting.is_some() {
+        if !self.waiting.is_empty() {
             return;
         }
         let Some(path) = self.path.clone() else { return };
@@ -242,6 +253,20 @@ pub fn bar(hooks: Hooks) -> ScreenBar {
         state.watcher = watcher;
     }
     inner.rebuild();
+    // Refresh labels when the rotation service or a shortcut writes a new assignment.
+    let weak = Rc::downgrade(&inner);
+    let mut stamp = Setups::stamp();
+    glib::timeout_add_local(Duration::from_secs(1), move || {
+        let Some(inner) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let now = Setups::stamp();
+        if now != stamp && inner.sheet.borrow().waiting.is_empty() {
+            stamp = now;
+            inner.sheet.borrow_mut().reread();
+            *inner.default.borrow_mut() = crate::launch::playing();
+            inner.show_details();
+        }
+        glib::ControlFlow::Continue
+    });
     ScreenBar { widget: widget.upcast(), inner }
 }
 
@@ -260,6 +285,7 @@ impl ScreenBar {
 
     /// Gives the chosen screen `folder`, and writes it to the file the players read.
     pub fn apply_here(&self, connector: &str, folder: &Path) -> Result<(), String> {
+        let _guard = crate::rotation::settings_lock()?;
         let outcome = self.inner.sheet.borrow_mut().choose(connector, Some(folder.to_path_buf()));
         self.inner.show_details();
         outcome
@@ -268,11 +294,13 @@ impl ScreenBar {
     /// Every screen shows the wallpaper applied to them all: the wallpapers of their own are
     /// forgotten (their framing is kept).
     pub fn apply_everywhere(&self) -> Result<(), String> {
-        let connectors: Vec<String> = self.inner.sheet.borrow().setups.screens.iter().filter(|(_, s)| s.wallpaper.is_some()).map(|(c, _)| c.clone()).collect();
+        let _guard = crate::rotation::settings_lock()?;
+        let mut sheet = self.inner.sheet.borrow_mut();
+        sheet.merge_changes();
+        let connectors: Vec<String> = sheet.setups.screens.iter().filter(|(_, s)| s.wallpaper.is_some()).map(|(c, _)| c.clone()).collect();
         if connectors.is_empty() {
             return Ok(());
         }
-        let mut sheet = self.inner.sheet.borrow_mut();
         for connector in &connectors {
             screens::set_wallpaper(&mut sheet.setups, connector, None)?;
         }
@@ -330,7 +358,7 @@ impl Inner {
 
     /// Writes what is waiting to be written.
     fn flush(self: &Rc<Self>) {
-        let outcome = self.sheet.borrow_mut().flush();
+        let outcome = crate::rotation::settings_lock().and_then(|_guard| self.sheet.borrow_mut().flush());
         if let Err(e) = outcome {
             (self.hooks.say)(e);
         }
@@ -475,6 +503,7 @@ impl Inner {
             open.dialog.close();
         }
         *self.default.borrow_mut() = crate::launch::playing();
+        self.sheet.borrow_mut().reread();
         let setup = self.sheet.borrow().setups.get(&connector).cloned();
         let shown = self.default.borrow().clone().or_else(|| (self.hooks.selected)());
         let folder = match folder.map(Ok).unwrap_or_else(|| framing_wallpaper(&connector, setup.as_ref(), shown.as_deref())) {
@@ -909,6 +938,24 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_crop_does_not_restore_the_wallpaper_from_before_a_rotation() {
+        let (path, dir) = setups_file("rotation");
+        let mut sheet = Sheet::open(Some(path.clone()));
+        let one = Path::new("/wallpapers/one");
+        let two = Path::new("/wallpapers/two");
+        sheet.choose("DP-1", Some(one.into())).unwrap();
+        sheet.frame_changed(one, true, Frame { x: 0.3, ..Frame::CENTRED });
+        let mut rotated = screens::load_setups(&path);
+        rotated.set_wallpaper("DP-1", Some(two.into()));
+        screens::save_setups(&rotated, &path).unwrap();
+        sheet.flush().unwrap();
+        let written = screens::load_setups(&path);
+        assert_eq!(written.wallpaper("DP-1", one), two);
+        assert_eq!(written.remembered(one, true).unwrap().x, 0.3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn the_changes_of_the_framing_are_grouped_into_one_write() {
         let (path, dir) = setups_file("grouped");
         let mut sheet = Sheet::open(Some(path.clone()));
@@ -918,12 +965,12 @@ mod tests {
         for at in 0..10 {
             assert!(sheet.frame_changed(Path::new("/wallpapers/one"), false, Frame { x: at as f32 / 10.0, y: 0.5, zoom: 1.0 + at as f32 / 10.0 }));
         }
-        assert!(sheet.waiting.is_some());
+        assert!(!sheet.waiting.is_empty());
         assert_eq!(screens::load_setups(&path).frame_for("DP-1", Path::new("/wallpapers/one"), false), Frame::CENTRED);
 
         // The last framing is the one that is written, once.
         sheet.flush().unwrap();
-        assert!(sheet.waiting.is_none());
+        assert!(sheet.waiting.is_empty());
         assert_eq!(screens::load_setups(&path).frame_for("DP-1", Path::new("/wallpapers/one"), false), Frame { x: 0.9, y: 0.5, zoom: 1.9 });
         // Nothing is waiting any more: the file is left alone.
         let before = std::fs::read_to_string(&path).unwrap();
@@ -949,7 +996,7 @@ mod tests {
         assert_eq!(written.remembered(Path::new("/wallpapers/one"), true), None);
         assert_eq!(written.frame_for("DP-1", Path::new("/wallpapers/two"), false), Frame::CENTRED);
         // And the write that was coming writes nothing more.
-        assert!(sheet.waiting.is_none());
+        assert!(sheet.waiting.is_empty());
         let before = std::fs::read_to_string(&path).unwrap();
         sheet.flush().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
@@ -966,7 +1013,7 @@ mod tests {
         // The file is read again (the page is shown again) before the change is written.
         sheet.reread();
 
-        assert!(sheet.waiting.is_some());
+        assert!(!sheet.waiting.is_empty());
         assert_eq!(sheet.frame(Path::new("/wallpapers/one"), false), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
         sheet.flush().unwrap();
         assert_eq!(screens::load_setups(&path).frame_for("DP-1", Path::new("/wallpapers/one"), false), Frame { x: 0.0, y: 0.5, zoom: 2.0 });

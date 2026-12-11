@@ -18,6 +18,7 @@ pub struct Collection {
     pub name: String,
     /// Wallpaper ids (the folder name: the Workshop number for Workshop wallpapers).
     pub ids: Vec<String>,
+    pub rotation: crate::rotation::Rotation,
 }
 
 /// Why a name cannot be given to a collection.
@@ -55,13 +56,18 @@ pub fn parse(text: &str) -> Vec<Collection> {
             .and_then(Value::as_array)
             .map(|ids| ids.iter().filter_map(Value::as_str).filter(|id| !id.is_empty() && seen.insert(id.to_string())).map(str::to_owned).collect())
             .unwrap_or_default();
-        all.push(Collection { name, ids });
+        let mut rotation: crate::rotation::Rotation = serde_json::from_value(entry["rotation"].clone()).unwrap_or_default();
+        rotation.minutes = rotation.minutes.clamp(1, 1440);
+        rotation.screens.retain(|s| !s.is_empty() && !all.iter().any(|c| c.rotation.screens.contains(s)));
+        rotation.screens.sort();
+        rotation.screens.dedup();
+        all.push(Collection { name, ids, rotation });
     }
     all
 }
 
 pub fn to_text(all: &[Collection]) -> String {
-    let list: Vec<Value> = all.iter().map(|c| json!({ "name": c.name, "ids": c.ids })).collect();
+    let list: Vec<Value> = all.iter().map(|c| json!({ "name": c.name, "ids": c.ids, "rotation": c.rotation })).collect();
     serde_json::to_string_pretty(&Value::Array(list)).unwrap_or_else(|_| "[]".into())
 }
 
@@ -109,7 +115,7 @@ pub fn name_for(all: &[Collection], wanted: &str, renaming: Option<&str>) -> Res
 pub fn create(all: &mut Vec<Collection>, wanted: &str, ids: Vec<String>) -> Result<String, NameError> {
     let name = name_for(all, wanted, None)?;
     let mut seen = HashSet::new();
-    all.push(Collection { name: name.clone(), ids: ids.into_iter().filter(|id| seen.insert(id.clone())).collect() });
+    all.push(Collection { rotation: Default::default(), name: name.clone(), ids: ids.into_iter().filter(|id| seen.insert(id.clone())).collect() });
     Ok(name)
 }
 
@@ -204,7 +210,7 @@ mod tests {
 
     #[test]
     fn membership() {
-        let mut all = vec![Collection { name: "A".into(), ids: ids(&["1"]) }];
+        let mut all = vec![Collection { rotation: Default::default(), name: "A".into(), ids: ids(&["1"]) }];
         assert!(set_member(&mut all, "A", "2", true));
         assert!(!set_member(&mut all, "A", "2", true), "already in");
         assert!(set_member(&mut all, "A", "1", false));
@@ -229,7 +235,7 @@ mod tests {
         std::fs::write(&victim, "keep me").unwrap();
         // A link left where the temporary file goes must not be written through.
         std::os::unix::fs::symlink(&victim, path.with_extension("json.tmp")).unwrap();
-        let all = vec![Collection { name: "A".into(), ids: ids(&["1"]) }];
+        let all = vec![Collection { rotation: Default::default(), name: "A".into(), ids: ids(&["1"]) }];
         save_to(&path, &all);
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
         assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()), all);
@@ -238,12 +244,12 @@ mod tests {
 
     #[test]
     fn file_round_trip_and_damage() {
-        let all = vec![Collection { name: "Été « 2026 »".into(), ids: ids(&["3", "mon-fond"]) }, Collection { name: "Vide".into(), ids: vec![] }];
+        let all = vec![Collection { rotation: Default::default(), name: "Été « 2026 »".into(), ids: ids(&["3", "mon-fond"]) }, Collection { rotation: Default::default(), name: "Vide".into(), ids: vec![] }];
         assert_eq!(parse(&to_text(&all)), all);
         assert!(parse("").is_empty());
         assert!(parse("{\"name\": \"pas une liste\"}").is_empty());
         // Entries without a usable name, repeated names and repeated or odd ids are dropped.
         let damaged = r#"[{"ids": ["1"]}, {"name": " ", "ids": []}, {"name": "A", "ids": ["1", 2, "1", ""]}, {"name": "a", "ids": ["9"]}, {"name": "B"}]"#;
-        assert_eq!(parse(damaged), [Collection { name: "A".into(), ids: ids(&["1"]) }, Collection { name: "B".into(), ids: vec![] }]);
+        assert_eq!(parse(damaged), [Collection { rotation: Default::default(), name: "A".into(), ids: ids(&["1"]) }, Collection { rotation: Default::default(), name: "B".into(), ids: vec![] }]);
     }
 }

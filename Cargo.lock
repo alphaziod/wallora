@@ -3344,6 +3344,7 @@ dependencies = [
  "image",
  "libadwaita",
  "libc",
+ "serde",
  "serde_json",
  "ureq",
  "wallora-desktop",

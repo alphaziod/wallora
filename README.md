@@ -105,6 +105,17 @@ report as in step 3, **with your screenshot**.
 
 What comes next: [ROADMAP.md](ROADMAP.md).
 
+## Rotation
+
+Open **Rotation**, choose a screen and a local collection, set 1 to 1,440 minutes and select **Apply**.
+Each collection shares its interval and play order across screens. **Random** plays each wallpaper once
+before reshuffling and avoids repeating the last one when there is a choice. **List** runs in either direction.
+Choose **Single wallpaper** and apply to stop the timer on that screen.
+
+Enabling rotation turns on start at login. The user service keeps running after the window closes.
+**Pause** freezes the remaining time. **Previous** and **Next** move through each screen’s history.
+Use **Vertical framing…** on a horizontal wallpaper to save a portrait crop before applying it.
+
 ## Tested on
 
 | Desktop | Display server | Player |

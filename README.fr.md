@@ -109,6 +109,17 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 
 La suite : [ROADMAP.fr.md](ROADMAP.fr.md).
 
+## Rotation
+
+Dans **Rotation**, choisis un écran, une collection locale et un délai de 1 à 1 440 minutes, puis **Appliquer**.
+Les écrans d’une même collection partagent le délai et l’ordre de lecture. **Aléatoire** joue tous les fonds
+avant de les mélanger à nouveau, sans répéter le dernier si un autre choix existe. **Liste** se lit dans les deux sens.
+Choisis **Fond unique** puis **Appliquer** pour arrêter le minuteur de cet écran.
+
+La rotation active le démarrage avec la session. Le service utilisateur continue après la fermeture de la fenêtre.
+**Pause** fige le temps restant. **Fond précédent** et **Fond suivant** parcourent l’historique de chaque écran.
+Sur un fond horizontal, **Cadrage vertical…** permet de préparer une zone portrait avant de l’appliquer.
+
 ## Testé sur
 
 | Bureau | Serveur d'affichage | Lecteur |

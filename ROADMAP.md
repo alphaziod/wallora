@@ -8,8 +8,8 @@ your Steam client, and whatever is shared lives on GitHub.
 
 ## Soon (0.13a – 0.15a)
 
-1. **Automatic change**: each screen changes wallpaper every X minutes, picked from a
-   collection. The « Pause » shortcut pauses this timer too.
+**Implemented** — Rotation by collection and screen, pause and two-way history.
+
 2. **A small on-screen message** when a shortcut acts (« DP-1: wallpaper name »).
 3. **Shortcuts under X11 (Openbox…)**: Wallora takes the keys itself, no configuration to copy.
 4. **The GNOME extension handled by the app**: install, update, and a clear warning when it is

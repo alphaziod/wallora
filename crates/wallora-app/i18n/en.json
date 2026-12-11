@@ -688,5 +688,21 @@
   "Wallora {0} est à jour. Clic : vérifier maintenant.": "Wallora {0} is up to date. Click: check now.",
   "Wallora {0}. Clic : chercher une mise à jour.": "Wallora {0}. Click: look for an update.",
   "{0} (installée)": "{0} (installed)",
-  "{0} est installée : redémarrer Wallora pour l'utiliser.": "{0} is installed: restart Wallora to use it."
+  "{0} est installée : redémarrer Wallora pour l'utiliser.": "{0} is installed: restart Wallora to use it.",
+  "Fond suivant": "Next wallpaper",
+  "Pas de fond suivant pour {0}.": "No next wallpaper for {0}.",
+  "Le service de rotation n’a pas démarré.": "The rotation service could not start.",
+  "{0} · {1} · toutes les {2} min": "{0} · {1} · every {2} min",
+  "{0} · rotation arrêtée": "{0} · rotation stopped",
+  "Liste de lecture": "Playlist",
+  "Fond unique": "Single wallpaper",
+  "Aléatoire": "Random",
+  "Liste · de haut en bas": "List · top to bottom",
+  "Liste · de bas en haut": "List · bottom to top",
+  "Collection": "Collection",
+  "Ordre de lecture": "Playback order",
+  "Intervalle en minutes (1 à 1 440)": "Interval in minutes (1 to 1,440)",
+  "Crée une collection dans la bibliothèque pour commencer.": "Create a collection in the library to get started.",
+  "L’ordre et la durée sont communs aux écrans de cette collection. Activer la rotation active aussi le démarrage avec la session.": "All screens using this collection share its order and interval. Enabling rotation also enables starting at login.",
+  "Liste vide": "Empty playlist"
 }

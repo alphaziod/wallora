@@ -23,6 +23,8 @@ mod hotkeys_page;
 mod i18n;
 mod launch;
 mod props;
+mod rotation;
+mod rotation_page;
 mod report;
 mod screens;
 mod accent;
@@ -138,6 +140,15 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "--rotation") {
+        return match rotation::worker() {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(code) = launch::command_line(&args).or_else(|| hotkeys::command_line(&args)) {
         return glib::ExitCode::from(code as u8);
     }
@@ -578,6 +589,7 @@ fn build(app: &adw::Application) {
     let tabs = adw::ToggleGroup::builder().css_classes(["wallora-tabs", "round"]).valign(gtk::Align::Center).build();
     tabs.add(adw::Toggle::builder().name("library").label(tr("Bibliothèque")).build());
     tabs.add(adw::Toggle::builder().name("workshop").label(tr("Workshop")).build());
+    tabs.add(adw::Toggle::builder().name("rotation").label(tr("Rotation")).build());
     tabs.add(adw::Toggle::builder().name("hotkeys").label(tr("Raccourcis")).build());
     let header = adw::HeaderBar::builder().title_widget(&tabs).build();
     header.pack_start(&brand);
@@ -983,9 +995,15 @@ fn build(app: &adw::Application) {
             let bar = bar.clone();
             Rc::new(move |text: String| bar.label.set_label(&text))
         };
-        let (page, rebuild) = hotkeys_page::page(say);
+        let rotation = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14)
+            .margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
+        pages.add_named(&rotation, Some("rotation"));
+        let (page, rebuild) = hotkeys_page::page(say.clone());
         pages.add_named(&page, Some("hotkeys"));
         tabs.connect_active_name_notify(move |tabs| {
+            if tabs.active_name().as_deref() == Some("rotation") {
+                rotation_page::build(&rotation, say.clone());
+            }
             if tabs.active_name().as_deref() == Some("hotkeys") {
                 rebuild();
             }
@@ -1638,7 +1656,7 @@ mod tests {
 
     #[test]
     fn library_menu() {
-        let shelves = [collections::Collection { name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
+        let shelves = [collections::Collection { rotation: Default::default(), name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
         let entries = menu_entries(200, 5, 3, &shelves);
         let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
         assert_eq!(labels, ["Ma bibliothèque", "Favoris (5)", "Base de test (200)", "À signaler (3)", "Calme (2)", "Nouvelle collection…"]);

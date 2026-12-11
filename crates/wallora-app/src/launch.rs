@@ -118,7 +118,7 @@ fn systemctl(args: &[&str]) -> Command {
     c
 }
 
-fn active(unit: &str) -> bool {
+pub(crate) fn active(unit: &str) -> bool {
     systemctl(&["is-active", "--quiet", &format!("{unit}.service")]).status().is_ok_and(|s| s.success())
 }
 
@@ -253,7 +253,7 @@ impl Desktop {
 /// What a wallpaper unit is started with: the desktop's own variables, and the app's own config,
 /// data and cache folders — a unit inherits the session's environment otherwise, and read other
 /// folders than the app (the split that kept saved properties from the player).
-fn unit_env(env: &[String]) -> Vec<String> {
+pub(crate) fn unit_env(env: &[String]) -> Vec<String> {
     env.iter()
         .map(|e| format!("--setenv={e}"))
         .chain([
@@ -512,7 +512,11 @@ pub fn apply(dir: &Path) -> Result<String, String> {
         return Err(crate::i18n::trf("{0} est introuvable : Wallora a besoin de systemd pour lancer le fond.", &[missing]));
     }
     let lock_dir = lock_dir().ok_or_else(|| tr(LOCK_UNAVAILABLE))?;
-    apply_in(&lock_dir, dir)
+    let mode = apply_in(&lock_dir, dir)?;
+    if let Err(error) = crate::rotation::ensure() {
+        eprintln!("{error}");
+    }
+    Ok(mode)
 }
 
 /// The launch, with the folder the launch lock lives in.

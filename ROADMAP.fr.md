@@ -8,8 +8,8 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 
 ## Bientôt (0.13a – 0.15a)
 
-1. **Changement automatique** : chaque écran change de fond toutes les X minutes, pris dans une
-   collection. Le raccourci « Pause » met aussi ce minuteur en pause.
+**Réalisé** — Rotation par collection et par écran, pause et historique dans les deux sens.
+
 2. **Petit message à l'écran** quand un raccourci agit (« DP-1 : nom du fond »).
 3. **Raccourcis sous X11 (Openbox…)** : Wallora prend les touches lui-même, sans configuration à
    copier.
