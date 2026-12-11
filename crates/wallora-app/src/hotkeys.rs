@@ -24,6 +24,7 @@ pub enum Action {
     RandomAll,
     /// Every screen to a wallpaper fit for everyone, and back at the next press.
     Presentable,
+    PresentableScreen,
     /// Pauses the wallpapers, and plays them again at the next press.
     Pause,
     /// A wallpaper picked at random on one screen.
@@ -37,7 +38,7 @@ pub enum Action {
 
 /// The actions for every screen at once, then those for one screen, as the page lists them.
 pub const GLOBAL: [Action; 4] = [Action::Open, Action::RandomAll, Action::Presentable, Action::Pause];
-pub const PER_SCREEN: [Action; 4] = [Action::Random, Action::RandomCollection, Action::Previous, Action::Next];
+pub const PER_SCREEN: [Action; 5] = [Action::PresentableScreen, Action::Random, Action::RandomCollection, Action::Previous, Action::Next];
 
 impl Action {
     /// The name `--action` takes, and the file keeps.
@@ -46,6 +47,7 @@ impl Action {
             Action::Open => "open",
             Action::RandomAll => "random-all",
             Action::Presentable => "presentable",
+            Action::PresentableScreen => "presentable-screen",
             Action::Pause => "pause",
             Action::Random => "random",
             Action::RandomCollection => "random-collection",
@@ -69,6 +71,7 @@ impl Action {
             Action::Open => "Ouvrir Wallora",
             Action::RandomAll => "Fond au hasard sur tous les écrans",
             Action::Presentable => "Mode présentable : fonds tout public / retour",
+            Action::PresentableScreen => "Mode présentable sur cet écran / retour",
             Action::Pause => "Pause / reprise des fonds",
             Action::Random => "Fond au hasard",
             Action::RandomCollection => "Fond au hasard dans une collection",
@@ -127,6 +130,7 @@ impl Binding {
 pub struct Config {
     pub bindings: Vec<Binding>,
     pub presentable: Option<String>,
+    pub safe: BTreeMap<String, PathBuf>,
 }
 
 fn file(name: &str) -> PathBuf {
@@ -150,7 +154,7 @@ impl Config {
                 Some(Binding { action, screen, collection: text(b, "collection"), accel: text(b, "accel").unwrap_or_default() })
             })
             .collect();
-        Config { bindings, presentable: text(v, "presentable") }
+        Config { bindings, presentable: text(v, "presentable"), safe: serde_json::from_value(v["safe"].clone()).unwrap_or_default() }
     }
 
     pub fn to_json(&self) -> Value {
@@ -170,7 +174,7 @@ impl Config {
                 Value::Object(o)
             })
             .collect();
-        let mut v = json!({ "bindings": bindings });
+        let mut v = json!({ "bindings": bindings, "safe": self.safe });
         if let Some(p) = &self.presentable {
             v["presentable"] = p.clone().into();
         }
@@ -226,6 +230,9 @@ struct State {
     /// Each screen's wallpapers before the one it shows, the last one last.
     history: BTreeMap<String, Vec<PathBuf>>,
     forward: BTreeMap<String, Vec<PathBuf>>,
+    /// A missing assignment means the connector inherited the running wallpaper.
+    individual: BTreeMap<String, Option<PathBuf>>,
+    started_for_individual: bool,
     /// The screens before the presentable mode: their file, and the wallpaper playing then
     /// (None: nothing was playing). None: the mode is off.
     before: Option<(Value, Option<PathBuf>)>,
@@ -241,12 +248,14 @@ impl State {
             .collect();
         let before = v.get("before").filter(|b| b.is_object()).map(|b| (b["screens"].clone(), b["playing"].as_str().map(PathBuf::from)));
         let forward = serde_json::from_value(v["forward"].clone()).unwrap_or_default();
-        State { history, forward, before }
+        let individual = serde_json::from_value(v["individual"].clone()).unwrap_or_default();
+        let started_for_individual = v["started_for_individual"].as_bool().unwrap_or(false);
+        State { history, forward, before, individual, started_for_individual }
     }
 
     fn to_json(&self) -> Value {
         let history: Map<String, Value> = self.history.iter().map(|(k, l)| (k.clone(), l.iter().map(|p| p.display().to_string()).collect())).collect();
-        let mut v = json!({ "history": history, "forward": self.forward });
+        let mut v = json!({ "history": history, "forward": self.forward, "individual": self.individual, "started_for_individual": self.started_for_individual });
         if let Some((screens, playing)) = &self.before {
             v["before"] = json!({ "screens": screens, "playing": playing.as_ref().map(|p| p.display().to_string()) });
         }
@@ -258,12 +267,10 @@ impl State {
         text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| Self::from_json(&v)).unwrap_or_default()
     }
 
-    fn save(&self) {
+    fn save(&self) -> Result<(), String> {
         let path = file("hotkeys-state.json");
-        let text = serde_json::to_string_pretty(&self.to_json()).unwrap_or_default();
-        if let Err(e) = crate::atomic::write_atomic(&path, text.as_bytes()) {
-            eprintln!("shortcuts state not saved ({}): {e}", path.display());
-        }
+        let bytes = serde_json::to_vec_pretty(&self.to_json()).map_err(|e| e.to_string())?;
+        crate::atomic::write_atomic(&path, &bytes).map_err(|e| e.to_string())
     }
 
     /// `screen` showed `old` before: remembered, once in a row.
@@ -365,7 +372,7 @@ fn write_picks(picks: &[(String, PathBuf)], remember: bool, playing: Option<Path
                 state.remember(screen, &old);
             }
         }
-        state.save();
+        state.save()?;
     }
     for (screen, dir) in picks {
         crate::screens::set_wallpaper(&mut setups, screen, Some(dir.clone()))?;
@@ -386,6 +393,12 @@ fn write_picks(picks: &[(String, PathBuf)], remember: bool, playing: Option<Path
 /// Runs one action. Says what it did.
 pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Result<String, String> {
     let _guard = crate::rotation::settings_lock()?;
+    if matches!(action, Action::Random | Action::RandomCollection | Action::Previous | Action::Next | Action::RandomAll) {
+        let state = State::load();
+        if state.before.is_some() || screen.map_or(!state.individual.is_empty(), |s| state.individual.contains_key(s)) {
+            return Err(tr("Désactive d’abord le mode présentable sur les écrans concernés."));
+        }
+    }
     let need_screen = || screen.map(str::to_owned).ok_or_else(|| tr("Cette action demande un écran : --screen CONNECTEUR (ex. DP-1)."));
     match action {
         Action::Open => Ok(String::new()),
@@ -417,7 +430,7 @@ pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Re
                 if next { trf("Pas de fond suivant pour {0}.", &[&screen]) } else { trf("Pas de fond précédent pour {0}.", &[&screen]) }
             })?;
             give(&[(screen.clone(), dir.clone())], false)?;
-            state.save();
+            state.save()?;
             Ok(trf("{0} : {1}", &[&screen, &name(&dir)]))
         }
         Action::RandomAll => {
@@ -430,7 +443,8 @@ pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Re
             give(&picks, true)?;
             Ok(trf("Fond au hasard sur {0} écran(s).", &[&picks.len().to_string()]))
         }
-        Action::Presentable => presentable(),
+        Action::Presentable => presentable(&connected()),
+        Action::PresentableScreen => presentable_screen(&need_screen()?),
     }
 }
 
@@ -450,7 +464,7 @@ fn spread(screens: &[String], pool: &[PathBuf], random: &mut impl FnMut(usize) -
 /// The presentable mode: on, every screen gets a wallpaper fit for everyone (from the
 /// collection chosen for it, if any) and the screens as they were are kept; off, they are
 /// given back.
-fn presentable() -> Result<String, String> {
+fn presentable(screens: &[String]) -> Result<String, String> {
     let mut state = State::load();
     let path = crate::screens::setups_path().ok_or_else(|| tr("Dossier de configuration introuvable."))?;
     if let Some((screens, playing)) = state.before.take() {
@@ -464,30 +478,96 @@ fn presentable() -> Result<String, String> {
             }
             Some(_) => {}
         }
-        state.save();
+        state.save()?;
         return Ok(tr("Mode présentable arrêté : les fonds d'avant sont revenus."));
     }
-    let screens = connected();
     if screens.is_empty() {
         return Err(tr("Aucun écran trouvé."));
     }
-    let config = Config::load();
-    let pool = pool(config.presentable.as_deref(), true)?;
+    let picks = safe_picks(screens)?;
     let before = crate::screens::load_setups(&path).to_json();
-    state.before = Some((before, crate::launch::playing()));
-    state.save();
-    let picks = spread(&screens, &pool, &mut random_index);
+    state.before = Some((before.clone(), crate::launch::playing()));
+    state.save()?;
     if let Err(e) = give(&picks, false) {
-        // Nothing changed: the mode is not on.
+        crate::screens::save_setups(&wallora_desktop::assign::Setups::from_json(&before), &path).map_err(|e| e.to_string())?;
         let mut state = State::load();
         state.before = None;
-        state.save();
+        state.save()?;
         return Err(e);
     }
     Ok(tr("Mode présentable : fonds tout public sur tous les écrans."))
 }
 
-/// Whether the presentable mode is on.
+/// The GTK button takes its monitor snapshot on the main thread.
+pub fn toggle_all(screens: &[String]) -> Result<String, String> {
+    let _guard = crate::rotation::settings_lock()?;
+    presentable(screens)
+}
+
+fn safe_picks(screens: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+    let config = Config::load();
+    let mut picks = Vec::new();
+    let mut fallback = Vec::new();
+    let mut allowed = None;
+    for screen in screens {
+        if let Some(dir) = config.safe.get(screen) {
+            // Validate again at use time: a project may have changed since selection.
+            let valid = allowed.get_or_insert_with(|| pool(None, true)).as_ref().map_err(Clone::clone)?;
+            if !valid.contains(dir) {
+                return Err(trf("Le fond tout public de {0} n’est plus disponible.", &[screen]));
+            }
+            picks.push((screen.clone(), dir.clone()));
+        } else {
+            fallback.push(screen.clone());
+        }
+    }
+    if !fallback.is_empty() {
+        picks.extend(spread(&fallback, &pool(config.presentable.as_deref(), true)?, &mut random_index));
+    }
+    Ok(picks)
+}
+
+fn presentable_screen(screen: &str) -> Result<String, String> {
+    let mut state = State::load();
+    if state.before.is_some() {
+        return Err(tr("Désactive d’abord le mode présentable global."));
+    }
+    let path = crate::screens::setups_path().ok_or_else(|| tr("Dossier de configuration introuvable."))?;
+    let mut setups = crate::screens::load_setups(&path);
+    if let Some(previous) = state.individual.remove(screen) {
+        setups.set_wallpaper(screen, previous);
+        crate::screens::save_setups(&setups, &path).map_err(|e| e.to_string())?;
+        if state.individual.is_empty() && state.started_for_individual {
+            crate::launch::stop();
+            state.started_for_individual = false;
+        }
+        state.save()?;
+        return Ok(trf("{0} : fond précédent restauré.", &[screen]));
+    }
+    let picks = safe_picks(&[screen.to_owned()])?;
+    state.individual.insert(screen.to_owned(), setups.get(screen).and_then(|s| s.wallpaper.clone()));
+    let playing = crate::launch::playing();
+    state.started_for_individual |= playing.is_none();
+    state.save()?;
+    if let Err(error) = write_picks(&picks, false, playing) {
+        crate::screens::save_setups(&setups, &path).map_err(|e| e.to_string())?;
+        state.individual.remove(screen);
+        if state.individual.is_empty() {
+            state.started_for_individual = false;
+        }
+        state.save()?;
+        return Err(error);
+    }
+    Ok(trf("{0} : {1}", &[screen, &name(&picks[0].1)]))
+}
+
+/// Read the snapshot once per tick, including the global override.
+pub fn protected_screens() -> impl Fn(&str) -> bool {
+    let state = State::load();
+    move |screen| state.before.is_some() || state.individual.contains_key(screen)
+}
+
+/// Whether the global presentable mode is on.
 pub fn presentable_on() -> bool {
     State::load().before.is_some()
 }
@@ -637,7 +717,7 @@ mod tests {
 
     #[test]
     fn the_file_keeps_what_it_is_given_and_drops_what_cannot_run() {
-        let mut c = Config { bindings: vec![b(Action::RandomAll, None, "<Super>r"), b(Action::Previous, Some("DP-2"), "<Super>p")], presentable: Some("Boulot".into()) };
+        let mut c = Config { bindings: vec![b(Action::RandomAll, None, "<Super>r"), b(Action::Previous, Some("DP-2"), "<Super>p")], presentable: Some("Boulot".into()), safe: BTreeMap::from([("DP-1".into(), "/test/one".into())]) };
         c.bindings[1].collection = Some("x".into());
         assert_eq!(Config::from_json(&c.to_json()), c);
         // An action for one screen without its screen, an unknown action: left out.

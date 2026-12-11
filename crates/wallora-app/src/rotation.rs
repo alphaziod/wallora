@@ -77,7 +77,7 @@ impl Clock {
 
 type Clocks = BTreeMap<String, Clock>;
 
-fn schedules(all: &[collections::Collection], clocks: &mut Clocks, now: u64, paused: bool) -> Vec<String> {
+fn schedules(all: &[collections::Collection], clocks: &mut Clocks, now: u64, is_paused: impl Fn(&str) -> bool) -> Vec<String> {
     clocks.retain(|s, _| all.iter().any(|c| c.rotation.screens.contains(s)));
     let mut due = Vec::new();
     for c in all {
@@ -91,6 +91,7 @@ fn schedules(all: &[collections::Collection], clocks: &mut Clocks, now: u64, pau
                 clock.due = now + u64::from(r.minutes) * 60;
                 clock.paused = None;
             }
+            let paused = is_paused(screen);
             clock.pause(now, paused);
             if !paused && now >= clock.due {
                 due.push(screen.clone());
@@ -118,7 +119,8 @@ fn enabled(all: &[collections::Collection]) -> bool {
 }
 
 fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: bool) -> Result<(), String> {
-    let due = schedules(all, clocks, now, paused);
+    let protected = hotkeys::protected_screens();
+    let due = schedules(all, clocks, now, |screen| paused || protected(screen));
     if due.is_empty() {
         return Ok(());
     }
@@ -145,7 +147,8 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
     }
     if !picks.is_empty() {
         let _guard = settings_lock()?;
-        if wallora_desktop::user_paused() || hotkeys::presentable_on() || launch::playing().is_none() {
+        let protected = hotkeys::protected_screens();
+        if wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
             *clocks = load_clocks();
             return Ok(());
         }
@@ -168,7 +171,7 @@ pub fn worker() -> Result<(), String> {
     loop {
         let all = collections::load();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let paused = wallora_desktop::user_paused() || hotkeys::presentable_on();
+        let paused = wallora_desktop::user_paused();
         let before = clocks.clone();
         tick(&mut clocks, &all, now, paused)?;
         if before != clocks {
@@ -280,6 +283,54 @@ mod tests {
         assert_eq!(shown(), dirs[0]);
         hotkeys::run(Action::Next, Some("DP-2"), None).unwrap();
         assert_eq!(shown(), dirs[1]);
+
+        let mut keys = hotkeys::Config::default();
+        keys.safe.insert("DP-2".into(), dirs[0].clone());
+        keys.safe.insert("DP-1".into(), dirs[1].clone());
+        keys.save().unwrap();
+        let screens = vec![String::from("DP-1"), String::from("DP-2")];
+        let first = || wallora_desktop::assign::Setups::load().get("DP-1").and_then(|s| s.wallpaper.clone());
+        hotkeys::run(Action::PresentableScreen, Some("DP-2"), None).unwrap();
+        assert_eq!(shown(), dirs[0]);
+        assert_eq!(first(), None);
+        assert!(hotkeys::run(Action::Previous, Some("DP-2"), None).is_err());
+        hotkeys::run(Action::PresentableScreen, Some("DP-1"), None).unwrap();
+        assert_eq!(first(), Some(dirs[1].clone()));
+        hotkeys::toggle_all(&screens).unwrap();
+        assert!(hotkeys::run(Action::PresentableScreen, Some("DP-1"), None).is_err());
+        hotkeys::toggle_all(&screens).unwrap();
+        hotkeys::run(Action::PresentableScreen, Some("DP-1"), None).unwrap();
+        assert_eq!(first(), None);
+        assert_eq!(shown(), dirs[0]);
+        assign(&mut all, "DP-1", Some("A"), 1, Order::Forward);
+        tick(&mut clocks, &all, 240, false).unwrap();
+        assert_eq!(first(), Some(dirs[0].clone()));
+        tick(&mut clocks, &all, 300, false).unwrap();
+        assert_eq!(first(), Some(dirs[1].clone()));
+        assert_eq!(shown(), dirs[0]);
+        assert_eq!(clocks["DP-2"].paused, Some(240));
+        hotkeys::run(Action::PresentableScreen, Some("DP-2"), None).unwrap();
+        assert_eq!(shown(), dirs[1]);
+        tick(&mut clocks, &all, 301, false).unwrap();
+        assert_eq!(clocks["DP-2"].due, 351);
+        let before = wallora_desktop::assign::Setups::load();
+        hotkeys::toggle_all(&screens).unwrap();
+        assert_eq!(shown(), dirs[0]);
+        assert_eq!(first(), Some(dirs[1].clone()));
+        tick(&mut clocks, &all, 320, false).unwrap();
+        save_clocks(&clocks).unwrap();
+        clocks = load_clocks();
+        tick(&mut clocks, &all, 540, false).unwrap();
+        hotkeys::toggle_all(&screens).unwrap();
+        assert_eq!(wallora_desktop::assign::Setups::load(), before);
+        tick(&mut clocks, &all, 550, false).unwrap();
+        assert_eq!(clocks["DP-2"].due, 581);
+        assert_eq!(clocks["DP-1"].due, 590);
+        keys.safe.insert("DP-2".into(), root.join("missing"));
+        keys.save().unwrap();
+        assert!(hotkeys::toggle_all(&screens).is_err());
+        assert_eq!(wallora_desktop::assign::Setups::load(), before);
+        assert!(!hotkeys::presentable_on());
     }
 
     #[test]
@@ -301,16 +352,16 @@ mod tests {
         assign(&mut all, "DP-1", Some("A"), 1, Order::Forward);
         assign(&mut all, "DP-2", Some("B"), 1440, Order::Reverse);
         let mut clocks = Clocks::default();
-        assert_eq!(schedules(&all, &mut clocks, 100, false), ["DP-1", "DP-2"]);
+        assert_eq!(schedules(&all, &mut clocks, 100, |_| false), ["DP-1", "DP-2"]);
         clocks.get_mut("DP-1").unwrap().due = 160;
         clocks.get_mut("DP-2").unwrap().due = 86500;
-        assert!(schedules(&all, &mut clocks, 159, false).is_empty());
-        assert_eq!(schedules(&all, &mut clocks, 160, false), ["DP-1"]);
+        assert!(schedules(&all, &mut clocks, 159, |_| false).is_empty());
+        assert_eq!(schedules(&all, &mut clocks, 160, |_| false), ["DP-1"]);
         assign(&mut all, "DP-1", Some("B"), 1440, Order::Reverse);
         assert!(all[0].rotation.screens.is_empty());
-        assert_eq!(schedules(&all, &mut clocks, 161, false), ["DP-1"]);
+        assert_eq!(schedules(&all, &mut clocks, 161, |_| false), ["DP-1"]);
         assign(&mut all, "DP-1", None, 1, Order::Random);
-        assert!(schedules(&all, &mut clocks, 170, false).is_empty());
+        assert!(schedules(&all, &mut clocks, 170, |_| false).is_empty());
         assert!(!clocks.contains_key("DP-1"));
     }
 

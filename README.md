@@ -117,6 +117,10 @@ If the extension is missing or outdated, open **Settings** from the banner. Expa
 
 By default, the extension pauses a screen when its top window is maximized and covers the work area. A smaller window on top or the overview resumes playback. Your explicit playback settings take precedence.
 
+## Presentable mode
+
+In **Shortcuts**, choose a presentable wallpaper for each screen or leave the automatic collection choice. Use **Toggle** or assign a shortcut for one screen or all screens. Toggle again to restore the previous wallpapers and resume their timers. Turn off the global mode before toggling individual screens.
+
 ## Rotation
 
 Open **Rotation**, choose a screen and a local collection, set 1 to 1,440 minutes and select **Apply**.

@@ -709,5 +709,14 @@
   "Raccourcis enregistrés, mais le bureau ne les a pas pris : {0}": "Shortcuts saved, but the desktop did not accept them: {0}",
   "Extension GNOME manquante. Installe-la pour détecter les fenêtres Wayland.": "GNOME extension missing. Install it to detect Wayland windows.",
   "Une mise à jour de l’extension GNOME est disponible.": "An update for the GNOME extension is available.",
-  "Impossible de lire les extensions activées dans GNOME.": "Could not read the list of enabled GNOME extensions."
+  "Impossible de lire les extensions activées dans GNOME.": "Could not read the list of enabled GNOME extensions.",
+  "Mode présentable sur cet écran / retour": "Presentable mode on this screen / restore",
+  "Le fond tout public de {0} n’est plus disponible.": "The presentable wallpaper for {0} is no longer available.",
+  "Désactive d’abord le mode présentable global.": "Turn off global presentable mode first.",
+  "{0} : fond précédent restauré.": "{0}: previous wallpaper restored.",
+  "Fond tout public": "Presentable wallpaper",
+  "Choix automatique dans la collection": "Automatic choice from the collection",
+  "Fond indisponible. Choisis un autre fond.": "Wallpaper unavailable. Choose another wallpaper.",
+  "Basculer": "Toggle",
+  "Désactive d’abord le mode présentable sur les écrans concernés.": "Turn off presentable mode on the affected screens first."
 }

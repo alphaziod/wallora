@@ -68,13 +68,18 @@ impl Page {
         prefs.add(&global);
 
         let screens = hotkeys::screen_order(&crate::screens::now());
+        let mut selectors = Vec::new();
         for (i, connector) in screens.iter().enumerate() {
             let group = adw::PreferencesGroup::builder().title(trf("Écran {0} — {1}", &[&(i + 1).to_string(), connector])).build();
             for action in hotkeys::PER_SCREEN {
                 group.add(&self.row(action, Some(connector)));
             }
+            let choice = adw::ComboRow::builder().title(tr("Fond tout public")).enable_search(true).sensitive(false).build();
+            group.add(&choice);
+            selectors.push((connector.clone(), choice));
             prefs.add(&group);
         }
+        self.load_choices(selectors);
         // Shortcuts kept for a screen that is not plugged in now: listed, to clear them.
         let away: Vec<Binding> = self.config.borrow().bindings.iter().filter(|b| b.screen.as_ref().is_some_and(|s| !screens.contains(s))).cloned().collect();
         if !away.is_empty() {
@@ -90,11 +95,76 @@ impl Page {
         self.root.append(&prefs);
     }
 
+    fn load_choices(self: &Rc<Self>, selectors: Vec<(String, adw::ComboRow)>) {
+        if selectors.is_empty() {
+            return;
+        }
+        let page = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(entries) = gio::spawn_blocking(|| {
+                wallora_library::scan().into_iter()
+                    .filter(|w| !w.is_mature() && wallora_library::unsupported_reason(w).is_none())
+                    .map(|w| (w.title, w.dir)).collect::<Vec<_>>()
+            }).await else { return };
+            let Some(page) = page.upgrade() else { return };
+            let model = gtk::StringList::new(&[&tr("Choix automatique dans la collection")]);
+            for (name, _) in &entries {
+                model.append(name);
+            }
+            let entries = Rc::new(entries);
+            for (connector, row) in selectors {
+                let current = page.config.borrow().safe.get(&connector).cloned();
+                let index = current.as_ref().and_then(|path| entries.iter().position(|(_, p)| p == path));
+                row.set_model(Some(&model));
+                if current.is_some() && index.is_none() {
+                    row.set_selected(gtk::INVALID_LIST_POSITION);
+                    row.set_subtitle(&tr("Fond indisponible. Choisis un autre fond."));
+                } else {
+                    row.set_selected(index.map_or(0, |i| i as u32 + 1));
+                }
+                row.set_sensitive(true);
+                let (page, entries) = (page.clone(), entries.clone());
+                row.connect_selected_notify(move |r| {
+                    let mut config = page.config.borrow_mut();
+                    if let Some((_, dir)) = (r.selected() as usize).checked_sub(1).and_then(|i| entries.get(i)) {
+                        config.safe.insert(connector.clone(), dir.clone());
+                    } else {
+                        config.safe.remove(&connector);
+                    }
+                    r.set_subtitle("");
+                    if let Err(error) = config.save() {
+                        (page.say)(error);
+                    }
+                });
+            }
+        });
+    }
+
     /// The row of one action: its name, its keys (a button that listens when clicked), and for
     /// the collection action the collection it picks in.
     fn row(self: &Rc<Self>, action: Action, screen: Option<&str>) -> adw::ActionRow {
         let current = self.config.borrow().get(action, screen).cloned();
         let row = adw::ActionRow::builder().title(glib::markup_escape_text(&action.label())).build();
+        if matches!(action, Action::Presentable | Action::PresentableScreen) {
+            let toggle = gtk::Button::builder().label(tr("Basculer")).valign(gtk::Align::Center).build();
+            let (say, screen) = (self.say.clone(), screen.map(str::to_owned));
+            toggle.connect_clicked(move |b| {
+                let (say, screen, b) = (say.clone(), screen.clone(), b.clone());
+                let screens = hotkeys::screen_order(&crate::screens::now());
+                b.set_sensitive(false);
+                glib::spawn_future_local(async move {
+                    let result = gio::spawn_blocking(move || match screen {
+                        Some(s) => hotkeys::run(action, Some(&s), None),
+                        None => hotkeys::toggle_all(&screens),
+                    }).await;
+                    if let Ok(Ok(text) | Err(text)) = result {
+                        say(text);
+                    }
+                    b.set_sensitive(true);
+                });
+            });
+            row.add_suffix(&toggle);
+        }
         if action == Action::RandomCollection {
             let names: Vec<String> = crate::collections::load().into_iter().map(|c| c.name).collect();
             let mut shown = vec![tr("Choisir une collection")];

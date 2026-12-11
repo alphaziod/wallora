@@ -14,6 +14,7 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 - Sous X11, règle les touches dans Raccourcis. Elles fonctionnent fenêtre fermée sans modifier la configuration du gestionnaire de fenêtres.
 - Un bandeau ouvre les réglages pour installer ou mettre à jour l’extension GNOME et restaurer la version précédente.
 - GNOME met par défaut le fond en pause quand la fenêtre agrandie au premier plan couvre l’écran.
+- Le mode présentable garde un fond par écran et reprend chaque minuterie après une bascule globale ou individuelle.
 
 ## Ensuite (0.2 – 0.3)
 

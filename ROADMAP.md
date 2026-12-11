@@ -14,6 +14,7 @@ your Steam client, and whatever is shared lives on GitHub.
 - Native X11 shortcuts work with the library closed. Set them in Shortcuts without editing the window manager configuration.
 - A banner links to Settings to install or update the GNOME extension and restore the previous version.
 - GNOME pauses a covered screen by default when its top window is maximized.
+- Presentable mode remembers a wallpaper per screen and restores each rotation timer after a global or individual toggle.
 
 ## Next (0.2 – 0.3)
 
