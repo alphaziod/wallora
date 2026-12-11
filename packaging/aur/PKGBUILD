@@ -1,6 +1,6 @@
 pkgbase=wallora-git
 pkgname=(wallora-git wallora-steam-git)
-pkgver=0.1.0.r181.gd68f1ba
+pkgver=0.1.0.r336.g4023fef
 pkgrel=1
 pkgdesc='Animated wallpapers for Linux'
 arch=('x86_64')
@@ -24,14 +24,29 @@ prepare() {
 
 build() {
     cd wallora
+    # Keep local Cargo registry and checkout paths out of Rust panic locations.
+    # QuickJS is compiled by the C compiler and embeds __FILE__ in its assertions.
+    export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/build"
+    local -a flags
+    read -ra flags <<< "${RUSTFLAGS:-}"
+    flags+=("--remap-path-prefix=$HOME=/build" "--remap-path-prefix=$srcdir=/build/src")
+    printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f' "${flags[@]}"
+    export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%$'\x1f'}
     CARGO_TARGET_DIR=target cargo build --frozen --release --workspace --exclude wallora-steam
     CARGO_TARGET_DIR=target cargo build --frozen --release -p wallora-steam
 }
 
 package_wallora-git() {
     depends=('gtk4' 'libadwaita' 'openssl' 'wayland' 'libxkbcommon' 'libxkbcommon-x11'
-             'vulkan-icd-loader' 'vulkan-driver' 'systemd' 'gcc-libs' 'glibc')
+             'vulkan-icd-loader' 'vulkan-driver' 'gcc-libs' 'glibc')
     optdepends=('wallora-steam-git: Workshop browsing and subscriptions'
+                'systemd: user service management and automatic player restart'
+                'bubblewrap: isolate local Web wallpapers'
+                'xorg-server-xvfb: private display for Web wallpapers'
+                'xorg-xauth: authenticate the private display'
+                'python-gobject: Web wallpaper helper'
+                'python-cairo: Web wallpaper frames'
+                'webkit2gtk-4.1: render local Web wallpapers'
                 'ffmpeg: video decoding'
                 'libpulse: audio capture'
                 'fontconfig: font lookup'
@@ -56,12 +71,10 @@ package_wallora-git() {
 }
 
 package_wallora-steam-git() {
-    pkgdesc='Steamworks Workshop helper for Wallora, with Valve runtime'
-    license=('GPL-3.0-or-later' 'LicenseRef-Valve-Steamworks')
+    pkgdesc='Steamworks Workshop helper for Wallora (supply the Valve runtime separately)'
     depends=('gcc-libs' 'glibc')
     provides=('wallora-steam')
     conflicts=('wallora-steam')
     cd wallora
     install -Dm755 target/release/wallora-steam "$pkgdir/usr/bin/wallora-steam"
-    install -Dm755 target/release/libsteam_api.so "$pkgdir/usr/lib/libsteam_api.so"
 }

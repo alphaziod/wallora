@@ -8,7 +8,12 @@ podman build -t "$image" "$root/packaging/appimage"
 mkdir -p "$root/target/appimage"
 # The crates downloaded once are kept between builds; the container's own target folder too
 # (its programs are linked against Debian's glibc, never mixed with the host's).
-podman run --rm \
+options=()
+if [[ -n ${APPIMAGE_RUNTIME_FILE:-} ]]; then
+    test -f "$APPIMAGE_RUNTIME_FILE"
+    options+=(-v "$(realpath "$APPIMAGE_RUNTIME_FILE"):/runtime-x86_64:ro" -e APPIMAGE_RUNTIME_FILE=/runtime-x86_64)
+fi
+podman run --rm "${options[@]}" \
     -v "$root:/src:Z" \
     -v wallora-appimage-cargo:/opt/cargo/registry \
     -e CARGO_TARGET_DIR=/src/target/appimage/build \

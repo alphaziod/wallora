@@ -1,0 +1,32 @@
+{
+  "app-id": "io.github.wallora.Wallora",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "50",
+  "sdk": "org.gnome.Sdk",
+  "command": "wallora",
+  "finish-args": [
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--share=ipc",
+    "--device=dri",
+    "--socket=pulseaudio",
+    "--filesystem=xdg-data/Steam/steamapps/workshop/content/431960:ro",
+    "--filesystem=xdg-data/Steam/steamapps/common/wallpaper_engine/assets:ro",
+    "--talk-name=org.freedesktop.Notifications"
+  ],
+  "modules": [
+    {
+      "name": "wallora",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cp -a bin share /app/"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "stage"
+        }
+      ]
+    }
+  ]
+}

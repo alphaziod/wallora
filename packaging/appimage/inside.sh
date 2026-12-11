@@ -28,5 +28,12 @@ done
 install -m755 "$bin/wallora-steam" "$appdir/usr/bin/wallora-steam"
 find "$appdir" -name 'libsteam_api.so*' -delete
 chmod -R a+rX "$appdir"
-rm -f "$out/Wallora-x86_64.AppImage"
-ARCH=x86_64 appimagetool-x86_64.AppImage "$appdir" "$out/Wallora-x86_64.AppImage"
+# A local runtime makes repacking possible offline. Keep the last good build on failure.
+options=()
+if [[ -n ${APPIMAGE_RUNTIME_FILE:-} ]]; then
+    options+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
+fi
+packed=$(mktemp -d "$out/.pack.XXXXXXXX")
+ARCH=x86_64 appimagetool-x86_64.AppImage "${options[@]}" "$appdir" "$packed/Wallora-x86_64.AppImage"
+mv "$packed/Wallora-x86_64.AppImage" "$out/Wallora-x86_64.AppImage"
+rmdir "$packed"
