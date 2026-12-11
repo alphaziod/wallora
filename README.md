@@ -111,6 +111,10 @@ On native X11, set your keys in **Shortcuts**. Wallora registers only the combin
 A small helper follows changes and starts at login separately from the wallpaper. Clear all keys to stop it.
 On GNOME, Wallora uses the desktop’s custom shortcuts. The desktop notification service briefly shows the result.
 
+## GNOME extension
+
+If the extension is missing or outdated, open **Settings** from the banner. Expand **Wallora's GNOME extension** to install or update it. Sign out and back in to load it. After an update you can restore the previous version from the same row.
+
 ## Rotation
 
 Open **Rotation**, choose a screen and a local collection, set 1 to 1,440 minutes and select **Apply**.

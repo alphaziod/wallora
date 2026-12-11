@@ -10,6 +10,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - Rotation by collection and screen, shuffled rounds or ordered playback, pause and back/forward history.
 - Shortcuts show a brief desktop notification with the result of the action.
 - Native X11 shortcuts work with the library closed. Set them in Shortcuts without editing the window manager configuration.
+- A banner links to Settings to install or update the GNOME extension and restore the previous version.
 
 ## [0.12a] - 2026-12-10
 

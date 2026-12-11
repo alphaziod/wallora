@@ -639,6 +639,20 @@ fn build(app: &adw::Application) {
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
+    let warning = adw::Banner::builder().button_label(tr("Réglages")).build();
+    let refresh_warning = |banner: &adw::Banner| {
+        let message = extension::warning(extension::state());
+        banner.set_title(message.as_deref().unwrap_or_default());
+        banner.set_revealed(message.is_some());
+    };
+    refresh_warning(&warning);
+    let settings_button = prefs.downgrade();
+    warning.connect_button_clicked(move |_| {
+        if let Some(button) = settings_button.upgrade() {
+            button.emit_clicked();
+        }
+    });
+    toolbar.add_top_bar(&warning);
     toolbar.set_content(Some(&pages));
     toolbar.add_bottom_bar(&bar_box);
 
@@ -952,7 +966,9 @@ fn build(app: &adw::Application) {
         prefs.connect_clicked(move |b| {
             let bar = bar.clone();
             let reload = reload.clone();
+            let warning = warning.clone();
             settings::open(b, move |what| {
+                refresh_warning(&warning);
                 if what.library {
                     reload();
                 }

@@ -706,5 +706,8 @@
   "Raccourci X11 déjà utilisé · {0}": "X11 shortcut already in use · {0}",
   "Sous X11, Wallora prend les raccourcis directement, même quand sa fenêtre est fermée.": "On X11, Wallora handles shortcuts directly, even with its window closed.",
   "Raccourcis enregistrés.": "Shortcuts saved.",
-  "Raccourcis enregistrés, mais le bureau ne les a pas pris : {0}": "Shortcuts saved, but the desktop did not accept them: {0}"
+  "Raccourcis enregistrés, mais le bureau ne les a pas pris : {0}": "Shortcuts saved, but the desktop did not accept them: {0}",
+  "Extension GNOME manquante. Installe-la pour détecter les fenêtres Wayland.": "GNOME extension missing. Install it to detect Wayland windows.",
+  "Une mise à jour de l’extension GNOME est disponible.": "An update for the GNOME extension is available.",
+  "Impossible de lire les extensions activées dans GNOME.": "Could not read the list of enabled GNOME extensions."
 }

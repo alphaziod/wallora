@@ -60,7 +60,16 @@ pub fn state() -> State {
     if gnome::shell_pid().is_none() {
         return State::NotGnome;
     }
-    folder().map_or(State::NotGnome, |d| state_of(&d))
+    folder().map_or(State::Missing, |d| state_of(&d))
+}
+
+pub fn warning(state: State) -> Option<String> {
+    use crate::i18n::tr;
+    match state {
+        State::Missing => Some(tr("Extension GNOME manquante. Installe-la pour détecter les fenêtres Wayland.")),
+        State::Outdated => Some(tr("Une mise à jour de l’extension GNOME est disponible.")),
+        State::NotGnome | State::Current => None,
+    }
 }
 
 /// Where the version replaced by the last install is kept (outside the shell's extensions
@@ -121,19 +130,24 @@ fn with_uuid(list: &str, uuid: &str) -> Option<String> {
     Some(format!("[{}]", all.join(", ")))
 }
 
+fn install_files(dir: &Path, backup: &Path) -> std::io::Result<()> {
+    if state_of(dir) == State::Outdated {
+        copy_files(dir, backup)?;
+    }
+    write_into(dir)
+}
+
 /// Installs or updates the extension and turns it on (GNOME's `enabled-extensions`).
 /// Blocking (it runs `gsettings`): off the main thread. Err: what went wrong, for the user.
 pub fn install() -> Result<(), String> {
     let dir = folder().ok_or_else(|| crate::i18n::tr("GNOME Shell est introuvable."))?;
     // Nothing is replaced without a copy: the version there before can be put back.
-    if state_of(&dir) == State::Outdated {
-        copy_files(&dir, &backup_dir()).map_err(|e| e.to_string())?;
-    }
-    write_into(&dir).map_err(|e| e.to_string())?;
+    install_files(&dir, &backup_dir()).map_err(|e| e.to_string())?;
     let bus = gnome::bus().ok_or_else(|| crate::i18n::tr("GNOME Shell est introuvable."))?;
     let root = gnome::shell_root();
-    if let Some(list) = gnome::shell_setting(&root, "enabled-extensions")
-        && let Some(new) = with_uuid(&list, UUID)
+    let list = gnome::shell_setting(&root, "enabled-extensions")
+        .ok_or_else(|| crate::i18n::tr("Impossible de lire les extensions activées dans GNOME."))?;
+    if let Some(new) = with_uuid(&list, UUID)
         && !gnome::set_shell_setting(&root, &bus, "enabled-extensions", &new)
     {
         return Err(crate::i18n::tr("l'extension est copiée, mais GNOME n'a pas accepté de l'activer."));
@@ -156,6 +170,28 @@ pub fn restore_backup() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warnings_and_upgrade_follow_the_installed_files() {
+        let root = std::env::temp_dir().join(format!("wallora-upgrade-{}", std::process::id()));
+        let dir = root.join("extension");
+        let backup = root.join("backup");
+        assert!(warning(State::NotGnome).is_none());
+        assert!(warning(state_of(&dir)).is_some());
+        install_files(&dir, &backup).unwrap();
+        assert!(warning(state_of(&dir)).is_none());
+        assert!(!backup.exists());
+        std::fs::write(dir.join("extension.js"), "previous").unwrap();
+        std::fs::write(dir.join("old.js"), "extra").unwrap();
+        assert!(warning(state_of(&dir)).is_some());
+        install_files(&dir, &backup).unwrap();
+        assert_eq!(state_of(&dir), State::Current);
+        assert!(!dir.join("old.js").exists());
+        copy_files(&backup, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("extension.js")).unwrap(), "previous");
+        assert_eq!(std::fs::read_to_string(dir.join("old.js")).unwrap(), "extra");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_uuid_is_added_once() {

@@ -115,6 +115,10 @@ Sous X11 natif, choisis tes touches dans **Raccourcis**. Wallora réserve unique
 Un utilitaire suit les changements et démarre à la connexion, indépendamment du fond. Efface toutes les touches pour l’arrêter.
 Sous GNOME, Wallora utilise les raccourcis du bureau. Le service de notifications affiche brièvement le résultat.
 
+## Extension GNOME
+
+Si l’extension manque ou doit être mise à jour, ouvre les **Réglages** depuis le bandeau. Déplie **Extension GNOME de Wallora** pour l’installer ou la mettre à jour. Déconnecte-toi puis reconnecte-toi pour la charger. Après une mise à jour, tu peux restaurer la version précédente au même endroit.
+
 ## Rotation
 
 Dans **Rotation**, choisis un écran, une collection locale et un délai de 1 à 1 440 minutes, puis **Appliquer**.

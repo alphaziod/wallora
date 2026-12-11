@@ -12,8 +12,7 @@ your Steam client, and whatever is shared lives on GitHub.
 
 - Shortcuts show a brief desktop notification with the result of the action.
 - Native X11 shortcuts work with the library closed. Set them in Shortcuts without editing the window manager configuration.
-4. **The GNOME extension handled by the app**: install, update, and a clear warning when it is
-   missing.
+- A banner links to Settings to install or update the GNOME extension and restore the previous version.
 5. **Pause under GNOME when a maximized window covers the wallpaper.**
 
 ## Next (0.2 – 0.3)

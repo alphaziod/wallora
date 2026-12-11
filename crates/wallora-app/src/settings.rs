@@ -169,15 +169,20 @@ fn extension_row() -> Option<adw::ExpanderRow> {
         .build();
     row.add_row(&steps);
     let after = |row: &adw::ExpanderRow, buttons: [&gtk::Button; 2], res: Result<(), String>, ok: String| {
+        let done = res.is_ok();
         row.set_subtitle(&res.map_or_else(|e| trf("Échec : {0}", &[&e]), |_| ok));
         for b in buttons {
-            b.set_visible(false);
+            b.set_sensitive(true);
+            if done {
+                b.set_visible(false);
+            }
         }
     };
     {
         let (row, back) = (row.clone(), back.clone());
         install.connect_clicked(move |b| {
             b.set_sensitive(false);
+            back.set_sensitive(false);
             let (row, b, back) = (row.clone(), b.clone(), back.clone());
             gtk::glib::spawn_future_local(async move {
                 let res = gtk::gio::spawn_blocking(extension::install).await.unwrap_or_else(|_| Err(String::new()));
@@ -189,6 +194,7 @@ fn extension_row() -> Option<adw::ExpanderRow> {
         let (row, install) = (row.clone(), install.clone());
         back.connect_clicked(move |b| {
             b.set_sensitive(false);
+            install.set_sensitive(false);
             let (row, b, install) = (row.clone(), b.clone(), install.clone());
             gtk::glib::spawn_future_local(async move {
                 let res = gtk::gio::spawn_blocking(extension::restore_backup).await.unwrap_or_else(|_| Err(String::new()));
@@ -472,8 +478,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
                 cfg.borrow_mut().insert(crate::accent::KEY.into(), accent);
             }
             save(&cfg.borrow());
-            on_change(what);
         }
+        // The extension can change without altering config.json.
+        on_change(what);
     });
     dialog.present(Some(parent));
 }

@@ -12,8 +12,7 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 
 - Les raccourcis affichent une notification brève avec le résultat de l’action.
 - Sous X11, règle les touches dans Raccourcis. Elles fonctionnent fenêtre fermée sans modifier la configuration du gestionnaire de fenêtres.
-4. **Extension GNOME gérée par l'appli** : installation, mise à jour, et un avertissement clair
-   quand elle manque.
+- Un bandeau ouvre les réglages pour installer ou mettre à jour l’extension GNOME et restaurer la version précédente.
 5. **Pause sous GNOME quand une fenêtre agrandie couvre le fond.**
 
 ## Ensuite (0.2 – 0.3)
