@@ -291,6 +291,9 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     controls.append(&subscriptions);
     let status = gtk::Label::builder().xalign(0.0).wrap(true).margin_start(12).margin_end(12).margin_top(6).css_classes(["dim-label", "caption"]).build();
 
+    // --- Valve's library missing: ask before fetching it ---
+    let missing = MissingSteamFiles::new();
+
     // --- the grid ---
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
@@ -362,6 +365,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&controls);
     content.append(&w.status);
+    content.append(&missing.revealer);
     content.append(&body);
     w.side.set_content(Some(&content));
     w.side.set_sidebar(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&panel).build()));
@@ -374,7 +378,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     // --- behaviour ---
     // Asks Steam for the page on screen.
     let load: Rc<dyn Fn()> = {
-        let (w, state, filter) = (w.clone(), state.clone(), filter.clone());
+        let (w, state, filter, missing) = (w.clone(), state.clone(), filter.clone(), missing.clone());
         Rc::new(move || {
             let (args, id) = {
                 let mut s = state.borrow_mut();
@@ -384,7 +388,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             w.status.set_label(&tr("Question posée à Steam…"));
             w.previous.set_sensitive(false);
             w.next.set_sensitive(false);
-            let (w, state) = (w.clone(), state.clone());
+            let (w, state, missing) = (w.clone(), state.clone(), missing.clone());
             glib::spawn_future_local(async move {
                 let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
                 if state.borrow().request != id {
@@ -394,6 +398,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                     Ok(output) => fill(&w, &state, WorkshopPage::parse(&output)),
                     Err(failure) => {
                         w.status.set_label("");
+                        missing.ask_if(&failure);
                         let message = failure.message();
                         // "Steam ne répond pas : lance Steam…": the title, then what to do.
                         let (title, why) = match message.split_once(&tr(" : ")) {
@@ -411,6 +416,10 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     {
         let load = load.clone();
         again.connect_clicked(move |_| load());
+    }
+    {
+        let load = load.clone();
+        missing.on_fetched(move || load());
     }
     // A new search, order or type starts again at the first page.
     let restart: Rc<dyn Fn()> = {
@@ -488,7 +497,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             let Some(item) = picked(&state.borrow()) else { return };
             button.set_sensitive(false);
             w2.note.set_label(&tr("Abonnement sur Steam…"));
-            let (w3, state, hooks) = (w2.clone(), state.clone(), hooks.clone());
+            let (w3, state, hooks, missing) = (w2.clone(), state.clone(), hooks.clone(), missing.clone());
             glib::spawn_future_local(async move {
                 let args = vec!["subscribe".to_owned(), item.id.clone()];
                 let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(Failure::Other(tr("arrêt inattendu"))));
@@ -502,7 +511,10 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                         };
                         (done, note)
                     }
-                    Err(failure) => (Vec::new(), failure.message()),
+                    Err(failure) => {
+                        missing.ask_if(failure);
+                        (Vec::new(), failure.message())
+                    }
                 };
                 state.borrow_mut().subscribed.extend(done.iter().cloned());
                 show_picked(&w3, &state.borrow());
@@ -547,6 +559,98 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
 }
 
 /// The wallpaper picked in the grid.
+/// Asks, in the page, whether Wallora may fetch Valve's `libsteam_api.so` (its licence keeps it
+/// out of Wallora; many Steam games carry a copy), or take a file the user picks.
+#[derive(Clone)]
+struct MissingSteamFiles {
+    revealer: gtk::Revealer,
+    result: gtk::Label,
+    fetch: gtk::Button,
+    pick: gtk::Button,
+}
+
+impl MissingSteamFiles {
+    fn new() -> Self {
+        let revealer = gtk::Revealer::builder().reveal_child(!steam::api_library_present()).build();
+        let block = gtk::Box::builder().spacing(12).margin_top(8).margin_start(12).margin_end(12).css_classes(["card"]).build();
+        block.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").pixel_size(24).margin_start(12).valign(gtk::Align::Center).build());
+        let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).margin_top(10).margin_bottom(10).build();
+        words.append(&gtk::Label::builder().label(tr("Il manque un fichier Steam pour le Workshop")).xalign(0.0).css_classes(["heading"]).build());
+        words.append(&gtk::Label::builder()
+            .label(tr("La bibliothèque de Valve (libsteam_api.so) ne peut pas être livrée avec Wallora. Beaucoup de jeux Steam en ont une copie : Wallora peut la récupérer sur ce PC. On la récupère ?"))
+            .xalign(0.0).wrap(true).css_classes(["dim-label"]).build());
+        let result = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
+        words.append(&result);
+        block.append(&words);
+        let fetch = gtk::Button::builder().label(tr("Récupérer depuis mes jeux Steam")).css_classes(["suggested-action"]).valign(gtk::Align::Center).build();
+        let pick = gtk::Button::builder().label(tr("Choisir le fichier…")).valign(gtk::Align::Center).margin_end(12).build();
+        block.append(&fetch);
+        block.append(&pick);
+        revealer.set_child(Some(&block));
+        Self { revealer, result, fetch, pick }
+    }
+
+    /// Shows the question again when Steam could not run for want of the library.
+    fn ask_if(&self, failure: &Failure) {
+        if matches!(failure, Failure::NoLibrary) {
+            self.revealer.set_reveal_child(true);
+        }
+    }
+
+    fn done(&self, outcome: Result<(), String>, then: &Rc<dyn Fn()>) {
+        self.fetch.set_sensitive(true);
+        self.pick.set_sensitive(true);
+        match outcome {
+            Ok(()) => {
+                self.result.set_visible(false);
+                self.revealer.set_reveal_child(false);
+                then();
+            }
+            Err(e) => {
+                self.result.set_label(&trf("Échec : {0}", &[&e]));
+                self.result.set_visible(true);
+            }
+        }
+    }
+
+    /// `then`: what to do once the library is in place (ask Steam again).
+    fn on_fetched(&self, then: impl Fn() + 'static) {
+        let then: Rc<dyn Fn()> = Rc::new(then);
+        {
+            let (this, then) = (self.clone(), then.clone());
+            self.fetch.connect_clicked(move |_| {
+                this.fetch.set_sensitive(false);
+                this.pick.set_sensitive(false);
+                this.result.set_label(&tr("Recherche dans les jeux Steam de ce PC…"));
+                this.result.set_visible(true);
+                let (this, then) = (this.clone(), then.clone());
+                glib::spawn_future_local(async move {
+                    let outcome = gio::spawn_blocking(|| steam::fetch_api_library().map(|_| ())).await.unwrap_or_else(|_| Err(tr("arrêt inattendu")));
+                    this.done(outcome, &then);
+                });
+            });
+        }
+        {
+            let (this, then) = (self.clone(), then.clone());
+            self.pick.connect_clicked(move |b| {
+                let dialog = gtk::FileDialog::builder().title(tr("Choisir libsteam_api.so")).build();
+                let window = b.root().and_downcast::<gtk::Window>();
+                let (this, then) = (this.clone(), then.clone());
+                dialog.open(window.as_ref(), gio::Cancellable::NONE, move |res| {
+                    let Ok(file) = res else { return };
+                    let Some(path) = file.path() else { return };
+                    let outcome = steam::install_api_library(&path);
+                    match &outcome {
+                        Ok(()) => crate::journal::info(format!("Steam files: libsteam_api.so copied from {}", path.display())),
+                        Err(e) => crate::journal::warn(format!("Steam files: {} refused: {e}", path.display())),
+                    }
+                    this.done(outcome, &then);
+                });
+            });
+        }
+    }
+}
+
 fn picked(s: &State) -> Option<WorkshopItem> {
     s.selected.and_then(|i| s.items.get(i)).map(|(item, _)| item.clone())
 }

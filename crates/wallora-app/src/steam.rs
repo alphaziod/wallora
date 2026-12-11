@@ -95,6 +95,10 @@ fn is_x86_64_elf(path: &std::path::Path) -> bool {
 /// A 64-bit `libsteam_api.so` shipped by one of the Steam games of this machine (many Linux
 /// games carry one), looked for a few folders deep in every Steam library.
 pub fn find_api_library() -> Option<PathBuf> {
+    find_api_library_in(&wallora_library::steam_libraries())
+}
+
+fn find_api_library_in(libraries: &[PathBuf]) -> Option<PathBuf> {
     fn walk(dir: &std::path::Path, depth: u32) -> Option<PathBuf> {
         let entries = std::fs::read_dir(dir).ok()?;
         let mut dirs = Vec::new();
@@ -110,7 +114,7 @@ pub fn find_api_library() -> Option<PathBuf> {
         }
         dirs.into_iter().find_map(|d| walk(&d, depth - 1))
     }
-    wallora_library::steam_libraries().into_iter().find_map(|l| walk(&l.join("steamapps/common"), 5))
+    libraries.iter().find_map(|l| walk(&l.join("steamapps/common"), 5))
 }
 
 /// Copies `from` into the user's own folder (`user_api_dir`). Err: what went wrong, for the user.
@@ -121,6 +125,20 @@ pub fn install_api_library(from: &std::path::Path) -> Result<(), String> {
     let dir = user_api_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::copy(from, dir.join("libsteam_api.so")).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Finds Valve's library in one of this machine's Steam games and copies it into the user's
+/// own folder. Ok: where it was taken from. Err: what went wrong, for the user.
+pub fn fetch_api_library() -> Result<PathBuf, String> {
+    let result = match find_api_library() {
+        Some(from) => install_api_library(&from).map(|()| from),
+        None => Err(tr("aucun jeu Steam de ce PC n'en a une version 64 bits : prends-la dans le SDK Steamworks.")),
+    };
+    match &result {
+        Ok(from) => crate::journal::info(format!("Steam files: libsteam_api.so copied from {}", from.display())),
+        Err(e) => crate::journal::warn(format!("Steam files: libsteam_api.so not fetched: {e}")),
+    }
+    result
 }
 
 /// Runs `wallora-steam ARGS…` and returns what it printed. Blocking: call it off the main thread.
@@ -411,5 +429,28 @@ mod tests {
         assert!(!dir.join("attempt-seen").exists(), "the program behind the script outlived the cancel");
         assert!(!dir.join("args-seen").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn valve_library_is_found_in_a_game_and_a_32_bit_copy_is_skipped() {
+        let root = std::env::temp_dir().join(format!("wallora-steamlib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let elf = |class: u8| {
+            let mut head = vec![0u8; 64];
+            head[..4].copy_from_slice(b"\x7fELF");
+            head[4] = class;
+            head[18..20].copy_from_slice(&62u16.to_le_bytes());
+            head
+        };
+        let old = root.join("steamapps/common/Old Game/bin");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("libsteam_api.so"), elf(1)).unwrap();
+        assert_eq!(find_api_library_in(std::slice::from_ref(&root)), None, "a 32-bit copy cannot be loaded");
+        let good = root.join("steamapps/common/Game/linux64");
+        std::fs::create_dir_all(&good).unwrap();
+        std::fs::write(good.join("libsteam_api.so"), elf(2)).unwrap();
+        assert_eq!(find_api_library_in(std::slice::from_ref(&root)), Some(good.join("libsteam_api.so")));
+        assert_eq!(find_api_library_in(&[]), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

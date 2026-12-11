@@ -761,5 +761,9 @@
   "Problèmes seulement": "Problems only",
   "Actualiser": "Refresh",
   "Rien pour l’instant.": "Nothing yet.",
-  "Journal copié.": "Journal copied."
+  "Journal copié.": "Journal copied.",
+  "Il manque un fichier Steam pour le Workshop": "A Steam file is missing for the Workshop",
+  "La bibliothèque de Valve (libsteam_api.so) ne peut pas être livrée avec Wallora. Beaucoup de jeux Steam en ont une copie : Wallora peut la récupérer sur ce PC. On la récupère ?": "Valve's library (libsteam_api.so) cannot be shipped with Wallora. Many Steam games carry a copy: Wallora can fetch it from this PC. Fetch it?",
+  "Récupérer depuis mes jeux Steam": "Fetch from my Steam games",
+  "Recherche dans les jeux Steam de ce PC…": "Looking through this PC's Steam games…"
 }

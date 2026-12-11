@@ -255,12 +255,9 @@ fn add_action(ui: &Rc<Ui>, row: &adw::ActionRow, id: &str) {
                     b.set_sensitive(false);
                     let (ui, row, b) = (ui.clone(), row.clone(), b.clone());
                     gtk::glib::spawn_future_local(async move {
-                        let res = gtk::gio::spawn_blocking(|| match steam::find_api_library() {
-                            Some(p) => steam::install_api_library(&p),
-                            None => Err(tr("aucun jeu Steam de ce PC n'en a une version 64 bits : prends-la dans le SDK Steamworks.")),
-                        })
-                        .await
-                        .unwrap_or_else(|_| Err(String::new()));
+                        let res = gtk::gio::spawn_blocking(|| steam::fetch_api_library().map(|_| ()))
+                            .await
+                            .unwrap_or_else(|_| Err(String::new()));
                         match res {
                             Ok(()) => check(&ui),
                             Err(e) => {
