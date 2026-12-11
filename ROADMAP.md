@@ -23,7 +23,9 @@ your Steam client, and whatever is shared lives on GitHub.
 
 ## Next (0.2 – 0.3)
 
-1. **More wallpapers supported**: animated models (MDLV0013), relief in 3D scenes (normal maps),
+- Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
+
+1. **More wallpapers supported**: relief in 3D scenes (normal maps),
    Web wallpapers.
 
 ## Towards 1.0

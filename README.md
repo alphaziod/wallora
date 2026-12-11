@@ -73,6 +73,8 @@ report as in step 3, **with your screenshot**.
 
 ## Features
 
+- Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
+
 - **Native Wayland**: GNOME through the bundled Shell extension; compositors with
   layer-shell (niri, Sway, Hyprland, KDE Plasma). X11 fallback.
 - **Multi-monitor**: one window per screen, drawn at the screen's own resolution and refresh

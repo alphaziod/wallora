@@ -1,4 +1,4 @@
-//! `.mdl` models (`MDLV0017`, `MDLV0021`, `MDLV0023`): static 3D meshes and skinned 2D "puppets".
+//! `.mdl` models (`MDLV0013`, `MDLV0017`, `MDLV0021`, `MDLV0023`): static 3D meshes and skinned 2D "puppets".
 //! `MDLV0021` puppets are `MDLV0023` without the 4 zero bytes ending the mesh, skeleton tagged `MDLS0003`.
 //!
 //! Puppets add sections after the meshes: `MDLS0004` skeleton, optional `MDAT0001` attachment
@@ -21,7 +21,7 @@ pub enum VertexFormat {
     SkinnedMorph,
     /// 20 bytes (MDLV0016): position, uv.
     Flat,
-    /// 52 bytes (MDLV0016): position, 4 bone indices, 4 weights, uv.
+    /// 52 bytes (MDLV0013 and MDLV0016): position, 4 bone indices, 4 weights, uv.
     FlatSkinned,
 }
 
@@ -51,7 +51,7 @@ impl VertexFormat {
         !matches!(self, Self::Static | Self::Flat)
     }
 
-    /// Normal and tangent stored (every layout but MDLV0016's).
+    /// Normal and tangent stored (except the flat layouts).
     fn lit(self) -> bool {
         !matches!(self, Self::Flat | Self::FlatSkinned)
     }
@@ -194,7 +194,7 @@ impl Model {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let version = r.tag("MDLV")?;
-        if ![16, 17, 19, 21, 23].contains(&version) {
+        if ![13, 16, 17, 19, 21, 23].contains(&version) {
             return Err(Error::Unsupported { what: "model version", value: format!("MDLV{version:04}") });
         }
         let flags = r.u32()?;
@@ -204,6 +204,7 @@ impl Model {
             MODEL_PUPPET => true,
             _ => return Err(Error::Unsupported { what: "model flags", value: format!("{flags:#010x}") }),
         };
+        ensure(version != 13 || puppet, "unknown MDLV0013 layout")?;
         let groups = r.u32()?;
         let count = r.u32()?;
         ensure(groups == 1 && count > 0, "unexpected mesh header")?;
@@ -226,7 +227,9 @@ impl Model {
         if puppet {
             // MDLV0021 models carry the same skeleton layout under the tag MDLS0003. MDLV0016 and
             // MDLV0019 (MDLS0002): the same bones, then constraints not read (no IK targets).
-            let skel = if r.next_is("MDLS0002") {
+            let skel = if version == 13 {
+                r.section("MDLS0001", |r| Ok(Skeleton { bones: bone_list(r)?, targets: Vec::new(), order: None }))?
+            } else if r.next_is("MDLS0002") {
                 r.section("MDLS0002", |r| {
                     let bones = bone_list(r)?;
                     r.bytes(r.remaining())?;
@@ -251,9 +254,11 @@ impl Model {
             let targets = skel.targets.len();
             // Puppets without any animation end right after the skeleton (no MDLA0006 at all).
             // Older animations: the same tracks, then only zero bytes (9 in MDLA0003, 34 in MDLA0005).
-            for (tag, tail) in [("MDLA0006", None), ("MDLA0005", Some(34)), ("MDLA0003", Some(9))] {
+            for tag in ["MDLA0006", "MDLA0005", "MDLA0003", "MDLA0001"] {
                 if r.next_is(tag) {
-                    model.animations = r.section(tag, |r| animations(r, bone_count, targets, tail))?;
+                    ensure((tag == "MDLA0001") == (version == 13), "unexpected animation version")?;
+                    model.animations = r.section(tag, |r| animations(r, bone_count, targets, tag))?;
+                    break;
                 }
             }
             if r.next_is("MDLE0002") {
@@ -280,6 +285,10 @@ impl Model {
             model.skeleton = Some(skel);
         }
         r.zeros(1)?;
+        // Some legacy exporters pad the entire file to a fixed buffer size.
+        if version == 13 {
+            r.zeros(r.remaining())?;
+        }
         if !r.is_empty() {
             return Err(Error::Invalid(format!("{} bytes after the end of the model", r.remaining())));
         }
@@ -303,10 +312,11 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     let material = r.cstr()?.to_string();
     ensure(!material.is_empty(), "empty material")?;
     let mesh_flags = r.u32()?;
-    let bounds = if version == 16 { [0.0; 6] } else { r.f32s::<6>()? };
+    let bounds = if version <= 16 { [0.0; 6] } else { r.f32s::<6>()? };
     // The bounds drive the shadow box and the normal matrix: a NaN there poisons the 3D pass.
     ensure(bounds.iter().all(|x| x.is_finite()), "non-finite bounds")?;
-    let vflags = r.u32()?;
+    // MDLV0013 stores the vertex flags only once in the model header.
+    let vflags = if version == 13 { MODEL_PUPPET } else { r.u32()? };
     let format = VertexFormat::from_flags(vflags)
         .ok_or_else(|| Error::Unsupported { what: "vertex flags", value: format!("{vflags:#010x}") })?;
     ensure(
@@ -521,8 +531,7 @@ fn attachments(r: &mut Reader, bone_count: usize) -> Result<Vec<Attachment>> {
     Ok(out)
 }
 
-/// `tail`: older versions (MDLA0003, MDLA0005) end each animation with that many zero bytes.
-fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Option<usize>) -> Result<Vec<Animation>> {
+fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tag: &str) -> Result<Vec<Animation>> {
     let n = r.u32()?;
     let mut out = Vec::with_capacity(n.min(1024) as usize);
     for _ in 0..n {
@@ -551,8 +560,19 @@ fn animations(r: &mut Reader, bone_count: usize, target_count: usize, tail: Opti
             }
             tracks.push(keys);
         }
-        if let Some(tail) = tail {
-            r.zeros(tail)?;
+        if tag != "MDLA0006" {
+            match tag {
+                "MDLA0001" => {
+                    // Event time and metadata between clips. Only the bone tracks are played.
+                    for _ in 0..r.u32()? {
+                        ensure(r.f32()?.is_finite(), "non-finite event frame")?;
+                        r.cstr()?;
+                    }
+                }
+                "MDLA0003" => r.zeros(9)?,
+                "MDLA0005" => r.zeros(34)?,
+                _ => return Err(Error::Invalid("unknown animation version".into())),
+            }
             out.push(Animation { id, name, mode, fps, frame_count, tracks, morph_groups: Vec::new(), opacity: Vec::new() });
             continue;
         }
@@ -753,7 +773,7 @@ mod tests {
         words(&mut data, &[0, frame_count * 36]); // track header: a reserved word, the byte size
         // (the keys themselves are missing)
         let mut reader = Reader::new(&data);
-        assert!(animations(&mut reader, 1, 0, None).is_err());
+        assert!(animations(&mut reader, 1, 0, "MDLA0006").is_err());
     }
 
     /// The bounds drive the shadow box and the normal matrix of the 3D pass: a NaN there
@@ -826,6 +846,49 @@ mod tests {
         words(data, &[end as u32]);
         data.extend(body);
         at
+    }
+
+    #[test]
+    fn legacy_tracks_skip_event_metadata_and_accept_only_zero_padding() {
+        let mut data = b"MDLV0013\0".to_vec();
+        words(&mut data, &[MODEL_PUPPET, 1, 1]);
+        data.extend(b"materials/test.json\0");
+        words(&mut data, &[0, 52]);
+        words(&mut data, &[0; 7]);
+        words(&mut data, &[1f32.to_bits(), 0, 0, 0, 0, 0, 0]);
+        let mut skeleton = Vec::new();
+        words(&mut skeleton, &[1]);
+        skeleton.extend(b"root\0");
+        words(&mut skeleton, &[1, u32::MAX, 64]);
+        for i in 0..16 {
+            words(&mut skeleton, &[if i % 5 == 0 { 1f32.to_bits() } else { 0 }]);
+        }
+        skeleton.push(0);
+        push_section(&mut data, b"MDLS0001\0", &skeleton);
+        let mut tracks = Vec::new();
+        words(&mut tracks, &[2]);
+        for id in [1, 2] {
+            words(&mut tracks, &[id, 0]);
+            tracks.extend(b"test\0loop\0");
+            words(&mut tracks, &[30f32.to_bits(), 1, 0, 1, 0, 72]);
+            for x in [0f32, 3.0] {
+                words(&mut tracks, &[x.to_bits(), 0, 0, 0, 0, 0, 1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits()]);
+            }
+            words(&mut tracks, &[1, 0]);
+            tracks.extend(b"{}\0");
+        }
+        push_section(&mut data, b"MDLA0001\0", &tracks);
+        assert!(Model::parse(&data).is_err());
+        data.push(0);
+        let m = Model::parse(&data).unwrap();
+        assert_eq!(m.meshes[0].format, VertexFormat::FlatSkinned);
+        assert_eq!(m.animations[1].tracks[0][1][0], 3.0);
+        data.resize(1024, 0);
+        assert!(Model::parse(&data).is_ok());
+        data[999] = 1;
+        assert!(Model::parse(&data).is_err());
+        data.truncate(400);
+        assert!(Model::parse(&data).is_err());
     }
 
     fn puppet_with_sections() -> Puppet {

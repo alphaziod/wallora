@@ -23,7 +23,9 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 
 ## Ensuite (0.2 – 0.3)
 
-1. **Plus de fonds compatibles** : modèles animés (MDLV0013), relief des scènes 3D (normal maps),
+- Les anciens modèles articulés MDLV0013 lisent désormais les pistes du squelette. Les événements associés restent ignorés.
+
+1. **Plus de fonds compatibles** : relief des scènes 3D (normal maps),
    fonds Web.
 
 ## Vers la 1.0

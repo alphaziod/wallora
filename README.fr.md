@@ -75,6 +75,8 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 
 ## Fonctions
 
+- Les anciens modèles articulés MDLV0013 lisent désormais les pistes du squelette. Les événements associés restent ignorés.
+
 - **Wayland natif** : GNOME grâce à l'extension fournie ; compositeurs avec layer-shell
   (niri, Sway, Hyprland, KDE Plasma). Secours X11.
 - **Plusieurs écrans** : une fenêtre par écran, à sa propre résolution et fréquence (jusqu'à
