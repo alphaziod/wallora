@@ -19,11 +19,11 @@ your Steam client, and whatever is shared lives on GitHub.
 - Each screen has Fill, Fit with blurred or coloured margins, Stretch and Center modes.
 - The player and rotation can run without a systemd user manager.
 - A local time range or the foreground application selects between two wallpapers per screen.
+- Work, Game and Night profiles switch wallpapers and playback settings together with a shortcut.
 
 ## Next (0.2 – 0.3)
 
-3. **Profiles** « Work / Game / Night »: wallpapers and settings changed at once, with a shortcut.
-4. **More wallpapers supported**: animated models (MDLV0013), relief in 3D scenes (normal maps),
+1. **More wallpapers supported**: animated models (MDLV0013), relief in 3D scenes (normal maps),
    Web wallpapers.
 
 ## Towards 1.0

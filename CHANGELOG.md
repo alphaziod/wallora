@@ -17,6 +17,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - Each screen has Fill, Fit with blurred or coloured margins, Stretch and Center modes.
 - The player and rotation can run without a systemd user manager.
 - A local time range or the foreground application selects between two wallpapers per screen.
+- Work, Game and Night profiles switch wallpapers and playback settings together with a shortcut.
 
 ## [0.12a] - 2026-12-10
 

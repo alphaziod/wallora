@@ -133,6 +133,10 @@ Wallora utilise le gestionnaire systemd de l’utilisateur quand il répond. Sin
 
 Dans **Rotation**, choisis un écran puis déplie **Heure ou application**. Indique une plage d’heures locales entières, même à cheval sur minuit, ou le nom exact de l’exécutable ou de l’application. Choisis un fond pour chaque cas. **Enregistrer la règle** active le démarrage avec la session et suspend la minuterie de cet écran. Enregistre **Sans règle** pour la reprendre. La détection utilise GNOME avec l’extension, niri ou X11 natif. Si elle ne répond plus, le fond courant reste affiché.
 
+## Profils Travail, Jeu et Nuit
+
+Choisis les fonds et les réglages de lecture souhaités. Dans **Raccourcis → Profils**, clique sur **Mémoriser** pour remplacer un des trois profils. Utilise **Appliquer** ou attribue un raccourci pour le rappeler. Chaque profil garde le fond principal, les affectations et modes par écran, les rotations, les règles horaires et par application, la qualité, le son et les réglages de lecture. Le contenu des collections et les préférences de la bibliothèque restent indépendants. Quitte le mode présentable avant de changer de profil.
+
 ## Filtre d’orientation
 
 Choisis **Portrait** ou **Paysage** à côté de la recherche locale. Wallora lit les dimensions de la scène ou de la vidéo en arrière-plan, puis celles de l’aperçu si nécessaire. Les fonds carrés ou de taille inconnue restent visibles dans **Toutes les orientations**. Actualise la bibliothèque pour relire les fichiers modifiés.

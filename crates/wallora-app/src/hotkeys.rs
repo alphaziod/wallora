@@ -25,6 +25,9 @@ pub enum Action {
     /// Every screen to a wallpaper fit for everyone, and back at the next press.
     Presentable,
     PresentableScreen,
+    Work,
+    Game,
+    Night,
     /// Pauses the wallpapers, and plays them again at the next press.
     Pause,
     /// A wallpaper picked at random on one screen.
@@ -38,12 +41,16 @@ pub enum Action {
 
 /// The actions for every screen at once, then those for one screen, as the page lists them.
 pub const GLOBAL: [Action; 4] = [Action::Open, Action::RandomAll, Action::Presentable, Action::Pause];
+pub const PROFILES: [Action; 3] = [Action::Work, Action::Game, Action::Night];
 pub const PER_SCREEN: [Action; 5] = [Action::PresentableScreen, Action::Random, Action::RandomCollection, Action::Previous, Action::Next];
 
 impl Action {
     /// The name `--action` takes, and the file keeps.
     pub fn key(self) -> &'static str {
         match self {
+            Action::Work => "profile-work",
+            Action::Game => "profile-game",
+            Action::Night => "profile-night",
             Action::Open => "open",
             Action::RandomAll => "random-all",
             Action::Presentable => "presentable",
@@ -57,7 +64,7 @@ impl Action {
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        GLOBAL.into_iter().chain(PER_SCREEN).find(|a| a.key() == key)
+        GLOBAL.into_iter().chain(PROFILES).chain(PER_SCREEN).find(|a| a.key() == key)
     }
 
     /// Whether the action is for one screen.
@@ -68,6 +75,9 @@ impl Action {
     /// What the page calls it.
     pub fn label(self) -> String {
         tr(match self {
+            Action::Work => "Travail",
+            Action::Game => "Jeu",
+            Action::Night => "Nuit",
             Action::Open => "Ouvrir Wallora",
             Action::RandomAll => "Fond au hasard sur tous les écrans",
             Action::Presentable => "Mode présentable : fonds tout public / retour",
@@ -401,6 +411,7 @@ pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Re
     }
     let need_screen = || screen.map(str::to_owned).ok_or_else(|| tr("Cette action demande un écran : --screen CONNECTEUR (ex. DP-1)."));
     match action {
+        Action::Work | Action::Game | Action::Night => crate::profiles::restore(action, crate::launch::apply),
         Action::Open => Ok(String::new()),
         Action::Pause => {
             let paused = !wallora_desktop::user_paused();
@@ -567,6 +578,11 @@ pub fn protected_screens() -> impl Fn(&str) -> bool {
     move |screen| state.before.is_some() || state.individual.contains_key(screen)
 }
 
+pub fn any_presentable() -> bool {
+    let state = State::load();
+    state.before.is_some() || !state.individual.is_empty()
+}
+
 /// Whether the global presentable mode is on.
 pub fn presentable_on() -> bool {
     State::load().before.is_some()
@@ -602,7 +618,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str);
     let Some(action) = args.get(1).and_then(|a| Action::from_key(a)) else {
-        let names: Vec<&str> = GLOBAL.into_iter().chain(PER_SCREEN).map(Action::key).collect();
+        let names: Vec<&str> = GLOBAL.into_iter().chain(PROFILES).chain(PER_SCREEN).map(Action::key).collect();
         eprintln!("{}", trf("Action inconnue. Actions : {0}", &[&names.join(", ")]));
         return Some(2);
     };

@@ -149,7 +149,7 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
     if !picks.is_empty() {
         let _guard = settings_lock()?;
         let protected = hotkeys::protected_screens();
-        if switching::load()? != rules || wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
+        if collections::load() != all || switching::load()? != rules || wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
             *clocks = load_clocks();
             return Ok(());
         }
@@ -213,6 +213,7 @@ fn assign(all: &mut [collections::Collection], screen: &str, name: Option<&str>,
         c.rotation.screens.retain(|s| s != screen);
         if Some(c.name.as_str()) == name {
             c.rotation.screens.push(screen.to_owned());
+            c.rotation.screens.sort();
             c.rotation.minutes = minutes.clamp(1, 1440);
             c.rotation.order = order;
         }
@@ -314,6 +315,7 @@ mod tests {
         assert_eq!(first(), None);
         assert_eq!(shown(), dirs[0]);
         assign(&mut all, "DP-1", Some("A"), 1, Order::Forward);
+        collections::save(&all);
         tick(&mut clocks, &all, 240, false).unwrap();
         assert_eq!(first(), Some(dirs[0].clone()));
         tick(&mut clocks, &all, 300, false).unwrap();

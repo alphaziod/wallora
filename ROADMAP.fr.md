@@ -19,11 +19,11 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 - Chaque écran propose Remplir, Ajuster avec bandes floutées ou colorées, Étirer et Centrer.
 - Le lecteur et la rotation démarrent aussi sans gestionnaire systemd utilisateur.
 - Une plage horaire locale ou l’application au premier plan choisit entre deux fonds par écran.
+- Les profils Travail, Jeu et Nuit changent les fonds et les réglages de lecture avec un raccourci.
 
 ## Ensuite (0.2 – 0.3)
 
-3. **Profils** « Travail / Jeu / Nuit » : fonds et réglages changés d'un coup, avec un raccourci.
-4. **Plus de fonds compatibles** : modèles animés (MDLV0013), relief des scènes 3D (normal maps),
+1. **Plus de fonds compatibles** : modèles animés (MDLV0013), relief des scènes 3D (normal maps),
    fonds Web.
 
 ## Vers la 1.0

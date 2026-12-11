@@ -129,6 +129,10 @@ Wallora uses the systemd user manager when available. Otherwise the player and r
 
 On **Rotation**, choose a screen and expand **Time or application**. Select a local time range in whole hours, including ranges across midnight, or an exact executable name or app ID. Choose one wallpaper for a match and another for all other times. **Save rule** starts Wallora at login and suspends the collection timer on this screen. Save **No rule** to resume it. Foreground detection uses GNOME with the extension, niri or native X11. If detection stops responding, the current wallpaper stays in place.
 
+## Work, Game and Night profiles
+
+Set up the wallpapers and playback settings you want. In **Shortcuts → Profiles**, use **Save current** to replace one of the three slots. Use **Apply** or assign a shortcut to recall it. Each slot stores the base wallpaper, screen assignments and modes, rotation schedules, foreground and time rules, quality, sound and playback settings. Collection contents and library preferences stay independent. Exit presentable mode before switching profiles.
+
 ## Orientation filter
 
 Choose **Portrait** or **Landscape** beside the local search field. Wallora checks the scene or video size in the background, using the preview if needed. Square and unknown sizes appear under **All orientations**. Refresh the library to read changed files.

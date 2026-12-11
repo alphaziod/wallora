@@ -740,5 +740,18 @@
   "Fond quand la règle s’applique": "When the rule matches",
   "Sinon": "Otherwise",
   "Cette règle suspend la rotation de cet écran et active le démarrage avec la session.": "This rule pauses rotation on this screen and turns on start at login.",
-  "Enregistrer la règle": "Save rule"
+  "Enregistrer la règle": "Save rule",
+  "Profil ou configuration illisible. Aucun changement appliqué.": "Could not read the profile or settings. No changes were made.",
+  "Applique un fond avant d’enregistrer le profil.": "Apply a wallpaper before saving a profile.",
+  "Profil enregistré : {0}": "Profile saved: {0}",
+  "Enregistre ce profil avant de l’utiliser.": "Save this profile before using it.",
+  "Un fond du profil est introuvable.": "A wallpaper in this profile is missing.",
+  "Une collection du profil est introuvable.": "A collection in this profile is missing.",
+  "Profil appliqué : {0}": "Profile applied: {0}",
+  "Travail": "Work",
+  "Jeu": "Game",
+  "Nuit": "Night",
+  "Profils": "Profiles",
+  "Mémoriser": "Save current",
+  "Mémoriser remplace ce profil par les fonds, modes d’affichage, rotations, règles et réglages de lecture actuels.": "Save current replaces this profile with the current wallpapers, display modes, rotations, rules and playback settings."
 }

@@ -66,6 +66,29 @@ impl Page {
         }
         global.add(&self.presentable_row());
         prefs.add(&global);
+        let profiles = adw::PreferencesGroup::builder().title(tr("Profils"))
+            .description(tr("Mémoriser remplace ce profil par les fonds, modes d’affichage, rotations, règles et réglages de lecture actuels.")).build();
+        for action in hotkeys::PROFILES {
+            let row = self.row(action, None);
+            for (save, label) in [(true, tr("Mémoriser")), (false, tr("Appliquer"))] {
+                let b = gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
+                let say = self.say.clone();
+                b.connect_clicked(move |b| {
+                    let (b, say) = (b.clone(), say.clone());
+                    b.set_sensitive(false);
+                    glib::spawn_future_local(async move {
+                        let result = gio::spawn_blocking(move || {
+                            if save { crate::profiles::save(action) } else { hotkeys::run(action, None, None) }
+                        }).await;
+                        if let Ok(Ok(text) | Err(text)) = result { say(text); }
+                        b.set_sensitive(true);
+                    });
+                });
+                row.add_suffix(&b);
+            }
+            profiles.add(&row);
+        }
+        prefs.add(&profiles);
 
         let screens = hotkeys::screen_order(&crate::screens::now());
         let mut selectors = Vec::new();

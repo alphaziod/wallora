@@ -24,6 +24,7 @@ mod hotkeys_page;
 mod i18n;
 mod launch;
 mod props;
+mod profiles;
 mod rotation;
 mod switching;
 mod rotation_page;
