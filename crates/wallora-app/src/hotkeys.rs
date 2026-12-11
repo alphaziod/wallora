@@ -496,6 +496,24 @@ fn name(dir: &Path) -> String {
     wallora_library::read_wallpaper(dir, wallora_library::Source::Local).map(|w| w.title).unwrap_or_else(|| dir.display().to_string())
 }
 
+/// A short-lived desktop notification. The title is plain text, never body markup.
+fn notification(message: &str) -> glib::Variant {
+    use glib::variant::ToVariant;
+    let title: String = message.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+    let hints = BTreeMap::from([("transient", true.to_variant())]);
+    ("Wallora", 0u32, crate::APP_ID, title, "", Vec::<String>::new(), hints, 2000i32).to_variant()
+}
+
+fn announce(message: &str) {
+    use gtk::gio;
+    const SERVICE: &str = "org.freedesktop.Notifications";
+    // A desktop without a notification daemon must still run the shortcut.
+    if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        let _ = bus.call_sync(Some(SERVICE), "/org/freedesktop/Notifications", SERVICE, "Notify",
+            Some(&notification(message)), None, gio::DBusCallFlags::NONE, 800, gio::Cancellable::NONE);
+    }
+}
+
 /// Command-line use: `--action NAME [--screen CONNECTOR] [--collection NAME]`. Returns the
 /// exit status when the arguments were these.
 pub fn command_line(args: &[String]) -> Option<i32> {
@@ -512,11 +530,13 @@ pub fn command_line(args: &[String]) -> Option<i32> {
         Ok(said) => {
             if !said.is_empty() {
                 println!("{said}");
+                announce(&said);
             }
             Some(0)
         }
         Err(e) => {
             eprintln!("{e}");
+            announce(&e);
             Some(1)
         }
     }
@@ -678,6 +698,16 @@ mod tests {
         s.remember("A", dirs[1]);
         assert_eq!(s.navigate("A", dirs[0], true), None);
         assert_eq!(s.navigate("B", dirs[1], false).as_deref(), Some(dirs[0]));
+    }
+
+    #[test]
+    fn desktop_message_is_short_plain_text_and_transient() {
+        let v = notification("DP-1 : A & B\nsecond line");
+        assert_eq!(v.type_().as_str(), "(susssasa{sv}i)");
+        assert_eq!(v.child_value(3).str(), Some("DP-1 : A & B second line"));
+        assert_eq!(v.child_value(7).get::<i32>(), Some(2000));
+        assert!(v.child_value(6).print(false).contains("transient"));
+        assert!(notification(&"❤".repeat(200)).child_value(3).str().unwrap().chars().count() <= 100);
     }
 
     #[test]

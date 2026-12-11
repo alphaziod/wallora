@@ -10,7 +10,7 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 
 **Réalisé** — Rotation par collection et par écran, pause et historique dans les deux sens.
 
-2. **Petit message à l'écran** quand un raccourci agit (« DP-1 : nom du fond »).
+- Les raccourcis affichent une notification brève avec le résultat de l’action.
 3. **Raccourcis sous X11 (Openbox…)** : Wallora prend les touches lui-même, sans configuration à
    copier.
 4. **Extension GNOME gérée par l'appli** : installation, mise à jour, et un avertissement clair

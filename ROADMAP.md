@@ -10,7 +10,7 @@ your Steam client, and whatever is shared lives on GitHub.
 
 **Implemented** — Rotation by collection and screen, pause and two-way history.
 
-2. **A small on-screen message** when a shortcut acts (« DP-1: wallpaper name »).
+- Shortcuts show a brief desktop notification with the result of the action.
 3. **Shortcuts under X11 (Openbox…)**: Wallora takes the keys itself, no configuration to copy.
 4. **The GNOME extension handled by the app**: install, update, and a clear warning when it is
    missing.
