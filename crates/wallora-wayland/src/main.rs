@@ -271,7 +271,10 @@ impl State {
         }
         // What each screen shows now: the wallpaper of its setup, or the one the player was
         // started with when it could not be loaded.
-        let plan = wallpapers::plan(&self.setups, &wanted, &self.started_key, &|folder| self.wallpapers.contains_key(folder));
+        // The shape of each screen: the framing kept for a wallpaper depends on it.
+        let shapes: Vec<(String, bool)> = self.screens.iter().map(|s| (self.connector(s), s.logical.1 > s.logical.0)).collect();
+        let portrait = |c: &str| shapes.iter().any(|(connector, tall)| connector == c && *tall);
+        let plan = wallpapers::plan(&self.setups, &wanted, &self.started_key, &|folder| self.wallpapers.contains_key(folder), &portrait);
         // The screens that show the same wallpaper share it: one set of layers for them all.
         self.shown = wallpapers::groups(&plan).into_iter().map(|(folder, _)| folder).collect();
         for (screen, shown) in self.screens.iter_mut().zip(&plan) {
@@ -720,7 +723,13 @@ impl LayerShellHandler for State {
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _serial: u32) {
         let Some(i) = self.screens.iter().position(|s| &s.layer == layer) else { return };
+        let tall = |(w, h): (u32, u32)| h > w;
+        let was = tall(self.screens[i].logical);
         self.screens[i].logical = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+        // A screen that turned (or is known for the first time) takes the framing of its shape.
+        if tall(self.screens[i].logical) != was {
+            self.plan_dirty = true;
+        }
         self.configure_screen(i);
     }
 }

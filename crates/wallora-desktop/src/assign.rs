@@ -30,10 +30,27 @@ impl Setup {
     }
 }
 
-/// The setups of the screens, by connector.
+/// The part of a wallpaper shown on the screens of each shape, chosen once for that
+/// wallpaper and kept: a horizontal wallpaper framed for a vertical screen shows the same
+/// part every time it comes back, whichever screen shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Framing {
+    pub portrait: Option<Frame>,
+    pub landscape: Option<Frame>,
+}
+
+impl Framing {
+    fn of(&self, portrait: bool) -> Option<Frame> {
+        if portrait { self.portrait } else { self.landscape }
+    }
+}
+
+/// The setups of the screens, by connector, and the framing kept for each wallpaper (by its
+/// folder).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Setups {
     pub screens: BTreeMap<String, Setup>,
+    pub framings: BTreeMap<PathBuf, Framing>,
 }
 
 impl Setups {
@@ -87,6 +104,16 @@ impl Setups {
                 out.screens.insert(connector.clone(), entry);
             }
         }
+        for (folder, kept) in v.get("framings").and_then(serde_json::Value::as_object).into_iter().flatten() {
+            if !Path::new(folder).is_absolute() {
+                continue;
+            }
+            let read = |k: &str| kept.get(k).and_then(|f| serde_json::from_value::<Frame>(f.clone()).ok()).map(Frame::usable).filter(|f| !f.is_centred());
+            let framing = Framing { portrait: read("portrait"), landscape: read("landscape") };
+            if framing != Framing::default() {
+                out.framings.insert(PathBuf::from(folder), framing);
+            }
+        }
         out
     }
 
@@ -106,7 +133,79 @@ impl Setups {
                 (connector.clone(), serde_json::Value::Object(entry))
             })
             .collect();
-        serde_json::json!({ "screens": serde_json::Value::Object(screens) })
+        let mut v = serde_json::json!({ "screens": serde_json::Value::Object(screens) });
+        if !self.framings.is_empty() {
+            let framings: serde_json::Map<String, serde_json::Value> = self
+                .framings
+                .iter()
+                .map(|(folder, f)| {
+                    let mut entry = serde_json::Map::new();
+                    for (k, frame) in [("portrait", f.portrait), ("landscape", f.landscape)] {
+                        if let Some(frame) = frame {
+                            entry.insert(k.into(), serde_json::to_value(frame).unwrap_or(serde_json::Value::Null));
+                        }
+                    }
+                    (folder.display().to_string(), serde_json::Value::Object(entry))
+                })
+                .collect();
+            v["framings"] = serde_json::Value::Object(framings);
+        }
+        v
+    }
+
+    /// The framing kept for `wallpaper` on a screen of that shape. A folder named another way
+    /// (a link) is the same wallpaper.
+    pub fn remembered(&self, wallpaper: &Path, portrait: bool) -> Option<Frame> {
+        if let Some(f) = self.framings.get(wallpaper) {
+            return f.of(portrait);
+        }
+        let real = std::fs::canonicalize(wallpaper).ok()?;
+        self.framings.iter().find(|(folder, _)| std::fs::canonicalize(folder).is_ok_and(|f| f == real)).and_then(|(_, f)| f.of(portrait))
+    }
+
+    /// The part of `wallpaper` a screen shows: the framing kept for that wallpaper on a
+    /// screen of its shape, else the middle. A file written before framings were kept by
+    /// wallpaper (none kept yet) still gives each screen its own framing.
+    pub fn frame_for(&self, connector: &str, wallpaper: &Path, portrait: bool) -> Frame {
+        match self.remembered(wallpaper, portrait) {
+            Some(frame) => frame,
+            None if self.framings.is_empty() => self.frame(connector),
+            None => Frame::CENTRED,
+        }
+    }
+
+    /// Keeps `frame` as the part of `wallpaper` shown on the screens of that shape (the
+    /// middle: nothing is kept).
+    pub fn remember(&mut self, wallpaper: &Path, portrait: bool, frame: Frame) {
+        let frame = Some(frame.usable()).filter(|f| !f.is_centred());
+        let entry = self.framings.entry(wallpaper.to_path_buf()).or_default();
+        if portrait {
+            entry.portrait = frame;
+        } else {
+            entry.landscape = frame;
+        }
+        if *entry == Framing::default() {
+            self.framings.remove(wallpaper);
+        }
+    }
+
+    /// Moves the framings kept by screen (files written before) to the wallpaper each screen
+    /// shows: its own, else `started_with`. `portrait` says the shape of a screen; a screen
+    /// whose shape is not known now keeps its framing. True when something moved.
+    pub fn migrate(&mut self, started_with: Option<&Path>, portrait: impl Fn(&str) -> Option<bool>) -> bool {
+        let mut moved = false;
+        let connectors: Vec<String> = self.screens.iter().filter(|(_, s)| !s.frame.is_centred()).map(|(c, _)| c.clone()).collect();
+        for connector in connectors {
+            let Some(shape) = portrait(&connector) else { continue };
+            let setup = self.screens[&connector].clone();
+            let Some(wallpaper) = setup.wallpaper.clone().or_else(|| started_with.map(Path::to_path_buf)) else { continue };
+            if self.remembered(&wallpaper, shape).is_none() {
+                self.remember(&wallpaper, shape, setup.frame);
+            }
+            self.set_frame(&connector, Frame::CENTRED);
+            moved = true;
+        }
+        moved
     }
 
     /// What a screen shows; " + B + "None" + B + " when it has no setup of its own.
@@ -159,6 +258,46 @@ impl Setups {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_framing_is_kept_by_wallpaper_and_by_shape() {
+        let (a, b) = (Path::new("/wallpapers/a"), Path::new("/wallpapers/b"));
+        let left = Frame { x: 0.1, y: 0.5, zoom: 1.0 };
+        let mut setups = Setups::default();
+        setups.remember(a, true, left);
+        // Its own wallpaper, on a screen of that shape: the framing kept.
+        assert_eq!(setups.frame_for("DP-2", a, true), left);
+        // Another wallpaper, or the same one on a screen of the other shape: the middle.
+        assert_eq!(setups.frame_for("DP-2", b, true), Frame::CENTRED);
+        assert_eq!(setups.frame_for("DP-1", a, false), Frame::CENTRED);
+        // Written and read back.
+        assert_eq!(Setups::from_json(&setups.to_json()), setups);
+        // The middle kept: nothing left for that wallpaper.
+        setups.remember(a, true, Frame::CENTRED);
+        assert!(setups.framings.is_empty());
+    }
+
+    #[test]
+    fn framings_kept_by_screen_move_to_the_wallpaper_shown() {
+        let mut setups = Setups::from_json(&json!({"screens": {
+            "DP-1": {"wallpaper": "/wallpapers/a"},
+            "DP-2": {"frame": {"x": 0.448, "y": 0.5, "zoom": 1.0}},
+            "HDMI-A-1": {"frame": {"x": 0.2, "y": 0.5, "zoom": 1.0}},
+        }}));
+        // Not moved yet: each screen keeps its own framing, whatever it shows.
+        assert_eq!(setups.frame_for("DP-2", Path::new("/wallpapers/z"), true).x, 0.448);
+        let shape = |c: &str| match c {
+            "DP-2" => Some(true),
+            _ => None,
+        };
+        assert!(setups.migrate(Some(Path::new("/wallpapers/started")), shape));
+        // DP-2 showed the wallpaper Wallora was started with: its framing is that one's now.
+        assert_eq!(setups.remembered(Path::new("/wallpapers/started"), true).map(|f| f.x), Some(0.448));
+        assert_eq!(setups.frame_for("DP-2", Path::new("/wallpapers/z"), true), Frame::CENTRED);
+        // A screen whose shape is not known keeps its own.
+        assert_eq!(setups.frame("HDMI-A-1").x, 0.2);
+        assert!(!setups.migrate(Some(Path::new("/wallpapers/started")), shape));
+    }
 
     #[test]
     fn a_screen_without_an_entry_shows_what_wallora_was_started_with() {

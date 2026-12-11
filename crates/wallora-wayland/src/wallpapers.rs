@@ -34,16 +34,17 @@ pub fn wanted(setups: &Setups, connectors: &[String], started_with: &Path) -> Ve
     connectors.iter().map(|connector| (connector.clone(), key(setups.wallpaper(connector, started_with)))).collect()
 }
 
-/// What the screens show: the folder each one really shows, and the frame it shows it with.
-/// A screen whose wallpaper is not available (it could not be loaded) shows the one the
-/// player was started with; the other screens are not touched.
-pub fn plan(setups: &Setups, screens: &[(String, PathBuf)], default: &Path, available: &dyn Fn(&Path) -> bool) -> Vec<Shown> {
+/// What the screens show: the folder each one really shows, and the frame it shows it with
+/// (the framing kept for that wallpaper on a screen of its shape; `portrait` says the shape
+/// of a screen). A screen whose wallpaper is not available (it could not be loaded) shows
+/// the one the player was started with; the other screens are not touched.
+pub fn plan(setups: &Setups, screens: &[(String, PathBuf)], default: &Path, available: &dyn Fn(&Path) -> bool, portrait: &dyn Fn(&str) -> bool) -> Vec<Shown> {
     screens
         .iter()
-        .map(|(connector, wanted)| Shown {
-            connector: connector.clone(),
-            folder: if available(wanted) { wanted.clone() } else { default.to_path_buf() },
-            frame: setups.frame(connector),
+        .map(|(connector, wanted)| {
+            let folder = if available(wanted) { wanted.clone() } else { default.to_path_buf() };
+            let frame = setups.frame_for(connector, &folder, portrait(connector));
+            Shown { connector: connector.clone(), folder, frame }
         })
         .collect()
 }
@@ -88,6 +89,7 @@ mod tests {
                 ("DP-2".to_string(), setup(None, Frame { x: 0.2, y: 0.5, zoom: 1.5 })),
                 ("HDMI-A-1".to_string(), setup(Some("/wallpapers/three"), Frame::CENTRED)),
             ]),
+            framings: BTreeMap::new(),
         }
     }
 
@@ -117,7 +119,7 @@ mod tests {
     fn the_framing_of_a_screen_is_its_own() {
         let setups = setups();
         let asked = wanted(&setups, &connectors(), Path::new("/wallpapers/one"));
-        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|_| true);
+        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|_| true, &|_| false);
         // The screen whose setup has a framing shows that part of the picture.
         assert_eq!(shown[1].frame, Frame { x: 0.2, y: 0.5, zoom: 1.5 });
         // The screens whose setup has none show the middle of the picture.
@@ -129,13 +131,13 @@ mod tests {
     fn the_screens_of_one_wallpaper_are_grouped() {
         let setups = setups();
         let asked = wanted(&setups, &connectors(), Path::new("/wallpapers/one"));
-        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|_| true);
+        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|_| true, &|_| false);
         // Three screens, three folders: one group each.
         assert_eq!(groups(&shown).len(), 3);
         // Two screens of the same folder are one group: one wallpaper, one set of layers.
-        let setups = Setups { screens: BTreeMap::from([("DP-1".to_string(), setup(Some("/wallpapers/two"), Frame::CENTRED)), ("DP-3".to_string(), setup(Some("/wallpapers/two"), Frame::CENTRED))]) };
+        let setups = Setups { screens: BTreeMap::from([("DP-1".to_string(), setup(Some("/wallpapers/two"), Frame::CENTRED)), ("DP-3".to_string(), setup(Some("/wallpapers/two"), Frame::CENTRED))]), framings: BTreeMap::new() };
         let asked = wanted(&setups, &["DP-1".to_string(), "DP-3".to_string()], Path::new("/wallpapers/one"));
-        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|_| true);
+        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|_| true, &|_| false);
         let grouped = groups(&shown);
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].0, PathBuf::from("/wallpapers/two"));
@@ -147,7 +149,7 @@ mod tests {
         let setups = setups();
         let asked = wanted(&setups, &connectors(), Path::new("/wallpapers/one"));
         // The wallpaper of the first screen cannot be loaded.
-        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|folder| folder != Path::new("/wallpapers/two"));
+        let shown = plan(&setups, &asked, Path::new("/wallpapers/one"), &|folder| folder != Path::new("/wallpapers/two"), &|_| false);
         // That screen shows the wallpaper the player was started with.
         assert_eq!(shown[0].folder, PathBuf::from("/wallpapers/one"));
         // The other screens are not touched.
