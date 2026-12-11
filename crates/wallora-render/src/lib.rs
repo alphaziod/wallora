@@ -12,6 +12,7 @@ pub mod puppet;
 pub mod scene3d;
 pub mod text;
 pub mod video;
+mod web;
 pub mod yuv;
 
 pub use assets::Assets;

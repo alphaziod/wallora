@@ -269,7 +269,7 @@
   "Lecture": "Playback",
   "Lecture en cours : <b>{0}</b>": "Playing: <b>{0}</b>",
   "Les fonds Application ne sont pas encore pris en charge.": "Application wallpapers are not supported yet.",
-  "Les fonds Web ne sont pas encore pris en charge.": "Web wallpapers are not supported yet.",
+  "Fond Web local, sans réseau ni son. Nécessite Bubblewrap, Xvfb et WebKitGTK 4.1.": "Local Web wallpaper without network or sound. Requires Bubblewrap, Xvfb and WebKitGTK 4.1.",
   "Les fonds auxquels ton compte Steam est abonné sur le Workshop de Wallpaper Engine.": "The wallpapers your Steam account is subscribed to on Wallpaper Engine's Workshop.",
   "Les fonds par écran n'ont pas pu être enregistrés : {0}": "Per-screen wallpapers could not be saved: {0}",
   "Les fonds par écran ne peuvent pas être enregistrés : le dossier de configuration est introuvable.": "Per-screen wallpapers cannot be saved: the configuration folder is not found.",

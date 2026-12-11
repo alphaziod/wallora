@@ -1517,8 +1517,7 @@ fn assets_of(dir: &Path, shared: Option<&Path>, opened: &mut HashMap<PathBuf, &'
 }
 
 /// Opens a wallpaper folder: its project, its scene and its values. The error says why it
-/// could not be read; the caller decides what to do about it. A wallpaper without a scene
-/// (a Wallpaper Engine web wallpaper) is refused here rather than played.
+/// could not be read. Video and local Web projects provide a virtual one-layer scene.
 fn open_wallpaper(dir: &Path, assets: &'static Assets) -> Result<(Wallpaper, Project), String> {
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).map_err(|e| format!("project.json: {e}"))?).map_err(|e| format!("project.json: {e}"))?;
     let mut base: Scene = from_slice(&assets.get("scene.json").ok_or("no scene.json")?).map_err(|e| format!("scene.json: {e}"))?;

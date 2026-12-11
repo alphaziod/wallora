@@ -49,7 +49,7 @@ impl Kind {
 
     /// Whether Wallora can play it today.
     pub fn supported(self) -> bool {
-        matches!(self, Kind::Scene | Kind::Video)
+        matches!(self, Kind::Scene | Kind::Video | Kind::Web)
     }
 }
 
@@ -489,7 +489,7 @@ mod tests {
     fn kinds() {
         assert_eq!(Kind::parse("Scene"), Kind::Scene);
         assert_eq!(Kind::parse("video"), Kind::Video);
-        assert!(!Kind::Web.supported());
+        assert!(Kind::Web.supported());
     }
 }
 
@@ -768,7 +768,7 @@ impl Shape {
 /// Read the actual media before falling back to a possibly cropped preview in the UI.
 pub fn inspect_shape(w: &Wallpaper) -> (Option<&'static str>, Option<Shape>) {
     match w.kind {
-        Kind::Web => return (Some("Les fonds Web ne sont pas encore pris en charge."), None),
+        Kind::Web => return (Some("Fond Web local, sans réseau ni son. Nécessite Bubblewrap, Xvfb et WebKitGTK 4.1."), Some(Shape::Landscape)),
         Kind::Application => return (Some("Les fonds Application ne sont pas encore pris en charge."), None),
         Kind::Unknown => return (Some("Type de fond inconnu."), None),
         Kind::Video => return (None, video_shape(&w.dir)),

@@ -6,10 +6,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Added
 
+- Local Web wallpapers render HTML, CSS and JavaScript at 1280 × 720 on a private display. Only local resources are supported. Network access, sound and Wallpaper Engine callbacks are unavailable. Requires Bubblewrap, xvfb-run, Xauth, Python 3 with PyGObject and Cairo, GTK 3 and WebKitGTK 4.1.
 - 3D materials using the standard tangent basis support RG88 and alpha/green normal maps.
-
 - Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
-
 - Per-wallpaper framing for landscape and portrait screens, with a portrait preview in the library.
 - Rotation by collection and screen, shuffled rounds or ordered playback, pause and back/forward history.
 - Shortcuts show a brief desktop notification with the result of the action.

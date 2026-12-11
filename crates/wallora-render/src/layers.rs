@@ -678,6 +678,7 @@ pub struct Cache {
     /// Live playback: videos are streamed instead of decoded at one time.
     pub live: bool,
     videos: HashMap<usize, crate::video::Stream>,
+    web: Option<(usize, crate::web::Stream)>,
     pub(crate) runs: HashMap<(i64, usize), crate::particles::Run>,
     texts: HashMap<String, usize>,
     models: HashMap<String, Option<Arc<wallora_formats::mdl::Model>>>,
@@ -734,6 +735,7 @@ impl Cache {
         self.images.clear();
         self.names.clear();
         self.videos.clear();
+        self.web = None;
         self.texts.clear();
         self.models.clear();
         self.model_meshes.clear();
@@ -743,6 +745,12 @@ impl Cache {
     /// Moves every streamed video to the frame of `time`.
     fn tick(&mut self, time: f32, assets: &Assets) {
         self.wallpaper(assets);
+        if let Some((i, stream)) = &mut self.web
+            && let Some(image) = stream.next()
+        {
+            // Fixed-size Web frames always occupy the initial budget reservation.
+            self.images[*i] = Arc::new(image);
+        }
         for (&i, v) in &mut self.videos {
             if let Some((width, height, rgba, format)) = v.frame_at(time as f64) {
                 let old = self.images[i].rgba.len() as u64;
@@ -843,6 +851,12 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
             let p = p.to_rgba8();
             Image { width: p.width(), height: p.height(), rgba: p.into_raw(), uv: [0.0, 0.0, 1.0, 1.0], frames: Vec::new(), format: 0, clamp: true }
         })
+    } else if name == crate::web::TEXTURE && let Some(page) = &assets.web {
+        let (stream, first) = page.stream().map_err(|_| assets.issue("web", "project.json", "Web renderer unavailable")).ok()?;
+        let i = cache.push(first, assets)?;
+        if cache.live { cache.web = Some((i, stream)); }
+        cache.names.insert(name.to_string(), Some(i));
+        return Some(i);
     } else if let Some(path) = name.strip_prefix(crate::assets::VIDEO_FILE)
         && assets.contains(path)
     {

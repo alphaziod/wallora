@@ -42,7 +42,7 @@ pub fn main() {
     };
     let dir = PathBuf::from(dir);
     // The wallpaper is read the way the player reads it: what cannot be read is said, not
-    // panicked on (a web wallpaper has no scene at all).
+    // panicked on.
     let assets = Assets::for_wallpaper(&dir, opt("--assets").map(PathBuf::from))
         .unwrap_or_else(|e| fail(&dir, format!("cannot open the wallpaper: {e}")));
     let project: Project = from_slice(&std::fs::read(dir.join("project.json")).unwrap_or_else(|e| fail(&dir, format!("project.json: {e}"))))
@@ -81,7 +81,12 @@ pub fn main() {
     let mut renderer = Renderer::new(&gpu, Some(&assets));
     renderer.profile = args.iter().any(|a| a == "--profile");
     let mut per_layer: std::collections::BTreeMap<String, (f64, f64)> = Default::default();
-    let first = Layers::build_with(&base, &assets, &user, 0.0, &mut Cache::default());
+    // Keep the live Web process for subsequent frames, including its JavaScript state.
+    let first = if project.kind.eq_ignore_ascii_case("web") {
+        Layers::build_with(&base, &assets, &user, 0.0, &mut cache)
+    } else {
+        Layers::build_with(&base, &assets, &user, 0.0, &mut Cache::default())
+    };
     let width = opt("--width").and_then(|w| w.parse().ok()).unwrap_or(1280u32).min(gpu.max_texture);
     let height = (((first.height as u64 * width as u64) / first.width.max(1) as u64) as u32).max(2) & !1;
     let width = width & !1;

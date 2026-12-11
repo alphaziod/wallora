@@ -1,6 +1,4 @@
-//! The offscreen tool on a wallpaper without a scene: the Wallpaper Engine web wallpapers have
-//! none (the Workshop folder `1443084990` for one). The player says why it cannot play it and
-//! keeps the wallpaper it had; the tool must do the same, not panic.
+//! A scene project with a missing scene must be refused without a panic.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -10,8 +8,7 @@ fn wallpaper(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("wallora-play-{name}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("project.json"), r#"{"type":"web","file":"index.html","title":"no scene"}"#).unwrap();
-    std::fs::write(dir.join("index.html"), "<html></html>").unwrap();
+    std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json","title":"no scene"}"#).unwrap();
     dir
 }
 
@@ -19,11 +16,10 @@ fn wallpaper(name: &str) -> std::path::PathBuf {
 #[test]
 fn a_wallpaper_without_a_scene_is_refused_without_a_panic() {
     let dir = wallpaper("no-scene");
-    let frames = dir.with_file_name(format!("wallora-play-frames-{}.out", std::process::id()));
     let mut child = Command::new(env!("CARGO_BIN_EXE_wallora-play"))
         .arg(&dir)
         .arg("--stream")
-        .stdout(Stdio::from(std::fs::File::create(&frames).unwrap()))
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -47,16 +43,19 @@ fn a_wallpaper_without_a_scene_is_refused_without_a_panic() {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                assert!(start.elapsed() < std::time::Duration::from_secs(30), "the tool must stop on a wallpaper without a scene");
+                if start.elapsed() >= std::time::Duration::from_secs(30) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the tool must stop on a wallpaper without a scene");
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(error) => panic!("cannot wait for the tool: {error}"),
         }
     };
     let errors = reader.join().unwrap();
-    let written = std::fs::metadata(&frames).map(|m| m.len()).unwrap_or(0);
+    let written = child.stdout.take().unwrap().read(&mut [0]).unwrap();
     std::fs::remove_dir_all(&dir).ok();
-    std::fs::remove_file(&frames).ok();
     assert!(!errors.contains("panicked"), "the tool must not panic: {errors}");
     assert_eq!(status.code(), Some(1), "the tool must fail: {errors}");
     assert!(errors.contains("no scene.json"), "the tool must say why it cannot play it: {errors}");

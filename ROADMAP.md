@@ -23,11 +23,9 @@ your Steam client, and whatever is shared lives on GitHub.
 
 ## Next (0.2 – 0.3)
 
+- Local Web wallpapers render HTML, CSS and JavaScript at 1280 × 720 on a private display. Only local resources are supported. Network access, sound and Wallpaper Engine callbacks are unavailable. Requires Bubblewrap, xvfb-run, Xauth, Python 3 with PyGObject and Cairo, GTK 3 and WebKitGTK 4.1.
 - 3D materials using the standard tangent basis support RG88 and alpha/green normal maps.
-
 - Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
-
-1. **More wallpapers supported**: Web wallpapers.
 
 ## Towards 1.0
 

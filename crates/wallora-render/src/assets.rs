@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct Assets {
+    pub(crate) web: Option<crate::web::Page>,
     package: Option<Package>,
     dirs: Vec<PathBuf>,
     /// The wallpaper's own folder: its parent when the wallpaper is a `scene.pkg` file.
@@ -148,7 +149,7 @@ impl Assets {
             (Some(p), vec![])
         };
         dirs.extend(shared);
-        let mut this = Self { package, dirs, root, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new(), ram: Arc::new(Meter::new(RAM_BUDGET)), id: next_id(), said: AtomicBool::new(false) };
+        let mut this = Self { web: None, package, dirs, root, virtual_files: Default::default(), scene_file: None, auto_projection: false, diagnostics: OnceLock::new(), ram: Arc::new(Meter::new(RAM_BUDGET)), id: next_id(), said: AtomicBool::new(false) };
         if let Some(fixed) = this.get(scene_file).and_then(|b| auto_projection(&b)) {
             this.virtual_files.insert(scene_file.to_string(), fixed);
             this.auto_projection = true;
@@ -162,6 +163,12 @@ impl Assets {
         let dir = dir.into();
         let project: Option<wallora_scene::Project> =
             std::fs::read(dir.join("project.json")).ok().and_then(|b| wallora_scene::from_slice(&b).ok());
+        if let Some(p) = project.as_ref().filter(|p| p.kind.eq_ignore_ascii_case("web")) {
+            let page = crate::web::Page::open(&dir, &p.file)?;
+            let mut assets = Self::surface(dir, crate::web::TEXTURE.into(), crate::web::SIZE, shared);
+            assets.web = Some(page);
+            return Ok(assets);
+        }
         if let Some(p) = project.as_ref().filter(|p| p.kind.eq_ignore_ascii_case("video") && !p.file.is_empty())
             && let Some(file) = paths::safe_join(&dir, &p.file)
         {
@@ -178,6 +185,10 @@ impl Assets {
     pub fn video(dir: impl Into<PathBuf>, file: &str, size: (u32, u32), shared: Option<PathBuf>) -> Self {
         let dir = dir.into();
         let path = dir.join(file);
+        Self::surface(dir, format!("{VIDEO_FILE}{}", path.display()), size, shared)
+    }
+
+    fn surface(dir: PathBuf, texture: String, size: (u32, u32), shared: Option<PathBuf>) -> Self {
         let (w, h) = size;
         let scene = serde_json::json!({
             "general": {"orthogonalprojection": {"width": w, "height": h}, "clearcolor": "0 0 0"},
@@ -186,7 +197,7 @@ impl Assets {
         });
         let model = serde_json::json!({"material": "materials/wallora-video.json"});
         let material = serde_json::json!({"passes": [{"blending": "normal", "shader": "genericimage4",
-            "textures": [format!("{VIDEO_FILE}{}", path.display())]}]});
+            "textures": [texture]}]});
         let virtual_files = [
             ("scene.json", scene),
             ("models/wallora-video.json", model),
@@ -195,7 +206,7 @@ impl Assets {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string().into_bytes()))
         .collect();
-        Self { package: None, dirs: shared.into_iter().collect(), root: Some(dir.clone()), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new(), ram: Arc::new(Meter::new(RAM_BUDGET)), id: next_id(), said: AtomicBool::new(false) }
+        Self { web: None, package: None, dirs: shared.into_iter().collect(), root: Some(dir.clone()), virtual_files, scene_file: None, auto_projection: false, diagnostics: OnceLock::new(), ram: Arc::new(Meter::new(RAM_BUDGET)), id: next_id(), said: AtomicBool::new(false) }
     }
 
     pub fn enable_diagnostics(&self) {
@@ -294,6 +305,7 @@ fn auto_projection(bytes: &[u8]) -> Option<Vec<u8>> {
 impl Assets {
     pub(crate) fn test_files(files: &[(&str, &str)], shared: Option<PathBuf>) -> Self {
         Self {
+            web: None,
             package: None,
             dirs: shared.into_iter().collect(),
             root: None,

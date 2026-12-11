@@ -845,7 +845,7 @@ pub fn main() {
     let shared: Option<PathBuf> = opt("--assets").map(PathBuf::from);
     // The wallpaper the player was started with: the default of every screen that has no
     // setup of its own.
-    // One that cannot be played (a web wallpaper has no scene) is refused here, before any
+    // One that cannot be played is refused here, before any
     // window exists: it says why, and stops.
     let started = load_wallpaper(&dir, shared.clone()).unwrap_or_else(|error| refuse(&dir, &error));
     let started_key = wallpapers::key(&dir);

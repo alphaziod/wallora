@@ -1,7 +1,4 @@
-//! The player on a wallpaper it cannot play: the Wallpaper Engine web wallpapers have no
-//! `scene.json` (the Workshop folder `1443084990` for one), a folder may have no readable
-//! `project.json`, and the folder itself may not open. The player says why it cannot play it
-//! and stops: no window is opened, and it never panics.
+//! A scene project with a missing scene must be refused without a panic.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -13,8 +10,7 @@ fn wallpaper(name: &str, what: &[&str]) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     for file in what {
         match *file {
-            "project.json" => std::fs::write(dir.join("project.json"), r#"{"type":"web","file":"index.html","title":"no scene"}"#).unwrap(),
-            "index.html" => std::fs::write(dir.join("index.html"), "<html></html>").unwrap(),
+            "project.json" => std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json","title":"no scene"}"#).unwrap(),
             "broken-project.json" => std::fs::write(dir.join("project.json"), "{ not json").unwrap(),
             other => panic!("unknown file {other}"),
         }
@@ -30,7 +26,7 @@ fn play(dir: &std::path::Path) -> (Option<i32>, String) {
 
 #[test]
 fn a_wallpaper_without_a_scene_is_refused_without_a_panic() {
-    let dir = wallpaper("no-scene", &["project.json", "index.html"]);
+    let dir = wallpaper("no-scene", &["project.json"]);
     let (code, errors) = play(&dir);
     std::fs::remove_dir_all(&dir).ok();
     assert!(!errors.contains("panicked"), "the player must not panic: {errors}");
