@@ -6,34 +6,38 @@ Ce que Wallora vise, par étapes. Rien n'est promis à une date : l'ordre peut c
 signalements. Wallora reste gratuit et sans serveur à lui : le Workshop passe par votre client
 Steam, et tout ce qui est partagé vit sur GitHub.
 
-## Bientôt (0.13a – 0.15a)
+## Fait, pas encore publié
 
-**Réalisé** — Rotation par collection et par écran, pause et historique dans les deux sens.
+C'est dans le code et arrivera avec la prochaine version :
 
-- Les raccourcis affichent une notification brève avec le résultat de l’action.
-- Sous X11, règle les touches dans Raccourcis. Elles fonctionnent fenêtre fermée sans modifier la configuration du gestionnaire de fenêtres.
-- Un bandeau ouvre les réglages pour installer ou mettre à jour l’extension GNOME et restaurer la version précédente.
-- GNOME met par défaut le fond en pause quand la fenêtre agrandie au premier plan couvre l’écran.
-- Le mode présentable garde un fond par écran et reprend chaque minuterie après une bascule globale ou individuelle.
-- Le filtre d’orientation local combine la recherche avec les dimensions des scènes, vidéos ou aperçus mises en cache.
-- Chaque écran propose Remplir, Ajuster avec bandes floutées ou colorées, Étirer et Centrer.
-- Le lecteur et la rotation démarrent aussi sans gestionnaire systemd utilisateur.
-- Une plage horaire locale ou l’application au premier plan choisit entre deux fonds par écran.
-- Les profils Travail, Jeu et Nuit changent les fonds et les réglages de lecture avec un raccourci.
+- Cadrage gardé par fond et par orientation, avec un cadrage vertical pour les fonds horizontaux.
+- Changement automatique par écran depuis une collection (au hasard ou dans l'ordre), pause, et
+  un historique pour revenir en arrière ou avancer.
+- Un petit message à l'écran quand un raccourci agit.
+- Raccourcis sous X11 (Openbox…) pris par Wallora lui-même ; lignes à copier pour niri et Hyprland.
+- L'extension GNOME installée, mise à jour et restaurée depuis l'appli, avec une alerte quand
+  elle manque.
+- Pause sous GNOME quand la fenêtre du dessus est agrandie et couvre le fond.
+- Mode présentable, par écran ou pour tous les écrans d'un coup.
+- Filtre Portrait / Paysage dans la bibliothèque.
+- Remplir, Ajuster (bandes floutées ou colorées), Étirer et Centrer par écran.
+- Démarrage sans systemd.
+- Fond selon l'heure ou selon l'appli au premier plan.
+- Profils « Travail / Jeu / Nuit ».
+- Plus de fonds pris en charge : modèles animés MDLV0013, cartes de normales dans les scènes 3D,
+  fonds Web locaux (sans réseau ni son).
+- Une [liste de compatibilité](docs/compatibility.fr.md) partagée.
 
-## Ensuite (0.2 – 0.3)
+## Ensuite
 
-- Les fonds Web locaux affichent HTML, CSS et JavaScript en 1280 × 720 sur un écran virtuel privé. Les ressources doivent être locales. Réseau, son et appels spécifiques à Wallpaper Engine restent indisponibles. Prérequis indispensables pour ces fonds uniquement : Bubblewrap, xvfb-run, Xauth, Python 3 avec PyGObject et Cairo, GTK 3 et WebKitGTK 4.1.
-- Les matériaux 3D à base tangente standard acceptent les cartes de normales RG88 et alpha/vert.
-- Les anciens modèles articulés MDLV0013 lisent désormais les pistes du squelette. Les événements associés restent ignorés.
+1. **KDE Plasma, Hyprland et Sway testés pour de vrai**, avec la pause et l'appli au premier plan
+   vues par la liste de fenêtres de chaque bureau.
 
 ## Vers la 1.0
 
-1. **Paquets** : AUR, Flatpak, AppImage signée.
-2. **Plus de bureaux en natif** : KDE et Hyprland.
-3. **Liste de compatibilité partagée** : quels fonds marchent, tenue dans le dépôt GitHub et
-   enrichie par vos signalements.
-4. **Traductions** : faites par IA, améliorées par vous. Une correction se propose sur GitHub.
+1. **Paquets** : AUR et Flatpak (recettes prêtes pour des essais locaux ; les versions publiées
+   restent en AppImage pour l'instant), AppImage signée.
+2. **Traductions** : faites par IA, améliorées par vous. Une correction se propose sur GitHub.
 
 ## Participer
 

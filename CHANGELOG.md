@@ -6,6 +6,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Added
 
+- A shared compatibility list (`docs/compatibility.tsv`), started with the 199 wallpapers of the test base.
 - Under Hyprland, the Shortcuts page gives `bind` lines to copy into `hyprland.conf`.
 - The AppImage build can use a local runtime offline and keeps the previous AppImage when packing fails. AUR and Flatpak recipes are kept for local tests only; releases ship the AppImage.
 - Local Web wallpapers render HTML, CSS and JavaScript at 1280 × 720 on a private display. Only local resources are supported. Network access, sound and Wallpaper Engine callbacks are unavailable. Requires Bubblewrap, xvfb-run, Xauth, Python 3 with PyGObject and Cairo, GTK 3 and WebKitGTK 4.1.

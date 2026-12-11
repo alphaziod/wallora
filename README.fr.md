@@ -75,9 +75,10 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 
 ## Fonctions
 
-- Les fonds Web locaux affichent HTML, CSS et JavaScript en 1280 × 720 sur un écran virtuel privé. Les ressources doivent être locales. Réseau, son et appels spécifiques à Wallpaper Engine restent indisponibles. Prérequis indispensables pour ces fonds uniquement : Bubblewrap, xvfb-run, Xauth, Python 3 avec PyGObject et Cairo, GTK 3 et WebKitGTK 4.1.
-- Les matériaux 3D à base tangente standard acceptent les cartes de normales RG88 et alpha/vert.
-- Les anciens modèles articulés MDLV0013 lisent désormais les pistes du squelette. Les événements associés restent ignorés.
+- **Types de fonds** : scènes (2D et 3D, avec cartes de normales et modèles animés MDLV0013),
+  vidéos, et fonds Web locaux (HTML, CSS et JavaScript en 1280 × 720, isolés, sans réseau, sans
+  son ni appels propres à Wallpaper Engine ; ils demandent Bubblewrap, xvfb-run, Xauth, Python 3
+  avec PyGObject et Cairo, GTK 3 et WebKitGTK 4.1).
 - **Wayland natif** : GNOME grâce à l'extension fournie ; compositeurs avec layer-shell
   (niri, Sway, Hyprland, KDE Plasma). Secours X11.
 - **Plusieurs écrans** : une fenêtre par écran, à sa propre résolution et fréquence (jusqu'à
@@ -204,6 +205,9 @@ mais pas besoin de l'installer ni de le lancer : le script récupère aussi ses 
 s'ils manquent ; le script installe steamcmd (l'outil de Valve) s'il manque, et ton mot de passe
 se tape dans steamcmd, jamais dans le script. Ensuite, choisis « Base de test » en haut de la bibliothèque.
 `--uninstall` l'enlève, `--help` liste les options.
+
+Quels fonds se lisent, et à quel point : la [liste de compatibilité](docs/compatibility.fr.md). Les
+corrections sont bienvenues en pull request.
 
 ## Développé avec l'IA
 

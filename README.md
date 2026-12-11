@@ -73,9 +73,10 @@ report as in step 3, **with your screenshot**.
 
 ## Features
 
-- Local Web wallpapers render HTML, CSS and JavaScript at 1280 × 720 on a private display. Only local resources are supported. Network access, sound and Wallpaper Engine callbacks are unavailable. Requires Bubblewrap, xvfb-run, Xauth, Python 3 with PyGObject and Cairo, GTK 3 and WebKitGTK 4.1.
-- 3D materials using the standard tangent basis support RG88 and alpha/green normal maps.
-- Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
+- **Wallpaper types**: scenes (2D and 3D, with normal maps and animated MDLV0013 models), videos,
+  and local Web wallpapers (HTML, CSS and JavaScript at 1280 × 720, isolated, without network,
+  sound or Wallpaper Engine callbacks; they need Bubblewrap, xvfb-run, Xauth, Python 3 with
+  PyGObject and Cairo, GTK 3 and WebKitGTK 4.1).
 - **Native Wayland**: GNOME through the bundled Shell extension; compositors with
   layer-shell (niri, Sway, Hyprland, KDE Plasma). X11 fallback.
 - **Multi-monitor**: one window per screen, drawn at the screen's own resolution and refresh
@@ -199,6 +200,9 @@ refused), but Wallpaper Engine never has to be installed or run: the script also
 files through steamcmd when missing. It installs Valve's steamcmd if missing; your password is typed into steamcmd,
 never into the script. Then pick "Base de test" at the top of the app's library.
 `--uninstall` removes it, `--help` lists the options.
+
+Which wallpapers play, and how well: the [compatibility list](docs/compatibility.md). Corrections
+are welcome as pull requests.
 
 ## Project layout
 
