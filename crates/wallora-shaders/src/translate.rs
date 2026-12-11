@@ -989,6 +989,13 @@ fn compile_with(
     let fix = |text: String| {
         // Built-in inputs re-declared by the engine's sources (`in uint gl_InstanceID;`) are implicit in GLSL 450.
         let mut t = rx(r"(?m)^[ \t]*(?:in|varying)\s+\w+\s+gl_\w+\s*;").replace_all(&text, "").into_owned();
+        // The engine builds tangent space from rows, then multiplies the local normal
+        // on the left. GLSL's mat3 constructor takes columns. Transpose only this basis,
+        // never the model/view matrices (already transposed at upload).
+        if t.contains("tangentSpace") {
+            t = rx(r"\bmat3\s+tangentSpace\s*=\s*mat3\s*\(\s*v_Tangent\s*,\s*v_Bitangent\s*,\s*(v_(?:World)?Normal(?:\.xyz)?)\s*\)")
+                .replace_all(&t, "mat3 tangentSpace = transpose(mat3(v_Tangent, v_Bitangent, $1))").into_owned();
+        }
         for w in RESERVED {
             t = word_re(w).replace_all(&t, format!("wl_{w}")).into_owned();
         }

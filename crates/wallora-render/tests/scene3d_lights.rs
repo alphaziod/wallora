@@ -152,3 +152,37 @@ fn point_and_spot_light_falloff_and_cones() {
     assert!(near_sp > far_sp + 20, "spot cone lights the centre only: near {near_sp} far {far_sp}");
 
 }
+
+#[test]
+fn tangent_space_normals_follow_the_floor_in_both_texture_encodings() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let Some(shared) = we_assets() else { return };
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = Scratch(std::env::temp_dir().join(format!("wallora-normals-{}-{nonce}", std::process::id())));
+    wallpaper(&dir.0, &[POINT]);
+    let center = || pixel(&render(&dir.0, &gpu, &shared), 480, 270);
+    let bare = center();
+    assert!(bare > 100, "the floor must be lit: {bare}");
+    fs::write(dir.0.join("materials/lit.json"),
+        r#"{"passes":[{"shader":"generic4","blending":"normal","combos":{"LIGHTING":1,"NORMALMAP":1},"textures":["grid","normal"]}]}"#).unwrap();
+    let sample = |x, y, rg| {
+        // RG88 stores XY in red/green. Uncompressed RGBA uses alpha/green.
+        let mut bytes = tex([0, y, 0, x]);
+        if rg {
+            bytes[18..22].copy_from_slice(&8u32.to_le_bytes());
+            let n = bytes.len();
+            bytes.truncate(n - 8);
+            bytes.extend(2u32.to_le_bytes());
+            bytes.extend([x, y]);
+        }
+        fs::write(dir.0.join("materials/normal.tex"), bytes).unwrap();
+        center()
+    };
+    for rg in [true, false] {
+        let neutral = sample(128, 128, rg);
+        let side = sample(255, 128, rg);
+        eprintln!("RG={rg}, bare={bare}, neutral={neutral}, side={side}");
+        assert!(neutral.abs_diff(bare) <= 4, "flat normal must preserve lighting: {neutral} vs {bare}");
+        assert!(side < bare / 2, "a sideways normal must lose direct light: {side}");
+    }
+}

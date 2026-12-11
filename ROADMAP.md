@@ -23,10 +23,11 @@ your Steam client, and whatever is shared lives on GitHub.
 
 ## Next (0.2 – 0.3)
 
+- 3D materials using the standard tangent basis support RG88 and alpha/green normal maps.
+
 - Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
 
-1. **More wallpapers supported**: relief in 3D scenes (normal maps),
-   Web wallpapers.
+1. **More wallpapers supported**: Web wallpapers.
 
 ## Towards 1.0
 

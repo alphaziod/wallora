@@ -75,6 +75,8 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 
 ## Fonctions
 
+- Les matériaux 3D à base tangente standard acceptent les cartes de normales RG88 et alpha/vert.
+
 - Les anciens modèles articulés MDLV0013 lisent désormais les pistes du squelette. Les événements associés restent ignorés.
 
 - **Wayland natif** : GNOME grâce à l'extension fournie ; compositeurs avec layer-shell

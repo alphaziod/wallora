@@ -73,6 +73,8 @@ report as in step 3, **with your screenshot**.
 
 ## Features
 
+- 3D materials using the standard tangent basis support RG88 and alpha/green normal maps.
+
 - Older MDLV0013 puppet meshes now play their skeletal animation tracks. Event callbacks are ignored.
 
 - **Native Wayland**: GNOME through the bundled Shell extension; compositors with

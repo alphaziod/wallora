@@ -777,7 +777,7 @@ pub fn inspect_shape(w: &Wallpaper) -> (Option<&'static str>, Option<Shape>) {
     let Some(scene) = read_scene(&w.dir) else { return (None, None) };
     let three_d = scene["general"].get("orthogonalprojection").is_none_or(|v| v.is_null())
         || scene["objects"].as_array().is_some_and(|o| o.iter().any(|o| o.get("model").and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty())));
-    let warning = three_d.then_some("Scène 3D : pas encore prise en charge, le fond restera noir.");
+    let warning = three_d.then_some("Scène 3D : la caméra, les lumières ou les matériaux peuvent différer de l’aperçu.");
     let projection = &scene["general"]["orthogonalprojection"];
     let size = if projection["auto"] == true && projection.get("width").is_none() {
         // GIF imports centre the first layer at half the scene's width and height.
