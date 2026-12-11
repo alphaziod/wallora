@@ -105,6 +105,12 @@ report as in step 3, **with your screenshot**.
 
 What comes next: [ROADMAP.md](ROADMAP.md).
 
+## Shortcuts
+
+On native X11, set your keys in **Shortcuts**. Wallora registers only the combinations you choose.
+A small helper follows changes and starts at login separately from the wallpaper. Clear all keys to stop it.
+On GNOME, Wallora uses the desktop’s custom shortcuts. The desktop notification service briefly shows the result.
+
 ## Rotation
 
 Open **Rotation**, choose a screen and a local collection, set 1 to 1,440 minutes and select **Apply**.

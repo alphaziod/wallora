@@ -84,6 +84,22 @@ fn exec_quoted(text: &str) -> String {
     out
 }
 
+/// X11 shortcuts have their own entry even when the wallpaper does not start at login.
+pub fn shortcuts(on: bool) -> Result<(), String> {
+    let dir = dir().ok_or_else(|| tr("Dossier de démarrage automatique introuvable."))?;
+    let path = dir.join("io.github.wallora.Wallora-shortcuts.desktop");
+    if !on {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let program = program().ok_or_else(|| tr("Programme Wallora introuvable."))?;
+    let text = entry(&program, &app_folders()).replace(" --apply\n", " --x11-hotkeys\n")
+        .replace("Name=Wallora\n", "Name=Wallora X11\n");
+    crate::atomic::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
 /// Turns starting with the session on or off. Says what went wrong, for the user.
 pub fn set(on: bool) -> Result<(), String> {
     let dir = dir().ok_or_else(|| tr("Dossier de démarrage automatique introuvable."))?;

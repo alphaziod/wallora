@@ -655,8 +655,6 @@
   "Pas de fond précédent pour {0}.": "No previous wallpaper for {0}.",
   "Raccourcis clavier": "Keyboard shortcuts",
   "Raccourcis enregistrés : ajoute les lignes de la page à la configuration du bureau.": "Shortcuts saved: add the page's lines to the desktop's configuration.",
-  "Raccourcis enregistrés et donnés à GNOME.": "Shortcuts saved and given to GNOME.",
-  "Raccourcis enregistrés, mais GNOME ne les a pas pris : {0}": "Shortcuts saved, but GNOME did not take them: {0}",
   "Retirer ce raccourci": "Remove this shortcut",
   "Sous GNOME, Wallora ajoute ces raccourcis à ceux de GNOME (Paramètres › Clavier › Raccourcis personnalisés) : ils marchent tout de suite. Tes propres raccourcis ne sont pas touchés.": "Under GNOME, Wallora adds these shortcuts to GNOME's own (Settings › Keyboard › Custom Shortcuts): they work at once. Your own shortcuts are left alone.",
   "Tous les écrans": "Every screen",
@@ -704,5 +702,9 @@
   "Intervalle en minutes (1 à 1 440)": "Interval in minutes (1 to 1,440)",
   "Crée une collection dans la bibliothèque pour commencer.": "Create a collection in the library to get started.",
   "L’ordre et la durée sont communs aux écrans de cette collection. Activer la rotation active aussi le démarrage avec la session.": "All screens using this collection share its order and interval. Enabling rotation also enables starting at login.",
-  "Liste vide": "Empty playlist"
+  "Liste vide": "Empty playlist",
+  "Raccourci X11 déjà utilisé · {0}": "X11 shortcut already in use · {0}",
+  "Sous X11, Wallora prend les raccourcis directement, même quand sa fenêtre est fermée.": "On X11, Wallora handles shortcuts directly, even with its window closed.",
+  "Raccourcis enregistrés.": "Shortcuts saved.",
+  "Raccourcis enregistrés, mais le bureau ne les a pas pris : {0}": "Shortcuts saved, but the desktop did not accept them: {0}"
 }

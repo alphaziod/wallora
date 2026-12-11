@@ -1,6 +1,6 @@
 //! Keyboard shortcuts: actions that `wallora-app --action …` runs, bound to keys by the desktop.
 //!
-//! Wallora does not listen to the keyboard itself (a Wayland program cannot): the desktop does.
+//! X11 uses passive grabs. On Wayland, the desktop owns the keys.
 //! Under GNOME, Wallora writes the shortcuts as GNOME's own custom shortcuts (`gnome_sync`);
 //! elsewhere the Shortcuts page gives the line to put in the desktop's configuration.
 //!
@@ -504,7 +504,7 @@ fn notification(message: &str) -> glib::Variant {
     ("Wallora", 0u32, crate::APP_ID, title, "", Vec::<String>::new(), hints, 2000i32).to_variant()
 }
 
-fn announce(message: &str) {
+pub(crate) fn announce(message: &str) {
     use gtk::gio;
     const SERVICE: &str = "org.freedesktop.Notifications";
     // A desktop without a notification daemon must still run the shortcut.
@@ -578,6 +578,10 @@ fn gnome_name(binding: &Binding) -> String {
 pub fn desktop_sync(config: &Config) -> Result<bool, String> {
     use wallora_desktop::gnome;
     if gnome::shell_pid().is_none() {
+        if crate::x11_hotkeys::available() {
+            crate::x11_hotkeys::sync(config)?;
+            return Ok(true);
+        }
         return Ok(false);
     }
     let bus = gnome::bus().ok_or_else(|| tr("Le bus de GNOME est introuvable."))?;

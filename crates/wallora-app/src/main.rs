@@ -19,6 +19,7 @@ mod filters;
 mod folders;
 mod framing;
 mod hotkeys;
+mod x11_hotkeys;
 mod hotkeys_page;
 mod i18n;
 mod launch;
@@ -140,6 +141,15 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "--x11-hotkeys") {
+        return match x11_hotkeys::listen() {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().is_some_and(|s| s == "--rotation") {
         return match rotation::worker() {
             Ok(()) => glib::ExitCode::SUCCESS,
@@ -170,6 +180,12 @@ fn main() -> glib::ExitCode {
         // second instance (development, its own folders) leaves the desktop's entry alone.
         if std::env::var_os("WALLORA_NON_UNIQUE").is_none() {
             autostart::refresh();
+            if x11_hotkeys::available() && wallora_desktop::gnome::shell_pid().is_none() {
+                let config = hotkeys::Config::load();
+                if config.bindings.iter().any(|b| !b.accel.is_empty()) && let Err(e) = x11_hotkeys::sync(&config) {
+                    eprintln!("{e}");
+                }
+            }
         }
     });
     app.connect_activate(build);

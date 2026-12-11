@@ -222,6 +222,10 @@ impl Page {
             group.set_description(Some(&tr("Sous GNOME, Wallora ajoute ces raccourcis à ceux de GNOME (Paramètres › Clavier › Raccourcis personnalisés) : ils marchent tout de suite. Tes propres raccourcis ne sont pas touchés.")));
             return group;
         }
+        if crate::x11_hotkeys::available() {
+            group.set_description(Some(&tr("Sous X11, Wallora prend les raccourcis directement, même quand sa fenêtre est fermée.")));
+            return group;
+        }
         let niri = std::env::var_os("NIRI_SOCKET").is_some();
         let config = self.config.borrow();
         let with_keys: Vec<&Binding> = config.bindings.iter().filter(|b| !b.accel.is_empty()).collect();
@@ -275,9 +279,9 @@ impl Page {
         let say = self.say.clone();
         glib::spawn_future_local(async move {
             match gio::spawn_blocking(move || hotkeys::desktop_sync(&config)).await {
-                Ok(Ok(true)) => say(tr("Raccourcis enregistrés et donnés à GNOME.")),
+                Ok(Ok(true)) => say(tr("Raccourcis enregistrés.")),
                 Ok(Ok(false)) => say(tr("Raccourcis enregistrés : ajoute les lignes de la page à la configuration du bureau.")),
-                Ok(Err(e)) => say(trf("Raccourcis enregistrés, mais GNOME ne les a pas pris : {0}", &[&e])),
+                Ok(Err(e)) => say(trf("Raccourcis enregistrés, mais le bureau ne les a pas pris : {0}", &[&e])),
                 Err(_) => {}
             }
         });
@@ -302,6 +306,10 @@ enum Capture {
     /// Keys that would get in the way of typing (no Super, Ctrl or Alt, not a function key).
     Refused,
     Keys(String),
+}
+
+pub fn allowed(key: gdk::Key, mods: gdk::ModifierType) -> bool {
+    matches!(capture(key, mods), Capture::Keys(_))
 }
 
 fn capture(key: gdk::Key, mods: gdk::ModifierType) -> Capture {

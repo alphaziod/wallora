@@ -11,7 +11,7 @@ your Steam client, and whatever is shared lives on GitHub.
 **Implemented** — Rotation by collection and screen, pause and two-way history.
 
 - Shortcuts show a brief desktop notification with the result of the action.
-3. **Shortcuts under X11 (Openbox…)**: Wallora takes the keys itself, no configuration to copy.
+- Native X11 shortcuts work with the library closed. Set them in Shortcuts without editing the window manager configuration.
 4. **The GNOME extension handled by the app**: install, update, and a clear warning when it is
    missing.
 5. **Pause under GNOME when a maximized window covers the wallpaper.**

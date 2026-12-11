@@ -109,6 +109,12 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
 
 La suite : [ROADMAP.fr.md](ROADMAP.fr.md).
 
+## Raccourcis
+
+Sous X11 natif, choisis tes touches dans **Raccourcis**. Wallora réserve uniquement les combinaisons choisies.
+Un utilitaire suit les changements et démarre à la connexion, indépendamment du fond. Efface toutes les touches pour l’arrêter.
+Sous GNOME, Wallora utilise les raccourcis du bureau. Le service de notifications affiche brièvement le résultat.
+
 ## Rotation
 
 Dans **Rotation**, choisis un écran, une collection locale et un délai de 1 à 1 440 minutes, puis **Appliquer**.
