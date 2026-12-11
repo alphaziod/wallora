@@ -107,7 +107,7 @@ fn steps(f: &Found) -> Vec<Step> {
                 tr("Trouvée : Wallora lit tes abonnements et collections Steam.")
             } else {
                 trf(
-                    "Pour lire tes abonnements et collections Steam. Sa licence ne permet pas de la livrer avec Wallora : « Chercher sur ce PC » la prend dans un de tes jeux Steam ; sinon télécharge le SDK Steamworks sur partner.steamgames.com et choisis redistributable_bin/linux64/libsteam_api.so. Elle est copiée dans {0}.",
+                    "Pour lire tes abonnements et collections Steam. Sa licence ne permet pas de la livrer avec Wallora : « Télécharger » la prend sur crates.io (paquet steamworks-sys, celui qui sert à construire Wallora, empreinte vérifiée), « Chercher sur ce PC » dans un de tes jeux Steam. Elle est copiée dans {0}.",
                     &[&steam::user_api_dir().display().to_string()],
                 )
             },
@@ -247,6 +247,23 @@ fn add_action(ui: &Rc<Ui>, row: &adw::ActionRow, id: &str) {
             row.add_suffix(&b);
         }
         "steamlib" => {
+            let download = button(tr("Télécharger (4,4 Mo)"));
+            {
+                let (ui, row) = (ui.clone(), row.clone());
+                download.connect_clicked(move |b| {
+                    b.set_sensitive(false);
+                    let (ui, row, b) = (ui.clone(), row.clone(), b.clone());
+                    gtk::glib::spawn_future_local(async move {
+                        match gtk::gio::spawn_blocking(steam::download_api_library).await.unwrap_or_else(|_| Err(String::new())) {
+                            Ok(()) => check(&ui),
+                            Err(e) => {
+                                row.set_subtitle(&trf("Échec : {0}", &[&e]));
+                                b.set_sensitive(true);
+                            }
+                        }
+                    });
+                });
+            }
             let find = button(tr("Chercher sur ce PC"));
             let pick = button(tr("Choisir le fichier…"));
             {
@@ -286,6 +303,7 @@ fn add_action(ui: &Rc<Ui>, row: &adw::ActionRow, id: &str) {
             }
             row.add_suffix(&pick);
             row.add_suffix(&find);
+            row.add_suffix(&download);
         }
         _ => {}
     }

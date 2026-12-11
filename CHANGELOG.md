@@ -10,7 +10,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Added
 
-- When Valve's Steam library is missing, the Workshop page asks whether to fetch it from this PC's Steam games (or a file you pick), then loads again.
+- When Valve's Steam library is missing, the Workshop page (and the welcome page) ask whether to fetch it: a download of the steamworks-sys package from crates.io that Wallora is built with (4.4 MB, archive and library checked against pinned checksums, only that file kept, nothing done if the library is already there), a copy from this PC's Steam games, or a file you pick. The page then loads again.
 - A Journal tab and `~/.local/state/wallora/journal.log`: one line per thing Wallora did (wallpapers, rotation, shortcuts, profiles, extension, updates, errors, crashes), from every Wallora program; the player's log in the same tab.
 - A shared compatibility list (`docs/compatibility.tsv`), started with the 199 wallpapers of the test base.
 - Under Hyprland, the Shortcuts page gives `bind` lines to copy into `hyprland.conf`.

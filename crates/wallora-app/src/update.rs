@@ -89,7 +89,7 @@ fn allowed(url: &str) -> bool {
     host == "api.github.com" || host == "github.com" || host.ends_with(".githubusercontent.com")
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).https_only(true).max_redirects(0).user_agent("Wallora").tls_config(tls).build().into()
 }
@@ -270,7 +270,7 @@ fn download_to(release: &Release, path: &Path, done: &AtomicU64) -> Result<(), S
 }
 
 /// The SHA-256 of a file, by `sha256sum` (coreutils).
-fn sha256_of(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
     let out = std::process::Command::new("sha256sum").arg("--").arg(path).output().map_err(|e| format!("sha256sum: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     text.split_whitespace().next().filter(|h| h.len() == 64).map(str::to_ascii_lowercase).ok_or_else(|| "sha256sum gave no checksum".into())

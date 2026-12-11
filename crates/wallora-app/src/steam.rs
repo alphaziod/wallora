@@ -36,7 +36,7 @@ impl Failure {
     pub fn message(&self) -> String {
         match self {
             Failure::NoHelper => tr("Le lien avec Steam (wallora-steam) n'est pas installé à côté de Wallora."),
-            Failure::NoLibrary => trf("La bibliothèque Steam de Valve (libsteam_api.so) n'est pas installée : sa licence ne permet pas de la livrer avec Wallora. Télécharge le SDK Steamworks sur partner.steamgames.com (gratuit, avec ton compte Steam), puis copie redistributable_bin/linux64/libsteam_api.so dans {0}. Les téléchargements du Workshop marchent sans elle.", &[&user_api_dir().display().to_string()]),
+            Failure::NoLibrary => trf("La bibliothèque Steam de Valve (libsteam_api.so) n'est pas installée : sa licence ne permet pas de la livrer avec Wallora. Le bouton « Télécharger » en haut de la page Workshop la récupère (elle va dans {0}). Les téléchargements du Workshop marchent sans elle.", &[&user_api_dir().display().to_string()]),
             Failure::NoSteam => tr("Steam ne répond pas : lance Steam, connecte-toi avec le compte qui possède Wallpaper Engine, puis réessaie."),
             Failure::NoAnswer => tr("Steam n'a pas répondu à temps. Réessaie dans un instant."),
             Failure::Partial(_) => tr("Steam a refusé une partie de la demande."),
@@ -125,6 +125,70 @@ pub fn install_api_library(from: &std::path::Path) -> Result<(), String> {
     let dir = user_api_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::copy(from, dir.join("libsteam_api.so")).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `wallora-steam` is built with the steamworks-sys crate, which carries Valve's library. The
+/// same archive on crates.io, pinned by its checksum (the one in Cargo.lock), gives exactly the
+/// library `wallora-steam` expects; only that one file is taken out of it.
+const SDK_CRATE_URL: &str = "https://static.crates.io/crates/steamworks-sys/steamworks-sys-0.11.0.crate";
+const SDK_CRATE_SHA256: &str = "7ef6b00f8fe8eaaaff22cb9b70822a48c1a5d772bc682c202a57c0b438175845";
+const SDK_MEMBER: &str = "steamworks-sys-0.11.0/lib/steam/redistributable_bin/linux64/libsteam_api.so";
+const LIBRARY_SHA256: &str = "b50b9d313eb554792216762f5cc0b972cfae14149f720440e0f0d6c4563c951f";
+/// The archive is 4.4 MB; anything much bigger is not it.
+const SDK_CRATE_MAX: u64 = 16 << 20;
+
+/// Downloads Valve's library, only when it is missing. Ok also when it was already there.
+pub fn download_api_library() -> Result<(), String> {
+    if api_library_present() {
+        return Ok(());
+    }
+    let dir = user_api_dir();
+    let result = download_api_library_into(&dir);
+    match &result {
+        Ok(()) => crate::journal::info(format!("Steam files: libsteam_api.so downloaded from crates.io (steamworks-sys 0.11.0), checksums good, into {}", dir.display())),
+        Err(e) => crate::journal::error(format!("Steam files: download failed: {e}")),
+    }
+    result
+}
+
+fn download_api_library_into(dir: &std::path::Path) -> Result<(), String> {
+    let work = dir.with_file_name("steam-api.download");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut answer = crate::update::agent().get(SDK_CRATE_URL).call().map_err(|e| trf("crates.io ne répond pas : {0}", &[&e.to_string()]))?;
+        if !answer.status().is_success() {
+            return Err(trf("crates.io a répondu {0}", &[&answer.status().to_string()]));
+        }
+        let bytes = answer.body_mut().with_config().limit(SDK_CRATE_MAX).read_to_vec().map_err(|e| e.to_string())?;
+        let archive = work.join("steamworks-sys.crate");
+        std::fs::write(&archive, bytes).map_err(|e| e.to_string())?;
+        install_from_crate(&archive, dir, &work)
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// Checks the archive, takes the one library out of it (to memory: no path of the archive is
+/// ever written), checks it, then puts it in `dir`. `work`: a scratch folder next to `dir`.
+fn install_from_crate(archive: &std::path::Path, dir: &std::path::Path, work: &std::path::Path) -> Result<(), String> {
+    if crate::update::sha256_of(archive)? != SDK_CRATE_SHA256 {
+        return Err(tr("le fichier téléchargé n'est pas celui attendu (empreinte différente) : rien n'a été installé."));
+    }
+    let out = std::process::Command::new("tar")
+        .arg("-xzOf").arg(archive).arg("--").arg(SDK_MEMBER)
+        .output().map_err(|e| format!("tar: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let library = work.join("libsteam_api.so");
+    std::fs::write(&library, &out.stdout).map_err(|e| e.to_string())?;
+    if crate::update::sha256_of(&library)? != LIBRARY_SHA256 || !is_x86_64_elf(&library) {
+        return Err(tr("la bibliothèque extraite n'est pas celle attendue : rien n'a été installé."));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Same file system: the library appears whole or not at all.
+    std::fs::rename(&library, dir.join("libsteam_api.so")).map_err(|e| e.to_string())
 }
 
 /// Finds Valve's library in one of this machine's Steam games and copies it into the user's
@@ -451,6 +515,43 @@ mod tests {
         std::fs::write(good.join("libsteam_api.so"), elf(2)).unwrap();
         assert_eq!(find_api_library_in(std::slice::from_ref(&root)), Some(good.join("libsteam_api.so")));
         assert_eq!(find_api_library_in(&[]), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The pinned archive is the one Cargo builds `wallora-steam` with: a version bump in
+    /// Cargo.lock must come with new pins here.
+    #[test]
+    fn the_pinned_archive_is_the_one_in_cargo_lock() {
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
+        let block = lock.split("[[package]]").find(|b| b.contains("name = \"steamworks-sys\"")).expect("steamworks-sys in Cargo.lock");
+        assert!(block.contains("version = \"0.11.0\""), "{block}");
+        assert!(block.contains(&format!("checksum = \"{SDK_CRATE_SHA256}\"")), "{block}");
+        assert!(SDK_CRATE_URL.ends_with("/steamworks-sys-0.11.0.crate") && SDK_MEMBER.starts_with("steamworks-sys-0.11.0/"));
+    }
+
+    /// With the archive Cargo already downloaded (no network): the real one installs the
+    /// library, a changed one installs nothing.
+    #[test]
+    fn only_the_pinned_archive_installs_the_library() {
+        let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".cargo")));
+        let found = home.and_then(|h| std::fs::read_dir(h.join("registry/cache")).ok()).into_iter().flatten().flatten()
+            .map(|d| d.path().join("steamworks-sys-0.11.0.crate")).find(|p| p.is_file());
+        let Some(archive) = found else {
+            eprintln!("steamworks-sys-0.11.0.crate not in Cargo's cache: skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("wallora-sdk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, work) = (root.join("steam-api"), root.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        let changed = work.join("changed.crate");
+        let mut bytes = std::fs::read(&archive).unwrap();
+        bytes.push(0);
+        std::fs::write(&changed, bytes).unwrap();
+        assert!(install_from_crate(&changed, &dir, &work).is_err());
+        assert!(!dir.join("libsteam_api.so").exists(), "nothing installed from a changed archive");
+        install_from_crate(&archive, &dir, &work).unwrap();
+        assert_eq!(crate::update::sha256_of(&dir.join("libsteam_api.so")).unwrap(), LIBRARY_SHA256);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

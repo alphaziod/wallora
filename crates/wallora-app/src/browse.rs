@@ -565,6 +565,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
 struct MissingSteamFiles {
     revealer: gtk::Revealer,
     result: gtk::Label,
+    download: gtk::Button,
     fetch: gtk::Button,
     pick: gtk::Button,
 }
@@ -577,17 +578,19 @@ impl MissingSteamFiles {
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).margin_top(10).margin_bottom(10).build();
         words.append(&gtk::Label::builder().label(tr("Il manque un fichier Steam pour le Workshop")).xalign(0.0).css_classes(["heading"]).build());
         words.append(&gtk::Label::builder()
-            .label(tr("La bibliothèque de Valve (libsteam_api.so) ne peut pas être livrée avec Wallora. Beaucoup de jeux Steam en ont une copie : Wallora peut la récupérer sur ce PC. On la récupère ?"))
+            .label(tr("La bibliothèque de Valve (libsteam_api.so) ne peut pas être livrée avec Wallora. Wallora peut la télécharger depuis crates.io (paquet steamworks-sys, celui qui sert à construire Wallora ; 4,4 Mo, empreinte vérifiée, seul ce fichier est gardé) ou la prendre dans un de tes jeux Steam. On la récupère ?"))
             .xalign(0.0).wrap(true).css_classes(["dim-label"]).build());
         let result = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
         words.append(&result);
         block.append(&words);
-        let fetch = gtk::Button::builder().label(tr("Récupérer depuis mes jeux Steam")).css_classes(["suggested-action"]).valign(gtk::Align::Center).build();
+        let download = gtk::Button::builder().label(tr("Télécharger (4,4 Mo)")).css_classes(["suggested-action"]).valign(gtk::Align::Center).build();
+        let fetch = gtk::Button::builder().label(tr("Depuis mes jeux Steam")).valign(gtk::Align::Center).build();
         let pick = gtk::Button::builder().label(tr("Choisir le fichier…")).valign(gtk::Align::Center).margin_end(12).build();
+        block.append(&download);
         block.append(&fetch);
         block.append(&pick);
         revealer.set_child(Some(&block));
-        Self { revealer, result, fetch, pick }
+        Self { revealer, result, download, fetch, pick }
     }
 
     /// Shows the question again when Steam could not run for want of the library.
@@ -597,9 +600,16 @@ impl MissingSteamFiles {
         }
     }
 
+    fn busy(&self, busy: bool, what: &str) {
+        for b in [&self.download, &self.fetch, &self.pick] {
+            b.set_sensitive(!busy);
+        }
+        self.result.set_label(what);
+        self.result.set_visible(!what.is_empty());
+    }
+
     fn done(&self, outcome: Result<(), String>, then: &Rc<dyn Fn()>) {
-        self.fetch.set_sensitive(true);
-        self.pick.set_sensitive(true);
+        self.busy(false, "");
         match outcome {
             Ok(()) => {
                 self.result.set_visible(false);
@@ -618,11 +628,19 @@ impl MissingSteamFiles {
         let then: Rc<dyn Fn()> = Rc::new(then);
         {
             let (this, then) = (self.clone(), then.clone());
+            self.download.connect_clicked(move |_| {
+                this.busy(true, &tr("Téléchargement et vérification…"));
+                let (this, then) = (this.clone(), then.clone());
+                glib::spawn_future_local(async move {
+                    let outcome = gio::spawn_blocking(steam::download_api_library).await.unwrap_or_else(|_| Err(tr("arrêt inattendu")));
+                    this.done(outcome, &then);
+                });
+            });
+        }
+        {
+            let (this, then) = (self.clone(), then.clone());
             self.fetch.connect_clicked(move |_| {
-                this.fetch.set_sensitive(false);
-                this.pick.set_sensitive(false);
-                this.result.set_label(&tr("Recherche dans les jeux Steam de ce PC…"));
-                this.result.set_visible(true);
+                this.busy(true, &tr("Recherche dans les jeux Steam de ce PC…"));
                 let (this, then) = (this.clone(), then.clone());
                 glib::spawn_future_local(async move {
                     let outcome = gio::spawn_blocking(|| steam::fetch_api_library().map(|_| ())).await.unwrap_or_else(|_| Err(tr("arrêt inattendu")));
