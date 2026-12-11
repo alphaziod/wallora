@@ -93,6 +93,8 @@ struct Win {
     playing: usize,
     /// The part of the picture the screen shows (moved and zoomed by the user).
     frame: Frame,
+    /// Window orientation used for the last setup, before any subsequent resize.
+    framed_portrait: bool,
     /// Resized since its last frame: drawn once more even while paused (GNOME resizes the
     /// windows to their screens after start, often behind maximized windows).
     stale: bool,
@@ -356,7 +358,7 @@ fn make_win(
     println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
     let mut renderer = Renderer::new(gpu, Some(assets));
     renderer.enable_timing();
-    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, stale: false, drawn_here: 0 })
+    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, framed_portrait: false, stale: false, drawn_here: 0 })
 }
 
 /// A window for a screen that appeared: the window itself, its surface and what draws
@@ -1370,12 +1372,12 @@ impl App {
     /// as it was, and is told once.
     fn apply_setups(&mut self) {
         let started_key = folder_key(&self.started_dir);
-        let asked: Vec<(Option<PathBuf>, Frame)> = match self.live.as_ref() {
-            Some(l) => l.wins.iter().map(|w| setup_of(&self.setups, connector_of(w))).collect(),
-            None => return,
-        };
         let Self { live, wp, opened, failed, assets_dir, sounds, .. } = self;
         let Some(l) = live.as_mut() else { return };
+        let asked: Vec<_> = l.wins.iter_mut().map(|w| {
+            w.framed_portrait = w.config.height > w.config.width;
+            setup_of(&self.setups, connector_of(w), &self.started_dir, w.framed_portrait)
+        }).collect();
         // The wallpaper each screen shows now: the one of its setup, or what it showed when
         // that one could not be loaded.
         let mut shown: Vec<Option<usize>> = Vec::with_capacity(asked.len());
@@ -1415,6 +1417,7 @@ impl App {
             }
             if w.frame != *frame {
                 w.frame = *frame;
+                w.stale = true;
                 again = true;
                 // The framing only changes the rectangle copied at the presentation: the next
                 // image shows the new part of the picture.
@@ -1468,14 +1471,18 @@ impl App {
     /// Reads the setups file again when it was written, and gives the screens what it says.
     /// The file is looked at once a second, and read again only when its date changed.
     fn follow_setups(&mut self) {
-        if self.setups_checked.elapsed() < Duration::from_secs(1) {
-            return;
+        // A rotation needs the right crop on the first redraw, even while paused.
+        let mut changed = self.live.as_ref().is_some_and(|l| l.wins.iter().any(|w| w.framed_portrait != (w.config.height > w.config.width)));
+        if self.setups_checked.elapsed() >= Duration::from_secs(1) {
+            self.setups_checked = Instant::now();
+            let stamp = Setups::stamp();
+            if must_read_setups(self.setups_seen, stamp) {
+                self.setups_seen = stamp;
+                self.setups = Setups::load();
+                changed = true;
+            }
         }
-        self.setups_checked = Instant::now();
-        let stamp = Setups::stamp();
-        if must_read_setups(self.setups_seen, stamp) {
-            self.setups_seen = stamp;
-            self.setups = Setups::load();
+        if changed {
             self.apply_setups();
         }
     }
@@ -1536,14 +1543,11 @@ fn connector_of(w: &Win) -> Option<&str> {
 }
 
 /// What a screen shows: the folder of its own wallpaper (`None`: the one the player was
-/// started with), and the part of the picture it shows. A screen without an entry shows the
-/// started-with wallpaper, framed in the middle; an entry for a screen that is not there is
-/// kept by the file and read again when the screen comes back.
-fn setup_of(setups: &Setups, connector: Option<&str>) -> (Option<PathBuf>, Frame) {
-    match connector {
-        Some(connector) => (setups.get(connector).and_then(|s| s.wallpaper.clone()), setups.frame(connector)),
-        None => (None, Frame::CENTRED),
-    }
+/// started with), and the part kept for that wallpaper in the window's orientation.
+fn setup_of(setups: &Setups, connector: Option<&str>, started: &Path, portrait: bool) -> (Option<PathBuf>, Frame) {
+    let own = connector.and_then(|c| setups.get(c)).and_then(|s| s.wallpaper.as_deref());
+    let frame = setups.frame_for(connector.unwrap_or_default(), own.unwrap_or(started), portrait);
+    (own.map(Path::to_path_buf), frame)
 }
 
 /// Whether the setups file must be read again: its date changed since the last read (the
@@ -1898,17 +1902,18 @@ mod tests {
             "DP-2": {"frame": {"x": 0.2, "y": 0.5, "zoom": 1.5}},
             "HDMI-A-1": {"wallpaper": "/wallpapers/three", "frame": {"zoom": 2}}
         }}));
+        let started = Path::new("/wallpapers/one");
         // A screen with a wallpaper of its own shows it, framed in the middle.
-        assert_eq!(setup_of(&setups, Some("DP-1")), (Some(PathBuf::from("/wallpapers/two")), Frame::CENTRED));
+        assert_eq!(setup_of(&setups, Some("DP-1"), started, false), (Some(PathBuf::from("/wallpapers/two")), Frame::CENTRED));
         // A screen with only a framing shows the wallpaper the player was started with, and
         // that part of it.
-        assert_eq!(setup_of(&setups, Some("DP-2")), (None, Frame { x: 0.2, y: 0.5, zoom: 1.5 }));
+        assert_eq!(setup_of(&setups, Some("DP-2"), started, false), (None, Frame { x: 0.2, y: 0.5, zoom: 1.5 }));
         // Both.
-        assert_eq!(setup_of(&setups, Some("HDMI-A-1")), (Some(PathBuf::from("/wallpapers/three")), Frame { x: 0.5, y: 0.5, zoom: 2.0 }));
+        assert_eq!(setup_of(&setups, Some("HDMI-A-1"), started, false), (Some(PathBuf::from("/wallpapers/three")), Frame { x: 0.5, y: 0.5, zoom: 2.0 }));
         // A screen without an entry, and a window on no screen the player can name: the
         // started-with wallpaper, framed in the middle.
-        assert_eq!(setup_of(&setups, Some("DP-9")), (None, Frame::CENTRED));
-        assert_eq!(setup_of(&setups, None), (None, Frame::CENTRED));
+        assert_eq!(setup_of(&setups, Some("DP-9"), started, false), (None, Frame::CENTRED));
+        assert_eq!(setup_of(&setups, None, started, false), (None, Frame::CENTRED));
         // An entry for a screen that is not there is kept by the file: the screens that are
         // there still have theirs.
         assert_eq!(setups.screens.keys().collect::<Vec<_>>(), ["DP-1", "DP-2", "HDMI-A-1"]);
@@ -1928,6 +1933,21 @@ mod tests {
         assert!(must_say(&mut failed, Path::new("/wallpapers/two")));
         assert!(!must_say(&mut failed, Path::new("/wallpapers/two")));
         assert!(must_say(&mut failed, Path::new("/wallpapers/three")));
+    }
+
+    #[test]
+    fn turning_a_screen_uses_the_frame_of_the_wallpaper_it_shows() {
+        let started = Path::new("/wallpapers/one");
+        let own = Path::new("/wallpapers/two");
+        let mut setups = Setups::default();
+        setups.set_wallpaper("DP-1", Some(own.to_path_buf()));
+        let left = Frame { x: 0.1, ..Frame::CENTRED };
+        let right = Frame { x: 0.9, ..Frame::CENTRED };
+        setups.remember(started, true, left);
+        setups.remember(own, true, right);
+        assert_eq!(setup_of(&setups, Some("DP-1"), started, true), (Some(own.to_path_buf()), right));
+        assert_eq!(setup_of(&setups, Some("DP-2"), started, true), (None, left));
+        assert_eq!(setup_of(&setups, Some("DP-2"), started, false), (None, Frame::CENTRED));
     }
 
     #[test]
