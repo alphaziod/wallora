@@ -4,8 +4,16 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.13a] - 2026-12-11
+
+### Changed
+
+- The title bar's update button only updates: nearly see-through while Wallora is up to date, « Mettre à jour 0.xx » when a version is out, then « Redémarrer ». The release notes, the hourly search and going back to the previous version are in Settings › Library › Updates.
+
 ### Fixed
 
+- Under an isolated GNOME session, start with the session found no wallpaper to play: the autostart entry now carries the app's own config, data and cache folders.
+- The theme colour button shows the colour the desktop really gets (from the preview when the author left it black).
 - A GNOME wallpaper left running after the GNOME session ended (another desktop, the login screen) no longer restarts every minute forever: it stops once no GNOME Shell of this user is running. A shell crash still brings it back.
 - The portrait framing question no longer comes back at every apply after a centred choice or a closed question, and is not asked for wallpapers that are portrait themselves. A horizontal screen is never asked.
 
@@ -32,6 +40,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - Each screen has Fill, Fit with blurred or coloured margins, Stretch and Center modes.
 - The player and rotation can run without a systemd user manager.
 - A local time range or the foreground application selects between two wallpapers per screen.
+- A Shortcuts tab: keys to open Wallora, put a random wallpaper on every screen or one screen, take one from a collection, go back, pause, and the presentable mode. No key is set by default; `wallora-app --action NAME` runs them too. GNOME gets them as its own custom shortcuts; niri and Hyprland get lines to copy.
 - Work, Game and Night profiles switch wallpapers and playback settings together with a shortcut.
 
 ## [0.12a] - 2026-12-10
