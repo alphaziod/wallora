@@ -541,8 +541,34 @@ fn hands_over(desktop: &Desktop) -> bool {
 
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
+    apply_and(dir, true)
+}
+
+/// Starts `dir` again for new playback settings: the same wallpaper, so a pause the user
+/// asked for stays.
+pub fn relaunch(dir: &Path) -> Result<String, String> {
+    apply_and(dir, false)
+}
+
+/// Lifts the pause of Wallora's « pause » shortcut. Applying a wallpaper, by hand or at login,
+/// means wanting to see it: the pause, kept in a file across sessions, would otherwise leave
+/// the wallpaper frozen with nothing saying why.
+pub fn resume() {
+    if !wallora_desktop::user_paused() {
+        return;
+    }
+    match wallora_desktop::set_user_paused(false) {
+        Ok(()) => crate::journal::info("pause lifted"),
+        Err(e) => problem!("pause not lifted: {e}"),
+    }
+}
+
+fn apply_and(dir: &Path, lift_pause: bool) -> Result<String, String> {
     let name = crate::journal::wallpaper(dir);
     crate::journal::info(format!("apply {name}"));
+    if lift_pause {
+        resume();
+    }
     let result = apply_logged(dir);
     match &result {
         Ok(mode) => crate::journal::info(format!("playing {name} ({mode}); player log: {}", log_path().display())),

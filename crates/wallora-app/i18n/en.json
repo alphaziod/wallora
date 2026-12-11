@@ -775,5 +775,7 @@
   "Ce rapport dit où chaque calque est posé sur tes écrans et ce que le moteur a vu (shaders refusés, fichiers manquants, erreurs de scripts). Copie-le dans ton signalement avec ce qui s'affiche mal. La fin du journal de Wallora est ajoutée en bas. Il ne contient ni ton nom, ni celui de la machine, ni ton compte Steam, ni la liste de tes fonds ou de tes collections. Relis-le quand même : les noms des fonds et des calques viennent de leurs auteurs.": "This report says where each layer sits on your screens and what the engine saw (refused shaders, missing files, script errors). Copy it into your report with what shows badly. The end of Wallora's journal is added at the bottom. It holds neither your name, nor the machine's, nor your Steam account, nor the list of your wallpapers or collections. Read it again anyway: the names of the wallpapers and layers come from their authors.",
   "— Fin du journal de Wallora ({0} lignes ; les autres fonds et les collections sont masqués) —": "— End of Wallora's journal ({0} lines; the other wallpapers and the collections are hidden) —",
   "[autre fond]": "[other wallpaper]",
-  "[collection]": "[collection]"
+  "[collection]": "[collection]",
+  "Les fonds sont en pause (raccourci Pause).": "Wallpapers are paused (Pause shortcut).",
+  "Reprendre": "Resume"
 }

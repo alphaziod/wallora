@@ -4,6 +4,12 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.14a] - 2026-12-11
+
+### Fixed
+
+- A pause from the « pause » shortcut no longer stays hidden: it was kept across sessions, and the wallpaper stayed frozen with nothing saying why. Applying a wallpaper, by hand or at login, now lifts it, and the app shows a « paused » banner with a Resume button while it holds. New playback settings keep it.
+
 ## [0.13a] - 2026-12-11
 
 ### Changed

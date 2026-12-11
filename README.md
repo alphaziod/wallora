@@ -65,7 +65,7 @@ report as in step 3, **with your screenshot**.
 
 ---
 
-> **Status: alpha (V0.13a).** Many scenes already play. **3D scenes cannot work 100 % yet**:
+> **Status: alpha (V0.14a).** Many scenes already play. **3D scenes cannot work 100 % yet**:
 > models, lights, shadows and particles in 3D are drawn, but they were written without a real 3D
 > wallpaper to check them against, so the camera, the lights or the materials may be off. **Reports
 > of 3D wallpapers are especially welcome**: each one shows what the real engine expects. Still

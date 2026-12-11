@@ -721,6 +721,14 @@ fn build(app: &adw::Application) {
         }
     });
     toolbar.add_top_bar(&warning);
+    // Wallora's « pause » shortcut holds across sessions: said here, with the way back.
+    let paused = adw::Banner::builder().title(tr("Les fonds sont en pause (raccourci Pause).")).button_label(tr("Reprendre")).build();
+    paused.set_revealed(wallora_desktop::user_paused());
+    paused.connect_button_clicked(|banner| {
+        launch::resume();
+        banner.set_revealed(wallora_desktop::user_paused());
+    });
+    toolbar.add_top_bar(&paused);
     toolbar.set_content(Some(&pages));
     toolbar.add_bottom_bar(&bar_box);
 
@@ -731,6 +739,12 @@ fn build(app: &adw::Application) {
         .default_height(800)
         .content(&toolbar)
         .build();
+    // The shortcut works with the window closed or behind: looked at again when it comes back.
+    window.connect_is_active_notify(move |w| {
+        if w.is_active() {
+            paused.set_revealed(wallora_desktop::user_paused());
+        }
+    });
 
     // The screens, above the grid: which screen a wallpaper is applied to. Built after the
     // window, which the framing is shown over.
@@ -1124,7 +1138,7 @@ fn build(app: &adw::Application) {
                 bar.label.set_label(&tr("Réglages appliqués : relance du fond…"));
                 let bar = bar.clone();
                 glib::spawn_future_local(async move {
-                    let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
+                    let res = gio::spawn_blocking(move || launch::relaunch(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
                     bar.label.set_label(&res.map_or_else(|e| failed(&tr("Le fond n'a pas pu redémarrer"), &e), |_| tr("Réglages appliqués.")));
                 });
             });

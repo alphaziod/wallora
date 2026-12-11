@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// This version of Wallora, as its release is tagged (`v0.13a`).
-pub const VERSION: &str = "0.13a";
+pub const VERSION: &str = "0.14a";
 /// The page where every release can be downloaded by hand.
 pub const RELEASES_PAGE: &str = "https://github.com/alphaziod/wallora/releases";
 /// The five latest releases: enough to find a newer one, and a small answer.
