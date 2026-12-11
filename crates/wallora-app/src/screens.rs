@@ -336,11 +336,6 @@ pub fn set_wallpaper(setups: &mut Setups, connector: &str, wallpaper: Option<Pat
     Ok(())
 }
 
-/// The part of the picture a screen shows.
-pub fn set_frame(setups: &mut Setups, connector: &str, frame: wallora_scene::framing::Frame) {
-    setups.set_frame(connector, frame);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,7 +448,7 @@ mod tests {
 
         // A wallpaper of its own and a framing.
         set_wallpaper(&mut setups, "DP-1", Some(PathBuf::from("/wallpapers/one"))).unwrap();
-        set_frame(&mut setups, "DP-1", Frame { x: 0.25, y: 0.75, zoom: 2.0 });
+        setups.set_frame("DP-1", Frame { x: 0.25, y: 0.75, zoom: 2.0 });
         save_setups(&setups, &path).unwrap();
         let again = load_setups(&path);
         assert_eq!(again.wallpaper("DP-1", Path::new("/wallpapers/default")), Path::new("/wallpapers/one"));
@@ -476,7 +471,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("screens.json");
         let mut setups = Setups::default();
-        set_frame(&mut setups, "DP-2", frame);
+        setups.set_frame("DP-2", frame);
         save_setups(&setups, &path).unwrap();
 
         // The file gives the frame back, and the frame shows the zone that was drawn.

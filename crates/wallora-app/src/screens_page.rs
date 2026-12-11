@@ -4,8 +4,8 @@
 //! screen alone. What each screen shows is written to `~/.config/wallora/screens.json` — the
 //! file the players read, live. The setup of a screen that is not plugged in is kept:
 //! plugging it back in gives it its wallpaper again. « Cadrer… » chooses the part of the
-//! wallpaper a screen shows; a vertical screen asks for it as soon as a wallpaper is applied
-//! to it.
+//! wallpaper to show on screens of that orientation. A vertical screen asks for it when
+//! the wallpaper has no portrait framing yet.
 //!
 //! What the bar knows of the screens and of what they show is the `Sheet`: it holds no
 //! widget, so that it can be tried without a window. The widgets only show it, and tell it
@@ -65,9 +65,8 @@ impl Sheet {
         Sheet { path, setups, waiting: None, trouble }
     }
 
-    /// The part of the picture a screen shows.
-    fn frame(&self, connector: &str) -> Frame {
-        self.setups.frame(connector)
+    fn frame(&self, folder: &Path, portrait: bool) -> Frame {
+        self.setups.remembered(folder, portrait).unwrap_or(Frame::CENTRED)
     }
 
     /// Gives a screen a wallpaper of its own (`None`: the one Wallora was started with)
@@ -80,13 +79,13 @@ impl Sheet {
         self.write()
     }
 
-    /// The framing of a screen changed: it is kept, and written with the next write. True
-    /// when a write is now waiting.
-    fn frame_changed(&mut self, connector: &str, frame: Frame) -> bool {
-        let mut setups = self.setups.clone();
-        screens::set_frame(&mut setups, connector, frame);
-        self.setups = setups.clone();
-        self.waiting = Some(setups);
+    /// Keep the wallpaper and orientation chosen when the dialog opened.
+    fn frame_changed(&mut self, folder: &Path, portrait: bool, frame: Frame) -> bool {
+        if self.frame(folder, portrait) == frame.usable() {
+            return false;
+        }
+        self.setups.remember(folder, portrait, frame);
+        self.waiting = Some(self.setups.clone());
         true
     }
 
@@ -178,6 +177,8 @@ struct Inner {
 struct Framing {
     /// The screen it frames.
     connector: String,
+    folder: PathBuf,
+    portrait: bool,
     /// The view: the live wallpaper, and the zone the screen shows.
     view: Rc<FramingView>,
     /// The window it is shown in.
@@ -266,10 +267,11 @@ impl ScreenBar {
         sheet.write()
     }
 
-    /// After `folder` was applied to `target` (None: every screen): a vertical screen that
-    /// shows it asks at once which part of it to show — a horizontal wallpaper only fills it
-    /// cut. The first such screen asks; the others keep their framing, and « Cadrer… » is there.
+    /// Ask once for a portrait crop. « Cadrer… » can change it later.
     pub fn ask_framing(&self, target: Option<&str>, folder: &Path) {
+        if self.inner.sheet.borrow().setups.remembered(folder, true).is_some() {
+            return;
+        }
         let screens = self.inner.state.borrow().screens.clone();
         let asked = screens.into_iter().find(|s| s.orientation == Orientation::Portrait && target.is_none_or(|t| t == s.connector));
         if let Some(screen) = asked {
@@ -291,13 +293,6 @@ impl ScreenBar {
 }
 
 impl Inner {
-    /// The framing of a screen changed: it is written to the file the players read.
-    fn frame_changed(self: &Rc<Self>, connector: &str, frame: Frame) {
-        if self.sheet.borrow_mut().frame_changed(connector, frame) {
-            self.write_later();
-        }
-    }
-
     /// The setups are written a moment after the last change: the pointer moves faster
     /// than the disk. A change that comes before the write replaces the one that was
     /// waiting: one write, with the last state.
@@ -407,17 +402,16 @@ impl Inner {
     /// What the chosen screen is and what it shows, and the framing button for it.
     fn show_details(self: &Rc<Self>) {
         let all = self.state.borrow().screens.clone();
-        let target = self.target.borrow().clone();
         let library = (self.hooks.library)();
         let started_with = self.default.borrow().clone();
         let sheet = self.sheet.borrow();
-        let screen = target.as_ref().and_then(|t| all.iter().find(|s| &s.connector == t));
-        match screen {
+        let screen = self.framing_screen();
+        match screen.as_ref() {
             Some(screen) => {
                 let shows = sheet.setups.get(&screen.connector).and_then(|s| s.wallpaper.clone()).or(started_with);
                 let mut text = format!("{} · {} · {}", screen_title(screen), orientation_label(screen.orientation), details_of(screen, &all));
-                if let Some(folder) = shows {
-                    text.push_str(&trf(" · montre « {0} »", &[&title_of(&library, &folder)]));
+                if let Some(folder) = &shows {
+                    text.push_str(&trf(" · montre « {0} »", &[&title_of(&library, folder)]));
                 }
                 self.details.set_label(&text);
                 let vertical = screen.orientation == Orientation::Portrait;
@@ -427,7 +421,7 @@ impl Inner {
                 } else {
                     self.framing_button.remove_css_class("suggested-action");
                 }
-                let frame = sheet.frame(&screen.connector);
+                let frame = shows.or_else(|| (self.hooks.selected)()).map_or(Frame::CENTRED, |folder| sheet.frame(&folder, vertical));
                 self.framing_button.set_tooltip_text(Some(&trf("Choisir la partie du fond que {0} montre. {1}", &[&screen_title(screen), &frame_label(frame)])));
             }
             None => {
@@ -437,8 +431,7 @@ impl Inner {
                     n => trf("Le fond choisi s'applique aux {0} écrans.", &[&n.to_string()]),
                 };
                 self.details.set_label(&text);
-                // A single screen can still be framed.
-                self.framing_button.set_visible(all.len() == 1);
+                self.framing_button.set_visible(false);
             }
         }
     }
@@ -472,12 +465,12 @@ impl Inner {
                 return;
             }
         };
-        let frame = setup.as_ref().map(|s| s.frame).unwrap_or(Frame::CENTRED);
+        let vertical = screen.orientation == Orientation::Portrait;
+        let frame = self.sheet.borrow().frame(&folder, vertical);
         // Nothing is written while the zone moves: the wallpaper playing would be cut again on
         // every move of the mouse. « Appliquer » writes the zone chosen, once.
         let view = Rc::new(FramingView::new(&folder, (screen.native.0, screen.native.1), frame, |_| {}));
 
-        let vertical = screen.orientation == Orientation::Portrait;
         let question = if vertical {
             trf("{0} est vertical : quelle partie du fond veux-tu y voir ?", &[&screen_title(screen)])
         } else {
@@ -508,7 +501,7 @@ impl Inner {
             .content_height(if vertical { 900 } else { 720 })
             .child(&content)
             .build();
-        let framing = Rc::new(Framing { connector, view: view.clone(), dialog: dialog.clone(), keep: Cell::new(false) });
+        let framing = Rc::new(Framing { connector, folder, portrait: vertical, view: view.clone(), dialog: dialog.clone(), keep: Cell::new(false) });
         {
             let framing = framing.clone();
             done.connect_clicked(move |_| {
@@ -534,8 +527,8 @@ impl Inner {
     /// The framing window was closed: what it shows is kept, and its preview stops.
     fn framing_closed(self: &Rc<Self>, framing: &Rc<Framing>) {
         let keep = framing.keep.get();
-        if keep {
-            self.frame_changed(&framing.connector, framing.view.frame());
+        if keep && self.sheet.borrow_mut().frame_changed(&framing.folder, framing.portrait, framing.view.frame()) {
+            self.write_later();
         }
         framing.view.stop();
         let mut open = self.framing.borrow_mut();
@@ -767,7 +760,7 @@ mod tests {
         let mut sheet = Sheet::open(Some(path.clone()));
         let started = PathBuf::from("/wallpapers/started");
         assert_eq!(sheet.setups.wallpaper("DP-1", &started), started);
-        assert_eq!(sheet.frame("DP-1"), Frame::CENTRED);
+        assert_eq!(sheet.frame(&started, false), Frame::CENTRED);
 
         // A wallpaper of its own for another screen does not change what this one shows.
         sheet.choose("DP-2", Some(PathBuf::from("/wallpapers/two"))).unwrap();
@@ -818,13 +811,31 @@ mod tests {
         // Another program writes the file.
         let mut written = Setups::default();
         screens::set_wallpaper(&mut written, "DP-2", Some(PathBuf::from("/wallpapers/two"))).unwrap();
-        screens::set_frame(&mut written, "DP-2", Frame { x: 0.25, y: 0.75, zoom: 2.0 });
+        written.remember(Path::new("/wallpapers/two"), true, Frame { x: 0.25, y: 0.75, zoom: 2.0 });
         screens::save_setups(&written, &path).unwrap();
 
         sheet.reread();
         assert_eq!(sheet.setups.get("DP-2").unwrap().wallpaper, Some(PathBuf::from("/wallpapers/two")));
-        assert_eq!(sheet.frame("DP-2"), Frame { x: 0.25, y: 0.75, zoom: 2.0 });
+        assert_eq!(sheet.frame(Path::new("/wallpapers/two"), true), Frame { x: 0.25, y: 0.75, zoom: 2.0 });
         assert!(sheet.trouble.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_portrait_frame_follows_the_wallpaper_across_screens() {
+        let (path, dir) = setups_file("portrait");
+        let mut sheet = Sheet::open(Some(path.clone()));
+        let started = Path::new("/wallpapers/started");
+        let frame = Frame { x: 0.3, ..Frame::CENTRED };
+        sheet.frame_changed(started, true, frame);
+        sheet.flush().unwrap();
+
+        let again = Sheet::open(Some(path));
+        assert_eq!(again.frame(started, true), frame);
+        assert_eq!(again.frame(started, false), Frame::CENTRED);
+        assert_eq!(again.frame(Path::new("/wallpapers/other"), true), Frame::CENTRED);
+        assert!(again.setups.screens.is_empty());
+        assert_eq!(again.setups.frame_for("DP-3", started, true), frame);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -836,15 +847,15 @@ mod tests {
 
         // The pointer moves, and moves again: nothing is written while it does.
         for at in 0..10 {
-            assert!(sheet.frame_changed("DP-1", Frame { x: at as f32 / 10.0, y: 0.5, zoom: 1.0 + at as f32 / 10.0 }));
+            assert!(sheet.frame_changed(Path::new("/wallpapers/one"), false, Frame { x: at as f32 / 10.0, y: 0.5, zoom: 1.0 + at as f32 / 10.0 }));
         }
         assert!(sheet.waiting.is_some());
-        assert_eq!(screens::load_setups(&path).frame("DP-1"), Frame::CENTRED);
+        assert_eq!(screens::load_setups(&path).frame_for("DP-1", Path::new("/wallpapers/one"), false), Frame::CENTRED);
 
         // The last framing is the one that is written, once.
         sheet.flush().unwrap();
         assert!(sheet.waiting.is_none());
-        assert_eq!(screens::load_setups(&path).frame("DP-1"), Frame { x: 0.9, y: 0.5, zoom: 1.9 });
+        assert_eq!(screens::load_setups(&path).frame_for("DP-1", Path::new("/wallpapers/one"), false), Frame { x: 0.9, y: 0.5, zoom: 1.9 });
         // Nothing is waiting any more: the file is left alone.
         let before = std::fs::read_to_string(&path).unwrap();
         sheet.flush().unwrap();
@@ -859,13 +870,15 @@ mod tests {
         sheet.choose("DP-1", Some(PathBuf::from("/wallpapers/one"))).unwrap();
 
         // The framing is being moved, and a wallpaper is chosen before it is written.
-        sheet.frame_changed("DP-1", Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        sheet.frame_changed(Path::new("/wallpapers/one"), false, Frame { x: 0.0, y: 0.5, zoom: 2.0 });
         sheet.choose("DP-1", Some(PathBuf::from("/wallpapers/two"))).unwrap();
 
         // The choice is written at once, with the framing that was waiting.
         let written = screens::load_setups(&path);
         assert_eq!(written.get("DP-1").unwrap().wallpaper, Some(PathBuf::from("/wallpapers/two")));
-        assert_eq!(written.frame("DP-1"), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        assert_eq!(written.remembered(Path::new("/wallpapers/one"), false), Some(Frame { x: 0.0, y: 0.5, zoom: 2.0 }));
+        assert_eq!(written.remembered(Path::new("/wallpapers/one"), true), None);
+        assert_eq!(written.frame_for("DP-1", Path::new("/wallpapers/two"), false), Frame::CENTRED);
         // And the write that was coming writes nothing more.
         assert!(sheet.waiting.is_none());
         let before = std::fs::read_to_string(&path).unwrap();
@@ -879,15 +892,15 @@ mod tests {
         let (path, dir) = setups_file("waiting");
         let mut sheet = Sheet::open(Some(path.clone()));
         sheet.choose("DP-1", Some(PathBuf::from("/wallpapers/one"))).unwrap();
-        sheet.frame_changed("DP-1", Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        sheet.frame_changed(Path::new("/wallpapers/one"), false, Frame { x: 0.0, y: 0.5, zoom: 2.0 });
 
         // The file is read again (the page is shown again) before the change is written.
         sheet.reread();
 
         assert!(sheet.waiting.is_some());
-        assert_eq!(sheet.frame("DP-1"), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        assert_eq!(sheet.frame(Path::new("/wallpapers/one"), false), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
         sheet.flush().unwrap();
-        assert_eq!(screens::load_setups(&path).frame("DP-1"), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        assert_eq!(screens::load_setups(&path).frame_for("DP-1", Path::new("/wallpapers/one"), false), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -897,7 +910,7 @@ mod tests {
         let mut sheet = Sheet::open(Some(path.clone()));
         sheet.choose("DP-1", Some(PathBuf::from("/wallpapers/one"))).unwrap();
         sheet.choose("DP-2", Some(PathBuf::from("/wallpapers/two"))).unwrap();
-        sheet.frame_changed("DP-2", Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        sheet.frame_changed(Path::new("/wallpapers/two"), true, Frame { x: 0.0, y: 0.5, zoom: 2.0 });
         sheet.flush().unwrap();
 
         // DP-2 is unplugged: the page is shown again with the screens that are there.
@@ -907,14 +920,14 @@ mod tests {
         sheet.reread();
         // What is done for the screen that is there does not take DP-2's setup away.
         sheet.choose("DP-1", Some(dir.clone())).unwrap();
-        sheet.frame_changed("DP-1", Frame { x: 1.0, y: 0.5, zoom: 1.5 });
+        sheet.frame_changed(&dir, false, Frame { x: 1.0, y: 0.5, zoom: 1.5 });
         sheet.flush().unwrap();
 
         let written = screens::load_setups(&path);
         assert_eq!(written.get("DP-1").unwrap().wallpaper, Some(dir.clone()));
-        assert_eq!(written.frame("DP-1"), Frame { x: 1.0, y: 0.5, zoom: 1.5 });
+        assert_eq!(written.frame_for("DP-1", &dir, false), Frame { x: 1.0, y: 0.5, zoom: 1.5 });
         assert_eq!(written.get("DP-2").unwrap().wallpaper, Some(PathBuf::from("/wallpapers/two")));
-        assert_eq!(written.frame("DP-2"), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
+        assert_eq!(written.frame_for("DP-2", Path::new("/wallpapers/two"), true), Frame { x: 0.0, y: 0.5, zoom: 2.0 });
         // Nothing has to be said about the screen that is gone.
         assert!(notices(there, &written, None).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
