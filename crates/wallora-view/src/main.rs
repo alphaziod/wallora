@@ -275,6 +275,24 @@ fn wait_for_display(gnome_ext: bool, cap: Duration) -> bool {
     }
 }
 
+/// The exit status once the display did not come within the wait: 1 lets systemd start the
+/// player again (a mutter crash: the shell comes back within seconds); `failure::EXIT` stops it
+/// for good when it was made for a GNOME session whose shell is gone.
+fn exit_after_wait(gnome_ext: bool, shell_running: bool) -> i32 {
+    if gnome_ext && !shell_running { wallora_desktop::failure::EXIT } else { 1 }
+}
+
+/// Whether a GNOME Shell of this user runs (the login screen's own shell belongs to `gdm`).
+fn my_shell_running() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(me) = std::fs::metadata("/proc/self").map(|m| m.uid()) else { return true };
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { return false };
+        std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "gnome-shell")
+            && std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == me)
+    })
+}
+
 fn first_frame_line(elapsed: Duration, token: Option<&str>) -> String {
     format!("[{:.2} s] first frame on screen (that frame took {:.2} s){}", since_start(), elapsed.as_secs_f32(), wallora_desktop::marker::suffix_of(token))
 }
@@ -1693,8 +1711,16 @@ pub fn main() {
     // session ends, the restarted player meets no X server, or the new one before its key is
     // written, and must start the moment it answers, not a whole wait later.
     if desktop && !wait_for_display(gnome_ext, Duration::from_secs(cap)) {
-        eprintln!("no compositor after {cap} s of waiting");
-        std::process::exit(1);
+        let code = exit_after_wait(gnome_ext, my_shell_running());
+        if code == wallora_desktop::failure::EXIT {
+            // The session this player was made for has ended (another desktop now, or the
+            // login screen): restarting it every minute would never show anything. The next
+            // GNOME login applies the wallpaper again.
+            eprintln!("no compositor after {cap} s of waiting, and GNOME Shell is not running for this user any more: the GNOME wallpaper stops here (apply it again in this session)");
+        } else {
+            eprintln!("no compositor after {cap} s of waiting");
+        }
+        std::process::exit(code);
     }
     let mut builder = EventLoop::builder();
     // The desktop window type exists only under X11 (Xwayland under GNOME).
@@ -1763,6 +1789,18 @@ fn profiling() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gnome_player_stops_for_good_once_its_session_has_ended() {
+        let stop = wallora_desktop::failure::EXIT;
+        // The shell crashed and comes back: systemd starts the player again.
+        assert_eq!(exit_after_wait(true, true), 1);
+        // No GNOME Shell of this user any more (another desktop, the login screen): stop.
+        assert_eq!(exit_after_wait(true, false), stop);
+        // An X11 desktop player waits for the next X server through restarts, as before.
+        assert_eq!(exit_after_wait(false, false), 1);
+        assert_eq!(exit_after_wait(false, true), 1);
+    }
+
     use super::*;
 
     #[test]

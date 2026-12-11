@@ -6,6 +6,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Fixed
 
+- A GNOME wallpaper left running after the GNOME session ended (another desktop, the login screen) no longer restarts every minute forever: it stops once no GNOME Shell of this user is running. A shell crash still brings it back.
 - The portrait framing question no longer comes back at every apply after a centred choice or a closed question, and is not asked for wallpapers that are portrait themselves. A horizontal screen is never asked.
 
 ### Added
