@@ -17,10 +17,10 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 - Le mode présentable garde un fond par écran et reprend chaque minuterie après une bascule globale ou individuelle.
 - Le filtre d’orientation local combine la recherche avec les dimensions des scènes, vidéos ou aperçus mises en cache.
 - Chaque écran propose Remplir, Ajuster avec bandes floutées ou colorées, Étirer et Centrer.
+- Le lecteur et la rotation démarrent aussi sans gestionnaire systemd utilisateur.
 
 ## Ensuite (0.2 – 0.3)
 
-1. **Lancement sans systemd** (0.2).
 2. **Fond selon l'heure** (jour / nuit) ou selon l'appli au premier plan.
 3. **Profils** « Travail / Jeu / Nuit » : fonds et réglages changés d'un coup, avec un raccourci.
 4. **Plus de fonds compatibles** : modèles animés (MDLV0013), relief des scènes 3D (normal maps),

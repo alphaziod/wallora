@@ -125,6 +125,10 @@ Par défaut, le fond se met en pause sur l’écran où la fenêtre au premier p
 
 Sélectionne un écran dans la bibliothèque, ouvre son mode d’affichage puis clique sur **Appliquer**. **Remplir** utilise le cadrage mémorisé. **Ajuster** montre toute l’image avec des bandes floutées ou une couleur au choix. **Étirer** occupe tout l’écran en modifiant les proportions. **Centrer** garde la taille d’origine, avec des marges noires ou une découpe si nécessaire. Changer de mode conserve ton cadrage.
 
+## Démarrage sans systemd
+
+Wallora utilise le gestionnaire systemd de l’utilisateur quand il répond. Sinon, le lecteur et la rotation tournent en processus détachés. Le bouton **Arrêter** et `wallora-app --stop` restent disponibles. L’arrêt sécurisé nécessite la prise en charge de pidfd par Linux. Ce mode ne relance pas le lecteur après un plantage.
+
 ## Filtre d’orientation
 
 Choisis **Portrait** ou **Paysage** à côté de la recherche locale. Wallora lit les dimensions de la scène ou de la vidéo en arrière-plan, puis celles de l’aperçu si nécessaire. Les fonds carrés ou de taille inconnue restent visibles dans **Toutes les orientations**. Actualise la bibliothèque pour relire les fichiers modifiés.

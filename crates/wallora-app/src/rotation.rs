@@ -191,6 +191,14 @@ pub fn ensure() -> Result<(), String> {
         return Ok(());
     }
     let program = autostart::program().ok_or_else(|| tr("Programme Wallora introuvable."))?;
+    if !launch::has_manager() {
+        let log = launch::log_path().with_file_name("wallora-rotation.log");
+        std::fs::create_dir_all(log.parent().unwrap()).map_err(|e| e.to_string())?;
+        let lock = std::fs::File::create(log.with_extension("lock")).map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| e.to_string())?;
+        if launch::active(UNIT) { return Ok(()) }
+        return launch::detached::spawn(UNIT, std::process::Command::new(program).arg("--rotation"), &log);
+    }
     let status = std::process::Command::new("systemd-run")
         .args(["--user", "--quiet", "--collect", "--unit=wallora-rotation", "--property=Restart=on-failure", "--property=RestartSec=5s", "--property=PartOf=graphical-session.target"])
         .args(launch::unit_env(&[])).arg(program).arg("--rotation").status().map_err(|e| e.to_string())?;

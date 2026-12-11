@@ -46,7 +46,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟡 | GNOME HDR | HDR actif sur le Samsung : couleurs du fond (surface SDR) à vérifier, risque de délavé. | Comparer HDR on/off. |
 | 🟡 | Tous | Son des fonds réactifs : capture du son système via PipeWire/PulseAudio. | Tester sans PipeWire. |
 | 🟡 | Flatpak | Lecture de `/proc/<gnome-shell>/environ` impossible dans le bac à sable. | Prévoir une permission ou une autre voie. |
-| 🟡 | Tous | Lanceur dans l'appli (`wallora-app --apply DIR` / `--stop`, 2026-12-04) : exige **systemd** (`systemd-run --user`). | Prévoir un lancement détaché sans systemd (Void, Alpine, Gentoo OpenRC). |
+| 🟡 | Sans systemd | Lancement détaché du lecteur et de la rotation quand le gestionnaire utilisateur est absent. | Test isolé avec faux lecteur, fermeture du lanceur, échec, remplacement et arrêt. À valider sur Void, Alpine et Gentoo OpenRC. |
 | 🟡 | niri / Sway / Hyprland / KDE | Lanceur : `wallora-wayland` choisi quand GNOME ne tourne pas et que `WAYLAND_DISPLAY` existe. | 🟢 niri (2026-12-05). Reste Sway, Hyprland, KDE. Le lecteur suit maintenant les propriétés réglées dans l'appli et l'échelle de rendu, comme sous GNOME. |
 | 🟡 | Tous | Dossier de Wallpaper Engine cherché dans `WALLORA_ASSETS`, puis chaque bibliothèque Steam (`steamapps/common/wallpaper_engine/assets`), puis `~/.local/share/wallora/assets`. Sans lui, seuls les fonds vidéo marchent. | Proposer le téléchargement de WE par steamcmd (`+@sSteamCmdForcePlatformType windows +app_update 431960`). |
 

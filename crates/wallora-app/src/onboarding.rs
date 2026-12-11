@@ -68,7 +68,7 @@ fn steps(f: &Found) -> Vec<Step> {
             done: f.missing_program.is_none(),
             detail: match f.missing_program {
                 None => tr("Tout ce qu'il faut pour lancer un fond est là."),
-                Some(p) => trf("{0} manque : Wallora en a besoin pour lancer un fond (paquet systemd).", &[p]),
+                Some(p) => trf("{0} manque : Wallora en a besoin pour lancer un fond.", &[p]),
             },
         },
     ];
@@ -301,7 +301,7 @@ mod tests {
     fn all(done: bool) -> Found {
         Found {
             gpu: done,
-            missing_program: if done { None } else { Some("systemd-run") },
+            missing_program: if done { None } else { Some("example") },
             gnome: Some((if done { extension::State::Current } else { extension::State::Missing }, done)),
             we_assets: done,
             steam_account: done,

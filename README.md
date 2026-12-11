@@ -121,6 +121,10 @@ By default, the extension pauses a screen when its top window is maximized and c
 
 Select a screen in the library, then open its display mode and click **Apply**. **Fill** uses the saved crop. **Fit** shows the entire picture with blurred margins or a colour you choose. **Stretch** uses the full screen without preserving proportions. **Center** uses the original size, with black margins or cropping as needed. Switching modes keeps your saved crop.
 
+## Starting without systemd
+
+Wallora uses the systemd user manager when available. Otherwise the player and rotation run as detached processes. The usual **Stop** button and `wallora-app --stop` still work. Detached mode needs Linux with pidfd support for safe shutdown and does not automatically restart a crashed player.
+
 ## Orientation filter
 
 Choose **Portrait** or **Landscape** beside the local search field. Wallora checks the scene or video size in the background, using the preview if needed. Square and unknown sizes appear under **All orientations**. Refresh the library to read changed files.

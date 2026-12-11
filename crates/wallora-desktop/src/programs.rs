@@ -24,8 +24,8 @@ pub struct Program {
 /// Every program Wallora runs: its name, whether Wallora cannot start without it, what is lost
 /// without it, and the package that holds it. `sh` is not here: only the tests run it.
 const PROGRAMS: [(&str, bool, &str, &str); 11] = [
-    ("systemd-run", true, "Wallora ne peut pas lancer de fond", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
-    ("systemctl", true, "Wallora ne peut pas lancer ni arrêter de fond", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
+    ("systemd-run", false, "le redémarrage automatique du lecteur après une panne", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
+    ("systemctl", false, "le suivi du lecteur par le service utilisateur", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
     ("ffmpeg", false, "les fonds vidéo et l'aperçu de la fenêtre de cadrage", "Arch : ffmpeg · Fedora : ffmpeg-free · Ubuntu : ffmpeg"),
     ("ffprobe", false, "les fonds vidéo (durée et taille de l'image)", "Arch : ffmpeg · Fedora : ffmpeg-free · Ubuntu : ffmpeg"),
     ("parec", false, "les fonds réactifs au son", "Arch : libpulse · Fedora : pulseaudio-utils · Ubuntu : pulseaudio-utils"),
@@ -51,7 +51,7 @@ fn programs_in(path: Option<&OsStr>) -> Vec<Program> {
 }
 
 /// The first program without which Wallora cannot start a wallpaper and that `path` does not
-/// hold; `None` when both are there.
+/// hold; `None` when none is missing.
 pub fn missing_required() -> Option<&'static str> {
     missing_required_in(std::env::var_os("PATH").as_deref())
 }
@@ -172,9 +172,9 @@ mod tests {
             ["systemd-run", "systemctl", "ffmpeg", "ffprobe", "parec", "busctl", "dbus-monitor", "gsettings", "fc-match", "kill", "steamcmd"],
             "{names:?}"
         );
-        // Only the two systemd programs stop Wallora from starting a wallpaper.
+        // A detached launch needs no external service manager.
         let required: Vec<&str> = all.iter().filter(|p| p.required).map(|p| p.name).collect();
-        assert_eq!(required, ["systemd-run", "systemctl"], "{required:?}");
+        assert!(required.is_empty(), "{required:?}");
         for p in &all {
             assert!(!p.loses.trim().is_empty(), "{} says nothing of what is lost", p.name);
             assert!(!p.packages.trim().is_empty(), "{} names no package", p.name);
@@ -182,14 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_without_the_systemd_programs_cannot_start_a_wallpaper() {
+    fn missing_systemd_tools_allow_detached_launch() {
         let nothing = Dir::new("no-systemd");
-        assert_eq!(missing_required_in(nothing.os()), Some("systemd-run"), "the first one missing");
-        // One of the two is enough to stop a launch.
+        assert_eq!(missing_required_in(nothing.os()), None);
         nothing.file("systemd-run", 0o755);
-        assert_eq!(missing_required_in(nothing.os()), Some("systemctl"), "the other one");
-        // Both there: nothing stops a launch.
-        nothing.file("systemctl", 0o755);
         assert_eq!(missing_required_in(nothing.os()), None);
         // A program that is only a feature is never required.
         let dir = Dir::new("features");

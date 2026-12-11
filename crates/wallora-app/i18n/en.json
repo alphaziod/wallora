@@ -497,8 +497,6 @@
   "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. Abonne-toi à des fonds sur le Workshop, ou ajoute-les ici bientôt.": "Wallora reads the Wallpaper Engine wallpapers Steam downloaded and the ones it downloads itself. Subscribe to wallpapers on the Workshop, or add them here soon.",
   "Wallora n'enregistre jamais ton mot de passe. Il le donne une fois à steamcmd, l'outil de téléchargement de Valve. Steam remet alors à steamcmd une clé de session : c'est elle qui reste sur ce disque, dans un dossier que seul ton compte utilisateur peut lire. « Se déconnecter » l'efface.": "Wallora never saves your password. It hands it once to steamcmd, Valve's download tool. Steam then gives steamcmd a session key: that key is what stays on this disk, in a folder only your own user account can read. “Log out” deletes it.",
   "Wallora ne garde jamais ton mot de passe. Il le donne une fois à steamcmd, l'outil de Valve ; steamcmd garde ensuite une clé de session, dans un dossier que seul ton compte utilisateur peut lire, et ne le redemande plus.": "Wallora never keeps your password. It hands it once to steamcmd, Valve's tool; steamcmd then keeps a session key, in a folder only your own user account can read, and never asks again.",
-  "Wallora ne peut pas lancer de fond": "Wallora cannot start a wallpaper",
-  "Wallora ne peut pas lancer ni arrêter de fond": "Wallora cannot start or stop a wallpaper",
   "Wallora regarde ce qu'il faut sur ton système…": "Wallora is looking at what your system has…",
   "Wallora télécharge avec steamcmd dans son propre dossier : Steam n'a pas besoin d'être lancé. Ton compte doit posséder Wallpaper Engine.": "Wallora downloads with steamcmd into its own folder: Steam does not need to be running. Your account must own Wallpaper Engine.",
   "Wallpaper Engine": "Wallpaper Engine",
@@ -561,7 +559,6 @@
   "steamcmd n'est pas installé": "steamcmd is not installed",
   "steamcmd n'est pas installé : il le faut pour télécharger depuis le Workshop.": "steamcmd is not installed: it is needed to download from the Workshop.",
   "steamcmd sans sortie": "steamcmd without output",
-  "systemd-run n'a pas pu être lancé ({0}) : Wallora a besoin de systemd.": "systemd-run could not be started ({0}): Wallora needs systemd.",
   "taille": "size",
   "trop d'essais, Steam demande d'attendre avant de réessayer": "too many tries, Steam asks you to wait before trying again",
   "wallora-report est introuvable à côté de l'appli. « Copier le nom et le numéro » reste possible.": "wallora-report is not found next to the app. “Copy the name and the number” is still possible.",
@@ -577,11 +574,9 @@
   "{0} ajoutés": "{0} added",
   "{0} branché": "{0} plugged in",
   "{0} débranché": "{0} unplugged",
-  "{0} est introuvable : Wallora a besoin de systemd pour lancer le fond.": "{0} is missing: Wallora needs systemd to start the wallpaper.",
   "{0} est vertical : quelle partie du fond veux-tu y voir ?": "{0} is vertical: which part of the wallpaper do you want to see there?",
   "{0} fonds sur {1} ont tourné depuis l'arrivée des rapports : pour les autres, il manque tes écrans et la vitesse (applique-les une minute chacun pour les ajouter).": "{0} of {1} wallpapers have played since the reports arrived: for the others, your screens and the speed are missing (apply each one for a minute to add them).",
   "{0} fonds à signaler": "{0} wallpapers to report",
-  "{0} manque : Wallora en a besoin pour lancer un fond (paquet systemd).": "{0} is missing: Wallora needs it to start a wallpaper (systemd package).",
   "{0} n'a pas pu être lu ({1}) : les écrans montrent le fond en cours, et le fichier sera remplacé au prochain enregistrement.": "{0} could not be read ({1}): the screens show the wallpaper playing, and the file will be replaced at the next save.",
   "{0} n'est pas un fichier d'écrans valide ({1}) : les écrans montrent le fond en cours, et le fichier sera remplacé au prochain enregistrement.": "{0} is not a valid screens file ({1}): the screens show the wallpaper playing, and the file will be replaced at the next save.",
   "{0} ne sont pas encore sur ce disque.": "{0} are not on this disk yet.",
@@ -726,5 +721,8 @@
   "Remplir": "Fill",
   "Ajuster": "Fit",
   "Étirer": "Stretch",
-  "Centrer": "Center"
+  "Centrer": "Center",
+  "le redémarrage automatique du lecteur après une panne": "automatic player restart after a crash",
+  "le suivi du lecteur par le service utilisateur": "player management by the user service",
+  "{0} manque : Wallora en a besoin pour lancer un fond.": "{0} is missing. Wallora needs it to start a wallpaper."
 }

@@ -5,7 +5,7 @@
 //! - another Wayland compositor (niri, Sway, Hyprland, KDE): `wallora-wayland` (layer-shell);
 //! - X11: `wallora-view --desktop`.
 //!
-//! The player runs in a systemd user service, so it outlives the app. Two services take turns
+//! A user service or detached player outlives the app. Two slots take turns
 //! (`wallora`, `wallora-b`): the new wallpaper starts while the old one still shows, and the old
 //! one stops once the new one's first frame is on screen (GNOME extension with relay, and X11,
 //! where the new windows are mapped above the old ones only once they have an image).
@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use crate::i18n::{tr, trf};
 use wallora_desktop::gnome;
 use wallora_desktop::marker::Marker;
+
+pub(crate) mod detached;
 
 const UNITS: [&str; 2] = ["wallora", "wallora-b"];
 
@@ -118,7 +120,15 @@ fn systemctl(args: &[&str]) -> Command {
     c
 }
 
+pub(crate) fn has_manager() -> bool {
+    wallora_desktop::programs::in_path(std::env::var_os("PATH").as_deref(), "systemd-run")
+        && systemctl(&["show", "--property=Version", "--value"]).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 pub(crate) fn active(unit: &str) -> bool {
+    if detached::pid(unit).is_some() {
+        return true;
+    }
     systemctl(&["is-active", "--quiet", &format!("{unit}.service")]).status().is_ok_and(|s| s.success())
 }
 
@@ -136,6 +146,9 @@ enum UnitState {
 /// The state of `unit` as the manager sees it. A unit it still knows cannot be started again
 /// by `systemd-run` ("A unit with this name already exists"), whether it runs or not.
 fn unit_state(unit: &str) -> UnitState {
+    if detached::pid(unit).is_some() {
+        return UnitState::Running;
+    }
     let name = format!("{unit}.service");
     let show = |property: &str| {
         systemctl(&["show", "-p", property, "--value", &name]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -180,7 +193,7 @@ pub fn playing() -> Option<PathBuf> {
 
 enum Desktop {
     Gnome { socket: PathBuf, bus: String, relay: bool },
-    GnomeX11 { display: String, auth: PathBuf },
+    GnomeXwayland { display: String, auth: PathBuf },
     Wayland(String),
     X11(String),
 }
@@ -205,7 +218,7 @@ impl Desktop {
                 std::thread::sleep(EXTENSION_GRACE_POLL);
             }
             let (display, auth) = gnome::xwayland().ok_or_else(|| tr("GNOME tourne sans l'extension Wallora, et son Xwayland est introuvable : installe l'extension (Réglages → Bureau)."))?;
-            return Ok(Self::GnomeX11 { display, auth });
+            return Ok(Self::GnomeXwayland { display, auth });
         }
         if let Ok(w) = std::env::var("WAYLAND_DISPLAY")
             && !w.is_empty()
@@ -221,7 +234,7 @@ impl Desktop {
     fn name(&self) -> String {
         match self {
             Self::Gnome { .. } => tr("GNOME, Wayland natif (extension Wallora)"),
-            Self::GnomeX11 { .. } => tr("GNOME sans l'extension Wallora (moins fluide, sans pause) : Réglages → Bureau pour l'installer"),
+            Self::GnomeXwayland { .. } => tr("GNOME sans l'extension Wallora (moins fluide, sans pause) : Réglages → Bureau pour l'installer"),
             Self::Wayland(_) => tr("Wayland (layer-shell)"),
             Self::X11(_) => tr("X11"),
         }
@@ -232,7 +245,7 @@ impl Desktop {
         let view = player_bin("wallora-view");
         match self {
             Self::Gnome { socket, .. } => (view, Some("--gnome"), vec![format!("WAYLAND_DISPLAY={}", socket.display()), "DISPLAY=".into()]),
-            Self::GnomeX11 { display, auth } => {
+            Self::GnomeXwayland { display, auth } => {
                 (view, Some("--desktop"), vec![format!("DISPLAY={display}"), format!("XAUTHORITY={}", auth.display()), "WAYLAND_DISPLAY=".into()])
             }
             Self::Wayland(w) => {
@@ -404,11 +417,28 @@ fn kill_players() {
 }
 
 fn main_pid(unit: &str) -> Option<u32> {
+    if let Some(pid) = detached::pid(unit) {
+        return Some(pid);
+    }
     let out = systemctl(&["show", "-p", "MainPID", "--value", &format!("{unit}.service")]).output().ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|p| *p != 0)
 }
 
+fn stop_unit(unit: &str) -> Result<(), String> {
+    detached::stop(unit).map_err(|e| e.to_string())?;
+    let _ = systemctl(&["stop", &format!("{unit}.service")]).status();
+    Ok(())
+}
+
 fn stop_units() {
+    for unit in UNITS {
+        if let Err(e) = detached::stop(unit) {
+            eprintln!("{unit}: {e}");
+        }
+    }
+    if !has_manager() {
+        return;
+    }
     let _ = systemctl(&["stop", "wallora.service", "wallora-b.service"]).status();
     kill_players();
 }
@@ -441,6 +471,9 @@ pub fn stop() {
     // being stopped.
     let _lock = lock_dir().and_then(|dir| lock(&dir).ok());
     stop_units();
+    if let Err(e) = detached::stop("wallora-rotation") {
+        eprintln!("wallora-rotation: {e}");
+    }
     let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
     crate::accent::restore();
 }
@@ -506,11 +539,6 @@ fn hands_over(desktop: &Desktop) -> bool {
 
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
-    // The wallpaper runs in a systemd user service: without these two programs nothing starts,
-    // and the bottom bar says which one is missing instead of showing a raw error.
-    if let Some(missing) = wallora_desktop::programs::missing_required() {
-        return Err(crate::i18n::trf("{0} est introuvable : Wallora a besoin de systemd pour lancer le fond.", &[missing]));
-    }
     let lock_dir = lock_dir().ok_or_else(|| tr(LOCK_UNAVAILABLE))?;
     let mode = apply_in(&lock_dir, dir)?;
     if let Err(error) = crate::rotation::ensure() {
@@ -528,6 +556,12 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     if assets.is_none() && is_scene(&dir) {
         return Err(tr("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders)."));
     }
+    let command = desktop.player();
+    start_on(dir, desktop, assets, command)
+}
+
+fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (PathBuf, Option<&str>, Vec<String>)) -> Result<String, String> {
+    let managed = has_manager();
     // The wallpaper applied before: given back as « the last one » if this one cannot start.
     let before = last();
     write_last(&last_file(), &dir);
@@ -544,7 +578,7 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     let ulog = log_path().with_file_name(format!("{unit}.log"));
     let _ = std::fs::create_dir_all(ulog.parent().unwrap_or(&ulog));
 
-    let (player, mode, env) = desktop.player();
+    let (player, mode, env) = command;
     // Starts `unit` on `dir` and waits until its first frame is on screen (10 s at most).
     let start = |unit: &str, dir: &Path, ulog: &Path| -> Result<Marker, String> {
         let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
@@ -556,35 +590,46 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
         vars.push(marker.env());
         // The renderer chosen in Settings (OpenGL instead of Vulkan).
         vars.extend(crate::settings::renderer_env().map(|(k, v)| format!("{k}={v}")));
-        let mut c = Command::new("systemd-run");
-        c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
-            // Both streams go to the same log, in append mode: two modes on one file would
-            // give the two of them a write position each, and the stdout could overwrite the
-            // errors already written.
-            .arg(format!("--property=StandardOutput=append:{}", ulog.display()))
-            .arg(format!("--property=StandardError=append:{}", ulog.display()))
-            // A renderer crash (a screen change mid-frame killed one) must not leave the
-            // screens on GNOME's own picture for the rest of the session.
-            .arg("--property=Restart=on-failure")
-            .arg("--property=RestartSec=3s")
-            // A player that cannot run here at all (no graphics device, no layer-shell) exits
-            // with this status: restarting would fail the same way ten times.
-            .arg(format!("--property=RestartPreventExitStatus={}", wallora_desktop::failure::EXIT))
-            // A mutter crash takes the Wayland socket with the shell; the default limits
-            // (3 starts in 10 s) gave up 9 s before the restarted shell came back and the
-            // wallpaper stayed dead until the next apply. The player also waits up to a
-            // minute for the socket itself, so starts spread far beyond this window.
-            .arg("--property=StartLimitIntervalSec=240")
-            .arg("--property=StartLimitBurst=10");
-        c.args(unit_env(&vars));
-        c.arg(&player).arg(dir);
+        let mut c = if managed {
+            let mut c = Command::new("systemd-run");
+            c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
+                // Both streams go to the same log, in append mode: two modes on one file would
+                // give the two of them a write position each, and the stdout could overwrite the
+                // errors already written.
+                .arg(format!("--property=StandardOutput=append:{}", ulog.display()))
+                .arg(format!("--property=StandardError=append:{}", ulog.display()))
+                // A renderer crash (a screen change mid-frame killed one) must not leave the
+                // screens on GNOME's own picture for the rest of the session.
+                .arg("--property=Restart=on-failure")
+                .arg("--property=RestartSec=3s")
+                // A player that cannot run here at all (no graphics device, no layer-shell) exits
+                // with this status: restarting would fail the same way ten times.
+                .arg(format!("--property=RestartPreventExitStatus={}", wallora_desktop::failure::EXIT))
+                // A mutter crash takes the Wayland socket with the shell; the default limits
+                // (3 starts in 10 s) gave up 9 s before the restarted shell came back and the
+                // wallpaper stayed dead until the next apply. The player also waits up to a
+                // minute for the socket itself, so starts spread far beyond this window.
+                .arg("--property=StartLimitIntervalSec=240")
+                .arg("--property=StartLimitBurst=10");
+            c.args(unit_env(&vars));
+            c.arg(&player);
+            c
+        } else {
+            let mut c = Command::new(&player);
+            c.envs(vars.iter().filter_map(|v| v.split_once('=')));
+            c
+        };
+        c.arg(dir);
         if let Some(a) = &assets {
             c.arg("--assets").arg(a);
         }
         c.args(mode);
-        let started = c.status().map_err(|e| trf("systemd-run n'a pas pu être lancé ({0}) : Wallora a besoin de systemd.", &[&e.to_string()]))?;
-        if !started.success() {
-            return Err(trf("Le service {0} n'a pas pu démarrer.", &[unit]));
+        if managed {
+            if !c.status().map_err(|e| e.to_string())?.success() {
+                return Err(trf("Le service {0} n'a pas pu démarrer.", &[unit]));
+            }
+        } else {
+            detached::spawn(unit, &mut c, ulog)?;
         }
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
@@ -601,14 +646,15 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     };
 
     // The unit must be free: `systemd-run` refuses a name the manager still knows.
-    free_unit(unit);
+    detached::stop(unit).map_err(|e| e.to_string())?;
+    if managed { free_unit(unit); }
     let marker = match start(unit, &dir, &ulog) {
         Ok(marker) => marker,
         Err(e) => {
             // Left running, the unit that showed nothing would start again and again
             // (Restart=on-failure) above the wallpaper still playing, and the next session
             // would bring back a wallpaper that does not start.
-            let _ = systemctl(&["stop", &format!("{unit}.service")]).status();
+            stop_unit(unit)?;
             if let Some(before) = before {
                 write_last(&last_file(), &before);
             }
@@ -628,10 +674,10 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     // that may not follow the new one.
     let previous = old.and_then(main_pid).and_then(player_dir);
     if let Some(o) = old {
-        let _ = systemctl(&["stop", &format!("{o}.service")]).status();
+        stop_unit(o)?;
     }
     let pid = main_pid(unit);
-    kill_players_except(unit, pid);
+    if managed { kill_players_except(unit, pid); }
 
     // The extension must show the new window in every background: otherwise that screen keeps
     // GNOME's own picture. The older wallpaper is then started again next to the new one, which
@@ -684,6 +730,77 @@ pub fn command_line(args: &[String]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_players_handover_and_stop_with_no_service_manager() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        if std::env::var_os("WALLORA_TEST_DETACHED").is_none() {
+            let root = std::env::temp_dir().join(format!("wallora-detached-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "launch::tests::detached_players_handover_and_stop_with_no_service_manager", "--nocapture"])
+                .env_clear().env("WALLORA_TEST_DETACHED", "1").env("PATH", &root).env("HOME", &root)
+                .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_CACHE_HOME", root.join("cache"))
+                .env("XDG_DATA_HOME", root.join("data")).env("XDG_RUNTIME_DIR", &root).status().unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = home();
+        assert!(root.starts_with(std::env::temp_dir()));
+        let player = root.join("fake-player");
+        fs::write(&player, r#"#!/bin/sh
+[ "$DISPLAY" = ":test" ] || exit 3
+echo "$WALLORA_FRAME_TOKEN"
+exec /bin/sleep 30
+"#).unwrap();
+        fs::set_permissions(&player, fs::Permissions::from_mode(0o700)).unwrap();
+        let launch = |name: &str, program: &Path| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            start_on(dir, Desktop::X11(":test".into()), None, (program.to_owned(), Some("--desktop"), vec!["DISPLAY=:test".into()]))
+        };
+        assert!(!has_manager());
+        if std::env::var_os("WALLORA_TEST_LAUNCHER").is_some() {
+            launch("first", &player).unwrap();
+            return;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "launch::tests::detached_players_handover_and_stop_with_no_service_manager"])
+            .env("WALLORA_TEST_LAUNCHER", "1").status().unwrap();
+        assert!(status.success());
+        let first = detached::pid(UNITS[0]).unwrap();
+        // SAFETY: getsid only inspects the isolated test child.
+        assert_eq!(unsafe { libc::getsid(first as i32) }, first as i32);
+        assert_eq!(playing(), Some(root.join("first")));
+        assert!(launch("broken", Path::new("/bin/false")).is_err());
+        assert_eq!(playing(), Some(root.join("first")));
+        assert_eq!(detached::pid(UNITS[0]), Some(first));
+        launch("second", &player).unwrap();
+        assert_eq!(playing(), Some(root.join("second")));
+        assert_eq!(detached::pid(UNITS[0]), None);
+        let second = detached::pid(UNITS[1]).unwrap();
+        assert_ne!(first, second);
+        stop_units();
+        assert!(playing().is_none());
+        let stale = detached::record(UNITS[0]);
+        fs::write(stale, format!("{} invalid", std::process::id())).unwrap();
+        assert_eq!(detached::pid(UNITS[0]), None);
+        stop_units();
+
+        // Both programs in PATH, but a user manager may not be running.
+        for name in ["systemd-run", "systemctl"] {
+            fs::write(root.join(name), "#!/bin/sh
+exit 1
+").unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(!has_manager());
+        fs::write(root.join("systemctl"), "#!/bin/sh
+exit 0
+").unwrap();
+        assert!(has_manager());
+    }
 
     #[test]
     fn a_player_is_copied_once_and_again_when_it_changes() {
