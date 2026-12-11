@@ -11,6 +11,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - Shortcuts show a brief desktop notification with the result of the action.
 - Native X11 shortcuts work with the library closed. Set them in Shortcuts without editing the window manager configuration.
 - A banner links to Settings to install or update the GNOME extension and restore the previous version.
+- GNOME pauses a covered screen by default when its top window is maximized.
 
 ## [0.12a] - 2026-12-10
 

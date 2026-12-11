@@ -605,17 +605,34 @@ export default class WalloraExtension extends Extension {
             const r = global.display.get_monitor_geometry(i);
             monitors.push({index: i, x: r.x, y: r.y, width: r.width, height: r.height, scale: global.display.get_monitor_scale(i)});
         }
-        const windows = [];
+        // The player takes the last visible window on each monitor. A small dialog
+        // above a maximized window must therefore be part of the stack as well.
+        const actors = new Map();
+        const types = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG, Meta.WindowType.UTILITY];
         for (const a of this._allActors()) {
             const w = a.meta_window;
-            if (!w || isWallora(w) || w.minimized || !w.located_on_workspace(ws))
+            if (!w || isWallora(w) || w.minimized || !a.visible || a.opacity === 0 || !w.located_on_workspace(ws))
                 continue;
-            if (w.get_window_type() !== Meta.WindowType.NORMAL)
+            if (types.includes(w.get_window_type()))
+                actors.set(w, a);
+        }
+        const windows = [];
+        const stack = [...actors.keys()];
+        for (const w of global.display.sort_windows_by_stacking?.(stack) ?? stack) {
+            const monitor = w.get_monitor();
+            if (!monitors[monitor])
                 continue;
+            const full = isFullscreen(w);
+            const area = full ? monitors[monitor] : ws.get_work_area_for_monitor(monitor);
+            const frame = w.get_frame_rect();
+            const covers = actors.get(w).opacity === 255 &&
+                frame.x <= area.x && frame.y <= area.y &&
+                frame.x + frame.width >= area.x + area.width &&
+                frame.y + frame.height >= area.y + area.height;
             windows.push({
-                monitor: w.get_monitor(),
-                maximized: isMaximized(w),
-                fullscreen: isFullscreen(w),
+                monitor,
+                maximized: covers && isMaximized(w),
+                fullscreen: covers && full,
                 focused: w === focus,
                 pid: w.get_pid(),
                 wmclass: w.get_wm_class() ?? '',

@@ -528,7 +528,8 @@ impl Playback {
                             fullscreen_shown = true;
                             reasons.push((i, settings.fullscreen, format!("fullscreen window on screen {}", i.map_or(0, |i| i + 1))));
                         } else if covers && w.maximized {
-                            reasons.push((i, settings.maximized, format!("maximized window on screen {}", i.map_or(0, |i| i + 1))));
+                            let action = if niri_socket.is_some() { settings.maximized } else { settings.gnome_maximized };
+                            reasons.push((i, action, format!("maximized window on screen {}", i.map_or(0, |i| i + 1))));
                         }
                         if w.focused {
                             reasons.push((None, settings.focus, "another window focused".into()));

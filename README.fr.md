@@ -119,6 +119,8 @@ Sous GNOME, Wallora utilise les raccourcis du bureau. Le service de notification
 
 Si l’extension manque ou doit être mise à jour, ouvre les **Réglages** depuis le bandeau. Déplie **Extension GNOME de Wallora** pour l’installer ou la mettre à jour. Déconnecte-toi puis reconnecte-toi pour la charger. Après une mise à jour, tu peux restaurer la version précédente au même endroit.
 
+Par défaut, le fond se met en pause sur l’écran où la fenêtre au premier plan est agrandie et couvre la zone de travail. Une petite fenêtre au-dessus ou la vue d’ensemble relance la lecture. Tes réglages explicites de lecture restent prioritaires.
+
 ## Rotation
 
 Dans **Rotation**, choisis un écran, une collection locale et un délai de 1 à 1 440 minutes, puis **Appliquer**.

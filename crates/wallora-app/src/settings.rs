@@ -285,7 +285,8 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     let pauses = adw::PreferencesGroup::builder().title(tr("Mise en pause")).description(tr("Quand une autre fenêtre est…")).build();
     let action_labels: Vec<String> = ACTIONS.iter().map(|a| tr(a.1)).collect();
     let mut action_rows = Vec::new();
-    for (key, title, default) in [("playbackmaximized", "Agrandie", "run"), ("playbackfullscreen", "En plein écran", "pause"), ("playbackfocus", "Au premier plan", "run")] {
+    let maximized = if wallora_desktop::gnome::shell_pid().is_some() { "pause" } else { "run" };
+    for (key, title, default) in [("playbackmaximized", "Agrandie", maximized), ("playbackfullscreen", "En plein écran", "pause"), ("playbackfocus", "Au premier plan", "run")] {
         let now = c.get(key).and_then(Value::as_str).unwrap_or(default);
         let i = ACTIONS.iter().position(|a| a.0 == now).unwrap_or(0);
         let row = combo(&tr(title), "", &action_labels, i);

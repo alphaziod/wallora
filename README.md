@@ -115,6 +115,8 @@ On GNOME, Wallora uses the desktop’s custom shortcuts. The desktop notificatio
 
 If the extension is missing or outdated, open **Settings** from the banner. Expand **Wallora's GNOME extension** to install or update it. Sign out and back in to load it. After an update you can restore the previous version from the same row.
 
+By default, the extension pauses a screen when its top window is maximized and covers the work area. A smaller window on top or the overview resumes playback. Your explicit playback settings take precedence.
+
 ## Rotation
 
 Open **Rotation**, choose a screen and a local collection, set 1 to 1,440 minutes and select **Apply**.

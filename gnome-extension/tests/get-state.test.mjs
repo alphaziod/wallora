@@ -27,7 +27,7 @@ globalThis.logError = (e, why) => errors.push(`${why}: ${e}`);
 
 // The shell around the extension: two screens, one active workspace, and whatever window actors
 // the test puts in `window_actors` — bottom of the stack first, as the shell lists them.
-const ACTIVE = {index: 0}, OTHER = {index: 1};
+const ACTIVE = {index: 0, get_work_area_for_monitor: i => SCREENS[i]}, OTHER = {index: 1};
 const SCREENS = [
     {connector: 'DP-1', x: 0, y: 0, width: 2048, height: 1152, scale: 1.25},
     {connector: 'HDMI-1', x: 2048, y: 0, width: 1080, height: 1920, scale: 1},
@@ -63,7 +63,7 @@ const fakeWindow = (o = {}) => Object.assign({
     emit(s, ...a) { for (const [sig, f] of [...this._h.values()]) if (sig === s) f(...a); },
     get_monitor() { return this.monitor; },
     move_to_monitor(m) { this.monitor = m; },
-    get_frame_rect: () => ({x: 0, y: 0, width: 2048, height: 1152}),
+    get_frame_rect() { return SCREENS[this.monitor]; },
     move_resize_frame() {},
     minimize() { this.minimized = true; },
     unminimize() { this.minimized = false; },
@@ -77,7 +77,7 @@ const fakeWindow = (o = {}) => Object.assign({
     get_sandboxed_app_id() { return this.sandboxed; },
 }, o);
 const add = win => {
-    const actor = Object.assign(new Actor(), {meta_window: win});
+    const actor = Object.assign(new Actor(), {meta_window: win, visible: true, opacity: 255});
     global.window_actors.push(actor);
     return actor;
 };
@@ -140,6 +140,7 @@ const WINDOWS = [
     {monitor: 0, maximized: true, fullscreen: false, focused: false, pid: 1111, wmclass: 'firefox', app: 'org.mozilla.firefox'},
     {monitor: 1, maximized: false, fullscreen: true, focused: false, pid: 2222, wmclass: 'mpv', app: ''},
     {monitor: 0, maximized: false, fullscreen: false, focused: true, pid: 3333, wmclass: 'code', app: 'com.visualstudio.code'},
+    {monitor: 0, maximized: false, fullscreen: false, focused: false, pid: 6666, wmclass: '', app: ''},
     {monitor: 0, maximized: true, fullscreen: true, focused: false, pid: 7777, wmclass: '', app: ''},
     {monitor: 0, maximized: false, fullscreen: false, focused: false, pid: 8888, wmclass: 'vert', app: ''},
     {monitor: 0, maximized: false, fullscreen: false, focused: false, pid: 9999, wmclass: 'sand', app: 'org.example.App'},
@@ -147,7 +148,22 @@ const WINDOWS = [
 ];
 const CLONES = [{monitor: 0, pid: 4343}, {monitor: 1, pid: 0}, {monitor: 0, pid: 4343}];
 assert.deepEqual(state().monitors, MONITORS, 'every screen, with its geometry and scale');
-assert.deepEqual(state().windows, WINDOWS, 'the windows that can cover a screen, and only those');
+assert.deepEqual(state().windows, WINDOWS, 'visible windows, including dialogs that can be on top');
+{
+    const top = add(fakeWindow({pid: 1234, maximized: true}));
+    assert.equal(state().windows.at(-1).maximized, true);
+    top.opacity = 128;
+    assert.equal(state().windows.at(-1).maximized, false, 'a translucent actor leaves the wallpaper visible');
+    top.opacity = 255;
+    top.meta_window.get_frame_rect = () => ({...SCREENS[0], width: 1024});
+    assert.equal(state().windows.at(-1).maximized, false, 'a stale flag during a resize does not pause');
+    top.visible = false;
+    assert.deepEqual(state().windows, WINDOWS);
+    top.destroy();
+    global.display.sort_windows_by_stacking = list => list.sort((a, b) => Number(a.pid === 6666) - Number(b.pid === 6666));
+    assert.equal(state().windows.at(-1).pid, 6666, 'the top dialog wins over the actor list order');
+    delete global.display.sort_windows_by_stacking;
+}
 assert.deepEqual(state().clones, CLONES, 'each copy shows the newest Wallora window of its screen; the screen without one waits');
 assert.deepEqual(GLib.timersAlive().filter(ms => ms === 1000), [1000], 'the copy with no Wallora window on its screen looks again every second');
 assert.deepEqual(Object.keys(state()).sort(), ['accent', 'clones', 'monitors', 'overview', 'pointer', 'relay', 'windows'], 'the shape the player reads');
