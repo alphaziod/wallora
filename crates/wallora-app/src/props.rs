@@ -123,7 +123,7 @@ fn set(state: &Rc<RefCell<State>>, key: &str, value: Json) {
         s.save = None;
         let changed: Map<String, Json> = s.values.iter().filter(|(k, v)| s.defaults.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
         if let Err(e) = wallora_library::save_user_values(&s.id, &changed) {
-            eprintln!("settings of {} not saved: {e}", s.id);
+            problem!("settings of {} not saved: {e}", s.id);
         }
         // The theme colour of the wallpaper playing now: GNOME's accent follows it.
         let scheme = s.values.get("schemecolor").cloned();

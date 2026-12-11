@@ -85,7 +85,7 @@ pub fn save(all: &[Collection]) {
 /// and renamed over the target, so that a link left where it goes is never written through.
 fn save_to(path: &Path, all: &[Collection]) {
     if let Err(e) = crate::atomic::write_atomic(path, to_text(all).as_bytes()) {
-        eprintln!("collections not saved ({}): {e}", path.display());
+        problem!("collections not saved ({}): {e}", path.display());
     }
 }
 

@@ -232,7 +232,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     let w = Widgets { dialog, asked: asked_row, get_asked, subscriptions, get_missing, entry, found, keep, subscribe_all, get_collection, account, session, install, login, logout, throttle, status, progress, cancel };
     // The session steamcmd may already hold is closed to the machine's other accounts.
     if let Err(e) = workshop::secure_home(&workshop::steamcmd_home()) {
-        eprintln!("steamcmd's folder could not be closed to other accounts: {e}");
+        problem!("steamcmd's folder could not be closed to other accounts: {e}");
     }
     refresh(&w, &state.borrow());
     {

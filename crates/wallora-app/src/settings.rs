@@ -61,7 +61,7 @@ pub fn save(m: &Map<String, Value>) {
     let Some(p) = path() else { return };
     let text = serde_json::to_string_pretty(&Value::Object(m.clone())).unwrap_or_default();
     if let Err(e) = crate::atomic::write_atomic(&p, text.as_bytes()) {
-        eprintln!("settings not saved ({}): {e}", p.display());
+        problem!("settings not saved ({}): {e}", p.display());
     }
 }
 
@@ -413,7 +413,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     // Written at once: it is a file of the desktop, not a value of Wallora's settings.
     start.connect_active_notify(|row| {
         if let Err(e) = crate::autostart::set(row.is_active()) {
-            eprintln!("autostart not changed: {e}");
+            problem!("autostart not changed: {e}");
             row.set_subtitle(&trf("Impossible : {0}", &[&e.to_string()]));
         }
     });

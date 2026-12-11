@@ -754,5 +754,12 @@
   "Nuit": "Night",
   "Profils": "Profiles",
   "Mémoriser": "Save current",
-  "Mémoriser remplace ce profil par les fonds, modes d’affichage, rotations, règles et réglages de lecture actuels.": "Save current replaces this profile with the current wallpapers, display modes, rotations, rules and playback settings."
+  "Mémoriser remplace ce profil par les fonds, modes d’affichage, rotations, règles et réglages de lecture actuels.": "Save current replaces this profile with the current wallpapers, display modes, rotations, rules and playback settings.",
+  "Journal": "Journal",
+  "Ce que Wallora a fait et pourquoi : fonds lancés et arrêtés, rotation, raccourcis, profils, extension GNOME, mises à jour, erreurs. Le lecteur du fond garde son propre journal.": "What Wallora did and why: wallpapers started and stopped, rotation, shortcuts, profiles, GNOME extension, updates, errors. The wallpaper's player keeps its own log.",
+  "Fond en cours (lecteur)": "Current wallpaper (player)",
+  "Problèmes seulement": "Problems only",
+  "Actualiser": "Refresh",
+  "Rien pour l’instant.": "Nothing yet.",
+  "Journal copié.": "Journal copied."
 }

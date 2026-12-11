@@ -402,6 +402,19 @@ fn write_picks(picks: &[(String, PathBuf)], remember: bool, playing: Option<Path
 
 /// Runs one action. Says what it did.
 pub fn run(action: Action, screen: Option<&str>, collection: Option<&str>) -> Result<String, String> {
+    let mut what = format!("action {}", action.key());
+    if let Some(screen) = screen { what += &format!(" on {screen}"); }
+    if let Some(collection) = collection { what += &format!(" from « {collection} »"); }
+    let result = run_logged(action, screen, collection);
+    match &result {
+        Ok(said) if said.is_empty() => crate::journal::info(what),
+        Ok(said) => crate::journal::info(format!("{what}: {said}")),
+        Err(e) => crate::journal::warn(format!("{what} refused: {e}")),
+    }
+    result
+}
+
+fn run_logged(action: Action, screen: Option<&str>, collection: Option<&str>) -> Result<String, String> {
     let _guard = crate::rotation::settings_lock()?;
     if matches!(action, Action::Random | Action::RandomCollection | Action::Previous | Action::Next | Action::RandomAll) {
         let state = State::load();
@@ -619,7 +632,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str);
     let Some(action) = args.get(1).and_then(|a| Action::from_key(a)) else {
         let names: Vec<&str> = GLOBAL.into_iter().chain(PROFILES).chain(PER_SCREEN).map(Action::key).collect();
-        eprintln!("{}", trf("Action inconnue. Actions : {0}", &[&names.join(", ")]));
+        problem!("{}", trf("Action inconnue. Actions : {0}", &[&names.join(", ")]));
         return Some(2);
     };
     match run(action, value("--screen"), value("--collection")) {

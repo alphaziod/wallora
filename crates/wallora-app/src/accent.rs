@@ -214,7 +214,7 @@ fn set_gtk_in(path: &Path, color: Option<(&str, &str)>) {
         std::fs::create_dir_all(path.parent().unwrap_or(path)).and_then(|_| crate::atomic::write_atomic(path, after.as_bytes()))
     };
     if let Err(e) = result {
-        eprintln!("GTK accent not written ({}): {e}", path.display());
+        problem!("GTK accent not written ({}): {e}", path.display());
     }
 }
 

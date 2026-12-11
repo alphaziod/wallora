@@ -126,7 +126,7 @@ pub fn refresh() {
     if now != wanted
         && let Err(e) = crate::atomic::write_atomic(&path, wanted.as_bytes())
     {
-        eprintln!("autostart entry not updated ({}): {e}", path.display());
+        problem!("autostart entry not updated ({}): {e}", path.display());
     }
 }
 

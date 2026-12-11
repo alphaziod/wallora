@@ -158,7 +158,7 @@ pub fn follow(target: [f32; 3]) -> bool {
     let dir = icons.join(&name);
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = build(&dir, base.trim(), target) {
-        eprintln!("folder icons not made: {e}");
+        problem!("folder icons not made: {e}");
         return false;
     }
     let done = gnome::set_interface_string(&root, &bus, "icon-theme", &name);

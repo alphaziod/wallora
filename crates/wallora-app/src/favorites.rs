@@ -45,7 +45,7 @@ fn set_in(path: &Path, id: &str, starred: bool) {
 fn save_to(path: &Path, all: &BTreeSet<String>) {
     let text = serde_json::to_string_pretty(all).unwrap_or_else(|_| "[]".into());
     if let Err(e) = crate::atomic::write_atomic(path, text.as_bytes()) {
-        eprintln!("favourites not saved ({}): {e}", path.display());
+        problem!("favourites not saved ({}): {e}", path.display());
     }
 }
 

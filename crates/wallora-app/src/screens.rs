@@ -310,7 +310,7 @@ pub fn load_setups(path: &Path) -> Setups {
     match serde_json::from_str::<serde_json::Value>(&text) {
         Ok(value) => Setups::from_json(&value),
         Err(e) => {
-            eprintln!("screens file not read ({e}): every screen shows the wallpaper Wallora was started with");
+            problem!("screens file not read ({e}): every screen shows the wallpaper Wallora was started with");
             Setups::default()
         }
     }

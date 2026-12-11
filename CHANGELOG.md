@@ -6,6 +6,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Added
 
+- A Journal tab and `~/.local/state/wallora/journal.log`: one line per thing Wallora did (wallpapers, rotation, shortcuts, profiles, extension, updates, errors, crashes), from every Wallora program; the player's log in the same tab.
 - A shared compatibility list (`docs/compatibility.tsv`), started with the 199 wallpapers of the test base.
 - Under Hyprland, the Shortcuts page gives `bind` lines to copy into `hyprland.conf`.
 - The AppImage build can use a local runtime offline and keeps the previous AppImage when packing fails. AUR and Flatpak recipes are kept for local tests only; releases ship the AppImage.

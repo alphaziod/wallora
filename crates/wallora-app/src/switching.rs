@@ -81,6 +81,16 @@ pub fn changes(rules: &Rules, setups: &wallora_desktop::assign::Setups, started:
 }
 
 pub fn configure(screen: String, rule: Option<Rule>) -> Result<String, String> {
+    let had_rule = rule.is_some();
+    let result = configure_logged(screen.clone(), rule);
+    match &result {
+        Ok(said) => crate::journal::info(format!("{screen}: {} rule {}", if had_rule { "time/app" } else { "no" }, said)),
+        Err(e) => crate::journal::error(format!("{screen}: rule not saved: {e}")),
+    }
+    result
+}
+
+fn configure_logged(screen: String, rule: Option<Rule>) -> Result<String, String> {
     if let Some(r) = &rule {
         let focus = if let Trigger::App(name) = &r.when {
             if name.trim().is_empty() { return Err(tr("Indique le nom de l’application.")) }

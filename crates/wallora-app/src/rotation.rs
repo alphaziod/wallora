@@ -130,6 +130,7 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
     let setups = wallora_desktop::assign::Setups::load();
     let mut pools = BTreeMap::new();
     let mut picks = switching::changes(&rules, &setups, &started, protected);
+    let by_rule = picks.len();
     for screen in due {
         let clock = clocks.get_mut(&screen).unwrap();
         let pool = pools.entry(clock.collection.clone()).or_insert_with(|| hotkeys::pool(Some(&clock.collection), false));
@@ -141,7 +142,7 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
                 clock.due = now + u64::from(clock.minutes) * 60;
             }
             Err(error) => {
-                eprintln!("{error}");
+                problem!("{screen}: rotation skipped, tried again in 1 min: {error}");
                 clock.due = now + 60;
             }
         }
@@ -151,9 +152,17 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
         let protected = hotkeys::protected_screens();
         if collections::load() != all || switching::load()? != rules || wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
             *clocks = load_clocks();
+            crate::journal::info("change put off: settings, pause or presentable mode changed meanwhile");
             return Ok(());
         }
-        hotkeys::give_playing(&picks, &started)?;
+        for (i, (screen, dir)) in picks.iter().enumerate() {
+            let why = if i < by_rule { "time or app rule" } else { "rotation" };
+            crate::journal::info(format!("{screen} → {} ({why})", crate::journal::wallpaper(dir)));
+        }
+        if let Err(e) = hotkeys::give_playing(&picks, &started) {
+            problem!("the change did not reach the player: {e}");
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -221,6 +230,16 @@ fn assign(all: &mut [collections::Collection], screen: &str, name: Option<&str>,
 }
 
 pub fn configure(screen: &str, name: Option<&str>, minutes: u32, order: Order) -> Result<String, String> {
+    let result = configure_logged(screen, name, minutes, order);
+    match (&result, name) {
+        (Ok(_), Some(name)) => crate::journal::info(format!("{screen}: rotation set to « {name} », every {minutes} min, {order:?}")),
+        (Ok(_), None) => crate::journal::info(format!("{screen}: rotation off")),
+        (Err(e), _) => crate::journal::error(format!("{screen}: rotation not saved: {e}")),
+    }
+    result
+}
+
+fn configure_logged(screen: &str, name: Option<&str>, minutes: u32, order: Order) -> Result<String, String> {
     let mut all = collections::load();
     if let Some(name) = name {
         let pool = hotkeys::pool(Some(name), false)?;
@@ -256,7 +275,7 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "rotation::tests::timer_and_history_round_trip_in_an_isolated_process"])
                 .env_clear().env("WALLORA_ROTATION_TEST", "1").env("PATH", &root).env("HOME", &root)
-                .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_DATA_HOME", root.join("data"))
+                .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_DATA_HOME", root.join("data")).env("XDG_STATE_HOME", root.join("state"))
                 .env("NIRI_SOCKET", root.join("test.sock")).env("WALLORA_LIBRARY_DIRS", root.join("library")).status().unwrap();
             fs::remove_dir_all(root).unwrap();
             assert!(status.success());

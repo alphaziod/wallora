@@ -140,6 +140,15 @@ fn install_files(dir: &Path, backup: &Path) -> std::io::Result<()> {
 /// Installs or updates the extension and turns it on (GNOME's `enabled-extensions`).
 /// Blocking (it runs `gsettings`): off the main thread. Err: what went wrong, for the user.
 pub fn install() -> Result<(), String> {
+    let result = install_logged();
+    match &result {
+        Ok(()) => crate::journal::info("GNOME extension installed or updated (active after logging out and in)"),
+        Err(e) => crate::journal::error(format!("GNOME extension not installed: {e}")),
+    }
+    result
+}
+
+fn install_logged() -> Result<(), String> {
     let dir = folder().ok_or_else(|| crate::i18n::tr("GNOME Shell est introuvable."))?;
     // Nothing is replaced without a copy: the version there before can be put back.
     install_files(&dir, &backup_dir()).map_err(|e| e.to_string())?;
@@ -157,6 +166,15 @@ pub fn install() -> Result<(), String> {
 
 /// Puts back the version the last install replaced. Err: what went wrong, for the user.
 pub fn restore_backup() -> Result<(), String> {
+    let result = restore_logged();
+    match &result {
+        Ok(()) => crate::journal::info("GNOME extension: previous version restored (active after logging out and in)"),
+        Err(e) => crate::journal::error(format!("GNOME extension not restored: {e}")),
+    }
+    result
+}
+
+fn restore_logged() -> Result<(), String> {
     let dir = folder().ok_or_else(|| crate::i18n::tr("GNOME Shell est introuvable."))?;
     let backup = backup_dir();
     if !backup.join("metadata.json").is_file() {

@@ -27,6 +27,7 @@ These are in the code and will come with the next version:
 - More wallpapers supported: animated MDLV0013 models, normal maps in 3D scenes, local Web
   wallpapers (no network, no sound).
 - A shared [compatibility list](docs/compatibility.md).
+- A journal of what Wallora did and why, in its own tab.
 
 ## Next
 

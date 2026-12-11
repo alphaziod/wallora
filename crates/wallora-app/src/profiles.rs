@@ -45,6 +45,15 @@ fn check_mode() -> Result<(), String> {
 }
 
 pub fn save(action: Action) -> Result<String, String> {
+    let result = save_logged(action);
+    match &result {
+        Ok(said) => crate::journal::info(format!("profile {} saved: {said}", action.key())),
+        Err(e) => crate::journal::error(format!("profile {} not saved: {e}", action.key())),
+    }
+    result
+}
+
+fn save_logged(action: Action) -> Result<String, String> {
     let _guard = rotation::settings_lock()?;
     check_mode()?;
     let wallpaper = launch::last().ok_or_else(|| tr("Applique un fond avant d’enregistrer le profil."))?;
@@ -150,7 +159,7 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "profiles::tests::profile_changes_playback_and_screens_together_and_rolls_back"])
                 .env_clear().env("WALLORA_PROFILE_TEST", "1").env("PATH", &root).env("HOME", &root)
-                .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_DATA_HOME", root.join("data")).status().unwrap();
+                .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_DATA_HOME", root.join("data")).env("XDG_STATE_HOME", root.join("state")).status().unwrap();
             fs::remove_dir_all(root).unwrap();
             assert!(status.success());
             return;

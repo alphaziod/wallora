@@ -35,7 +35,7 @@ pub fn set(id: &str, bugged: bool) {
 fn save_to(path: &Path, all: &BTreeSet<String>) {
     let text = serde_json::to_string_pretty(all).unwrap_or_else(|_| "[]".into());
     if let Err(e) = crate::atomic::write_atomic(path, text.as_bytes()) {
-        eprintln!("bugs not saved ({}): {e}", path.display());
+        problem!("bugs not saved ({}): {e}", path.display());
     }
 }
 

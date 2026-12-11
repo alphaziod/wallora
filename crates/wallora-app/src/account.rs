@@ -147,7 +147,7 @@ pub fn content() -> gtk::Box {
 
     // --- behaviour ---
     if let Err(e) = workshop::secure_home(&workshop::steamcmd_home()) {
-        eprintln!("steamcmd's folder could not be closed to other accounts: {e}");
+        problem!("steamcmd's folder could not be closed to other accounts: {e}");
     }
     refresh(&w);
     {
@@ -316,7 +316,7 @@ fn start(w: &Widgets, run: &Rc<RefCell<Option<Run>>>) {
                 Step::Finished(_) => {
                     let Some(r) = run.borrow_mut().take() else { return glib::ControlFlow::Break };
                     if let Err(e) = workshop::secure_home(&workshop::steamcmd_home()) {
-                        eprintln!("steamcmd's folder could not be closed to other accounts: {e}");
+                        problem!("steamcmd's folder could not be closed to other accounts: {e}");
                     }
                     let saved = workshop::saved_login();
                     let text = login_outcome(r.refused.as_deref(), r.logged_in, saved);

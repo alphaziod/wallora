@@ -217,6 +217,16 @@ fn download_of(appimage: &Path) -> PathBuf {
 /// Downloads `release` next to `appimage` (`….download`), counting the bytes in `done`, and
 /// checks it; gives the file, ready to be installed. A download that fails leaves nothing.
 pub fn download(release: &Release, appimage: &Path, done: &AtomicU64) -> Result<PathBuf, String> {
+    crate::journal::info(format!("update: downloading {}", release.version));
+    let result = download_logged(release, appimage, done);
+    match &result {
+        Ok(_) => crate::journal::info(format!("update: {} downloaded, checksum good", release.version)),
+        Err(e) => crate::journal::error(format!("update: {} not downloaded: {e}", release.version)),
+    }
+    result
+}
+
+fn download_logged(release: &Release, appimage: &Path, done: &AtomicU64) -> Result<PathBuf, String> {
     let path = download_of(appimage);
     let result = download_to(release, &path, done);
     if result.is_err() {
@@ -270,6 +280,15 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 /// previous version (one previous version: an older one is dropped). Two renames in the same
 /// folder: the running Wallora keeps its own file open and goes on.
 pub fn install(appimage: &Path, downloaded: &Path) -> std::io::Result<()> {
+    let result = install_logged(appimage, downloaded);
+    match &result {
+        Ok(()) => crate::journal::info(format!("update: installed into {}, previous version kept", appimage.display())),
+        Err(e) => crate::journal::error(format!("update: not installed: {e}")),
+    }
+    result
+}
+
+fn install_logged(appimage: &Path, downloaded: &Path) -> std::io::Result<()> {
     std::fs::rename(appimage, previous_of(appimage))?;
     if let Err(e) = std::fs::rename(downloaded, appimage) {
         // Never left without an AppImage.
@@ -282,6 +301,15 @@ pub fn install(appimage: &Path, downloaded: &Path) -> std::io::Result<()> {
 /// Goes back to the previous version: it and the current one change places, so a second click
 /// comes back again.
 pub fn roll_back(appimage: &Path) -> std::io::Result<()> {
+    let result = roll_back_logged(appimage);
+    match &result {
+        Ok(()) => crate::journal::info("update: went back to the previous version"),
+        Err(e) => crate::journal::error(format!("update: could not go back: {e}")),
+    }
+    result
+}
+
+fn roll_back_logged(appimage: &Path) -> std::io::Result<()> {
     let previous = previous_of(appimage);
     if !previous.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no previous version"));

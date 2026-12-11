@@ -273,6 +273,7 @@ pub(crate) fn unit_env(env: &[String]) -> Vec<String> {
             format!("--setenv=XDG_CONFIG_HOME={}", config_base().display()),
             format!("--setenv=XDG_DATA_HOME={}", data_base().display()),
             format!("--setenv=XDG_CACHE_HOME={}", cache_base().display()),
+            format!("--setenv=XDG_STATE_HOME={}", crate::journal::dir().parent().unwrap_or(Path::new("/")).display()),
         ])
         .collect()
 }
@@ -433,7 +434,7 @@ fn stop_unit(unit: &str) -> Result<(), String> {
 fn stop_units() {
     for unit in UNITS {
         if let Err(e) = detached::stop(unit) {
-            eprintln!("{unit}: {e}");
+            problem!("{unit}: {e}");
         }
     }
     if !has_manager() {
@@ -470,9 +471,10 @@ pub fn stop() {
     // Stopping is idempotent: a lock that cannot be taken does not keep the wallpaper from
     // being stopped.
     let _lock = lock_dir().and_then(|dir| lock(&dir).ok());
+    crate::journal::info("wallpaper stopped");
     stop_units();
     if let Err(e) = detached::stop("wallora-rotation") {
-        eprintln!("wallora-rotation: {e}");
+        problem!("wallora-rotation: {e}");
     }
     let _ = Command::new(bin("wallora-view")).arg("--restore-background").status();
     crate::accent::restore();
@@ -516,7 +518,7 @@ fn wait_for_still(path: &Path, limit: Duration, marker: &Marker) -> bool {
 /// as no wallpaper at all, and `--apply` without a folder would then have nothing to play.
 fn write_last(path: &Path, dir: &Path) {
     if let Err(e) = crate::atomic::write_atomic(path, dir.to_string_lossy().as_bytes()) {
-        eprintln!("last wallpaper not saved ({}): {e}", path.display());
+        problem!("last wallpaper not saved ({}): {e}", path.display());
     }
 }
 
@@ -539,10 +541,21 @@ fn hands_over(desktop: &Desktop) -> bool {
 
 /// Plays `dir` as the wallpaper. Ok gives the mode used, Err what went wrong, for the user.
 pub fn apply(dir: &Path) -> Result<String, String> {
+    let name = crate::journal::wallpaper(dir);
+    crate::journal::info(format!("apply {name}"));
+    let result = apply_logged(dir);
+    match &result {
+        Ok(mode) => crate::journal::info(format!("playing {name} ({mode}); player log: {}", log_path().display())),
+        Err(e) => crate::journal::error(format!("{name} did not start: {e}")),
+    }
+    result
+}
+
+fn apply_logged(dir: &Path) -> Result<String, String> {
     let lock_dir = lock_dir().ok_or_else(|| tr(LOCK_UNAVAILABLE))?;
     let mode = apply_in(&lock_dir, dir)?;
     if let Err(error) = crate::rotation::ensure() {
-        eprintln!("{error}");
+        problem!("rotation timer not started: {error}");
     }
     Ok(mode)
 }
@@ -706,7 +719,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
         }
         "--apply" => {
             let Some(dir) = args.get(1).map(PathBuf::from).or_else(last) else {
-                eprintln!("Aucun fond à relancer : wallora-app --apply DOSSIER_DU_FOND");
+                problem!("Aucun fond à relancer : wallora-app --apply DOSSIER_DU_FOND");
                 return Some(2);
             };
             match apply(&dir) {
@@ -741,7 +754,7 @@ mod tests {
                 .args(["--exact", "launch::tests::detached_players_handover_and_stop_with_no_service_manager", "--nocapture"])
                 .env_clear().env("WALLORA_TEST_DETACHED", "1").env("PATH", &root).env("HOME", &root)
                 .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_CACHE_HOME", root.join("cache"))
-                .env("XDG_DATA_HOME", root.join("data")).env("XDG_RUNTIME_DIR", &root).status().unwrap();
+                .env("XDG_DATA_HOME", root.join("data")).env("XDG_STATE_HOME", root.join("state")).env("XDG_RUNTIME_DIR", &root).status().unwrap();
             fs::remove_dir_all(&root).unwrap();
             assert!(status.success());
             return;

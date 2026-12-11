@@ -27,6 +27,7 @@ C'est dans le code et arrivera avec la prochaine version :
 - Plus de fonds pris en charge : modèles animés MDLV0013, cartes de normales dans les scènes 3D,
   fonds Web locaux (sans réseau ni son).
 - Une [liste de compatibilité](docs/compatibility.fr.md) partagée.
+- Un journal de ce que Wallora a fait et pourquoi, dans son propre onglet.
 
 ## Ensuite
 

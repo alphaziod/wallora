@@ -160,6 +160,15 @@ La rotation active le démarrage avec la session. Le service utilisateur continu
 **Pause** fige le temps restant. **Fond précédent** et **Fond suivant** parcourent l’historique de chaque écran.
 Sur un fond horizontal, **Cadrage vertical…** permet de préparer une zone portrait avant de l’appliquer.
 
+## Journal
+
+L'onglet **Journal** dit ce que Wallora a fait et pourquoi, une ligne par événement : fonds lancés
+et arrêtés, rotation et changements selon l'heure ou l'appli, raccourcis, profils, extension GNOME,
+mises à jour, erreurs et plantages. Tous les programmes de Wallora y écrivent (la fenêtre, la
+minuterie de rotation, les raccourcis). Le fichier est `~/.local/state/wallora/journal.log`, gardé
+sous 1 Mo (la partie précédente est `journal.old.log`) ; le dossier personnel y est écrit `~`. Le
+même onglet montre le journal du lecteur du fond.
+
 ## Testé sur
 
 | Bureau | Serveur d'affichage | Lecteur |

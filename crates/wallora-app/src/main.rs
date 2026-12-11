@@ -6,6 +6,17 @@
 //! Mature content: wallpapers rated questionable or mature are left out of the grid unless Settings
 //! says otherwise, and can be listed with a blurred preview.
 
+/// Says a problem on stderr and writes it to Wallora's journal.
+macro_rules! problem {
+    ($($t:tt)*) => {{
+        let message = format!($($t)*);
+        eprintln!("{message}");
+        $crate::journal::error(&message);
+    }};
+}
+
+mod journal;
+mod journal_page;
 mod account;
 mod thumbs;
 mod update;
@@ -143,20 +154,33 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    journal::set_source(match args.first().map(String::as_str) {
+        Some("--x11-hotkeys") => "x11-keys",
+        Some("--rotation") => "rotation",
+        Some("--action") => "shortcut",
+        Some("--apply" | "--stop") => "command",
+        _ => "app",
+    });
+    journal::catch_panics();
     if args.first().is_some_and(|s| s == "--x11-hotkeys") {
+        journal::info("X11 shortcuts: listening");
         return match x11_hotkeys::listen() {
             Ok(()) => glib::ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("{error}");
+                problem!("X11 shortcuts stopped: {error}");
                 glib::ExitCode::FAILURE
             }
         };
     }
     if args.first().is_some_and(|s| s == "--rotation") {
+        journal::info("timer started (rotation, time and app rules)");
         return match rotation::worker() {
-            Ok(()) => glib::ExitCode::SUCCESS,
+            Ok(()) => {
+                journal::info("timer stopped: no screen rotates and no rule is left");
+                glib::ExitCode::SUCCESS
+            }
             Err(error) => {
-                eprintln!("{error}");
+                problem!("timer stopped: {error}");
                 glib::ExitCode::FAILURE
             }
         };
@@ -185,11 +209,17 @@ fn main() -> glib::ExitCode {
             if x11_hotkeys::available() && wallora_desktop::gnome::shell_pid().is_none() {
                 let config = hotkeys::Config::load();
                 if config.bindings.iter().any(|b| !b.accel.is_empty()) && let Err(e) = x11_hotkeys::sync(&config) {
-                    eprintln!("{e}");
+                    problem!("{e}");
                 }
             }
         }
     });
+    app.connect_startup(|_| {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "?".into());
+        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "?".into());
+        journal::info(format!("Wallora {} opened on {desktop} ({session})", update::VERSION));
+    });
+    app.connect_shutdown(|_| journal::info("window closed"));
     app.connect_activate(build);
     app.run()
 }
@@ -633,6 +663,7 @@ fn build(app: &adw::Application) {
     tabs.add(adw::Toggle::builder().name("workshop").label(tr("Workshop")).build());
     tabs.add(adw::Toggle::builder().name("rotation").label(tr("Rotation")).build());
     tabs.add(adw::Toggle::builder().name("hotkeys").label(tr("Raccourcis")).build());
+    tabs.add(adw::Toggle::builder().name("journal").label(tr("Journal")).build());
     let header = adw::HeaderBar::builder().title_widget(&tabs).build();
     header.pack_start(&brand);
     let toggle = gtk::ToggleButton::builder()
@@ -1134,9 +1165,15 @@ fn build(app: &adw::Application) {
         pages.add_named(&rotation, Some("rotation"));
         let (page, rebuild) = hotkeys_page::page(say.clone());
         pages.add_named(&page, Some("hotkeys"));
+        let journal = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10)
+            .margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
+        pages.add_named(&journal, Some("journal"));
         tabs.connect_active_name_notify(move |tabs| {
             if tabs.active_name().as_deref() == Some("rotation") {
                 rotation_page::build(&rotation, say.clone());
+            }
+            if tabs.active_name().as_deref() == Some("journal") {
+                journal_page::build(&journal, say.clone());
             }
             if tabs.active_name().as_deref() == Some("hotkeys") {
                 rebuild();

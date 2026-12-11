@@ -156,6 +156,15 @@ Enabling rotation turns on start at login. The user service keeps running after 
 **Pause** freezes the remaining time. **Previous** and **Next** move through each screen’s history.
 Use **Vertical framing…** on a horizontal wallpaper to save a portrait crop before applying it.
 
+## Journal
+
+The **Journal** tab says what Wallora did and why, one line per event: wallpapers started and
+stopped, rotation and time/app changes, shortcuts, profiles, GNOME extension, updates, errors and
+crashes. Every Wallora program writes there (the window, the rotation timer, the shortcuts). The
+file is `~/.local/state/wallora/journal.log`, kept under 1 MB (the previous part is
+`journal.old.log`); the home folder is written as `~`. The same tab shows the log of the
+wallpaper's player.
+
 ## Tested on
 
 | Desktop | Display server | Player |
