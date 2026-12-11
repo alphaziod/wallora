@@ -125,6 +125,10 @@ Select a screen in the library, then open its display mode and click **Apply**. 
 
 Wallora uses the systemd user manager when available. Otherwise the player and rotation run as detached processes. The usual **Stop** button and `wallora-app --stop` still work. Detached mode needs Linux with pidfd support for safe shutdown and does not automatically restart a crashed player.
 
+## Time and foreground application
+
+On **Rotation**, choose a screen and expand **Time or application**. Select a local time range in whole hours, including ranges across midnight, or an exact executable name or app ID. Choose one wallpaper for a match and another for all other times. **Save rule** starts Wallora at login and suspends the collection timer on this screen. Save **No rule** to resume it. Foreground detection uses GNOME with the extension, niri or native X11. If detection stops responding, the current wallpaper stays in place.
+
 ## Orientation filter
 
 Choose **Portrait** or **Landscape** beside the local search field. Wallora checks the scene or video size in the background, using the preview if needed. Square and unknown sizes appear under **All orientations**. Refresh the library to read changed files.

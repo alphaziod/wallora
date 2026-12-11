@@ -1,6 +1,6 @@
 //! Timed playback runs in one user service, independently of the library window.
 //! Collection settings belong to collections.json. Queues and deadlines survive a login.
-use crate::{autostart, collections, hotkeys, launch};
+use crate::{autostart, collections, hotkeys, launch, switching};
 use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -115,20 +115,21 @@ fn save_clocks(clocks: &Clocks) -> Result<(), String> {
 }
 
 fn enabled(all: &[collections::Collection]) -> bool {
-    all.iter().any(|c| !c.rotation.screens.is_empty())
+    all.iter().any(|c| !c.rotation.screens.is_empty()) || switching::load().is_ok_and(|rules| !rules.is_empty())
 }
 
 fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: bool) -> Result<(), String> {
     let protected = hotkeys::protected_screens();
-    let due = schedules(all, clocks, now, |screen| paused || protected(screen));
-    if due.is_empty() {
+    let rules = switching::load()?;
+    let due = schedules(all, clocks, now, |screen| paused || protected(screen) || rules.contains_key(screen));
+    if paused || (due.is_empty() && rules.is_empty()) {
         return Ok(());
     }
     // Stop must never bring a wallpaper back. Only an explicit start can launch a player.
     let Some(started) = launch::playing() else { return Ok(()) };
     let setups = wallora_desktop::assign::Setups::load();
     let mut pools = BTreeMap::new();
-    let mut picks = Vec::new();
+    let mut picks = switching::changes(&rules, &setups, &started, protected);
     for screen in due {
         let clock = clocks.get_mut(&screen).unwrap();
         let pool = pools.entry(clock.collection.clone()).or_insert_with(|| hotkeys::pool(Some(&clock.collection), false));
@@ -148,7 +149,7 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
     if !picks.is_empty() {
         let _guard = settings_lock()?;
         let protected = hotkeys::protected_screens();
-        if wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
+        if switching::load()? != rules || wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
             *clocks = load_clocks();
             return Ok(());
         }
@@ -199,9 +200,11 @@ pub fn ensure() -> Result<(), String> {
         if launch::active(UNIT) { return Ok(()) }
         return launch::detached::spawn(UNIT, std::process::Command::new(program).arg("--rotation"), &log);
     }
+    let desktop: Vec<_> = ["NIRI_SOCKET", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]
+        .into_iter().filter_map(|k| std::env::var(k).ok().map(|value| format!("{k}={value}"))).collect();
     let status = std::process::Command::new("systemd-run")
         .args(["--user", "--quiet", "--collect", "--unit=wallora-rotation", "--property=Restart=on-failure", "--property=RestartSec=5s", "--property=PartOf=graphical-session.target"])
-        .args(launch::unit_env(&[])).arg(program).arg("--rotation").status().map_err(|e| e.to_string())?;
+        .args(launch::unit_env(&desktop)).arg(program).arg("--rotation").status().map_err(|e| e.to_string())?;
     if status.success() || launch::active(UNIT) { Ok(()) } else { Err(tr("Le service de rotation n’a pas démarré.")) }
 }
 
@@ -253,7 +256,7 @@ mod tests {
                 .args(["--exact", "rotation::tests::timer_and_history_round_trip_in_an_isolated_process"])
                 .env_clear().env("WALLORA_ROTATION_TEST", "1").env("PATH", &root).env("HOME", &root)
                 .env("XDG_CONFIG_HOME", root.join("config")).env("XDG_DATA_HOME", root.join("data"))
-                .env("WALLORA_LIBRARY_DIRS", root.join("library")).status().unwrap();
+                .env("NIRI_SOCKET", root.join("test.sock")).env("WALLORA_LIBRARY_DIRS", root.join("library")).status().unwrap();
             fs::remove_dir_all(root).unwrap();
             assert!(status.success());
             return;
@@ -339,6 +342,50 @@ mod tests {
         assert!(hotkeys::toggle_all(&screens).is_err());
         assert_eq!(wallora_desktop::assign::Setups::load(), before);
         assert!(!hotkeys::presentable_on());
+
+        // Override only DP-2, whatever the current local hour. Pause still wins.
+        let rule = switching::Rule { first: dirs[0].clone(), second: dirs[2].clone(), when: switching::Trigger::Hours { start: 7, end: 20 } };
+        fs::write(config.join("switching.json"), serde_json::to_vec(&serde_json::json!({"DP-2": rule})).unwrap()).unwrap();
+        tick(&mut clocks, &all, 551, true).unwrap();
+        assert_eq!(shown(), dirs[1]);
+        tick(&mut clocks, &all, 552, false).unwrap();
+        assert_ne!(shown(), dirs[1]);
+        assert!(clocks["DP-2"].paused.is_some());
+        assert!(clocks["DP-1"].paused.is_none());
+        let chosen = shown();
+        tick(&mut clocks, &all, 620, false).unwrap();
+        assert_eq!(shown(), chosen);
+        assert_ne!(first(), Some(dirs[1].clone()));
+
+        // The real IPC client sees a test socket only. Then the compositor stops answering.
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::os::unix::net::UnixListener::bind(root.join("test.sock")).unwrap();
+        let server = std::thread::spawn(move || {
+            for name in ["Editor", "Browser"] {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(client.try_clone().unwrap());
+                for (key, value) in [
+                    ("Outputs", serde_json::json!({})),
+                    ("Workspaces", serde_json::json!([{"id":1,"output":"DP-2","is_active":true,"active_window_id":1}])),
+                    ("Windows", serde_json::json!([{"id":1,"workspace_id":1,"is_focused":true,"app_id":name}])),
+                    ("OverviewState", serde_json::json!({"is_open":false})),
+                ] {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim(), format!("{key:?}"));
+                    writeln!(client, "{}", serde_json::json!({"Ok":{(key):value}})).unwrap();
+                }
+            }
+        });
+        let app = switching::Rule { first: dirs[0].clone(), second: dirs[1].clone(), when: switching::Trigger::App("editor".into()) };
+        fs::write(config.join("switching.json"), serde_json::to_vec(&serde_json::json!({"DP-2": app})).unwrap()).unwrap();
+        tick(&mut clocks, &all, 621, false).unwrap();
+        assert_eq!(shown(), dirs[0]);
+        tick(&mut clocks, &all, 622, false).unwrap();
+        assert_eq!(shown(), dirs[1]);
+        server.join().unwrap();
+        tick(&mut clocks, &all, 623, false).unwrap();
+        assert_eq!(shown(), dirs[1]);
     }
 
     #[test]

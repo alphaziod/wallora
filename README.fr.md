@@ -129,6 +129,10 @@ Sélectionne un écran dans la bibliothèque, ouvre son mode d’affichage puis 
 
 Wallora utilise le gestionnaire systemd de l’utilisateur quand il répond. Sinon, le lecteur et la rotation tournent en processus détachés. Le bouton **Arrêter** et `wallora-app --stop` restent disponibles. L’arrêt sécurisé nécessite la prise en charge de pidfd par Linux. Ce mode ne relance pas le lecteur après un plantage.
 
+## Heure et application au premier plan
+
+Dans **Rotation**, choisis un écran puis déplie **Heure ou application**. Indique une plage d’heures locales entières, même à cheval sur minuit, ou le nom exact de l’exécutable ou de l’application. Choisis un fond pour chaque cas. **Enregistrer la règle** active le démarrage avec la session et suspend la minuterie de cet écran. Enregistre **Sans règle** pour la reprendre. La détection utilise GNOME avec l’extension, niri ou X11 natif. Si elle ne répond plus, le fond courant reste affiché.
+
 ## Filtre d’orientation
 
 Choisis **Portrait** ou **Paysage** à côté de la recherche locale. Wallora lit les dimensions de la scène ou de la vidéo en arrière-plan, puis celles de l’aperçu si nécessaire. Les fonds carrés ou de taille inconnue restent visibles dans **Toutes les orientations**. Actualise la bibliothèque pour relire les fichiers modifiés.

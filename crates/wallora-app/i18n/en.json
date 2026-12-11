@@ -724,5 +724,21 @@
   "Centrer": "Center",
   "le redémarrage automatique du lecteur après une panne": "automatic player restart after a crash",
   "le suivi du lecteur par le service utilisateur": "player management by the user service",
-  "{0} manque : Wallora en a besoin pour lancer un fond.": "{0} is missing. Wallora needs it to start a wallpaper."
+  "{0} manque : Wallora en a besoin pour lancer un fond.": "{0} is missing. Wallora needs it to start a wallpaper.",
+  "Indique le nom de l’application.": "Enter the application name.",
+  "Application au premier plan indisponible sur ce bureau.": "This desktop does not report the foreground application.",
+  "Choisis deux heures différentes.": "Choose two different hours.",
+  "Choisis deux fonds disponibles et différents.": "Choose two different available wallpapers.",
+  "Règle d’affichage enregistrée.": "Wallpaper rule saved.",
+  "Heure ou application": "Time or application",
+  "Sans règle": "No rule",
+  "Plage horaire": "Time range",
+  "Application au premier plan": "Foreground application",
+  "De": "From",
+  "à": "to",
+  "Nom de l’application ou exécutable": "Application name or executable",
+  "Fond quand la règle s’applique": "When the rule matches",
+  "Sinon": "Otherwise",
+  "Cette règle suspend la rotation de cet écran et active le démarrage avec la session.": "This rule pauses rotation on this screen and turns on start at login.",
+  "Enregistrer la règle": "Save rule"
 }

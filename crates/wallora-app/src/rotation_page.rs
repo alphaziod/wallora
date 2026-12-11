@@ -41,7 +41,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
     let tracks = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     columns.append(&gtk::ScrolledWindow::builder().hexpand(true).child(&tracks).build());
     let controls = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(305).css_classes(["wallora-panel"]).build();
-    columns.append(&controls);
+    columns.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).min_content_width(310).child(&controls).build());
     let mut names = vec![tr("Fond unique")];
     names.extend(all.iter().map(collections::label));
     let choices = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
@@ -64,6 +64,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
     let apply = gtk::Button::builder().label(tr("Appliquer")).css_classes(["suggested-action", "pill"]).build();
     controls.append(&apply);
     let library = wallora_library::scan();
+    rules_panel(&controls, &targets, &library, say.clone());
     let show = {
         let (all, order, minutes) = (all.clone(), order.clone(), minutes.clone());
         move |choice: &gtk::DropDown| {
@@ -116,4 +117,89 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
 
 fn selected(dropdown: &gtk::DropDown) -> Option<String> {
     Some(dropdown.selected_item()?.downcast::<gtk::StringObject>().ok()?.string().to_string())
+}
+
+/// A rule temporarily takes precedence over the collection on this output.
+fn rules_panel(controls: &gtk::Box, targets: &gtk::DropDown, library: &[wallora_library::Wallpaper], say: crate::hotkeys_page::Say) {
+    use crate::switching::{self, Rule, Trigger};
+    let form = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let expander = gtk::Expander::builder().label(tr("Heure ou application")).child(&form).build();
+    controls.append(&expander);
+    let mode = gtk::DropDown::from_strings(&[&tr("Sans règle"), &tr("Plage horaire"), &tr("Application au premier plan")]);
+    form.append(&mode);
+    let hours = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let start = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+    let end = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+    hours.append(&gtk::Label::new(Some(&tr("De"))));
+    hours.append(&start);
+    hours.append(&gtk::Label::new(Some(&tr("à"))));
+    hours.append(&end);
+    form.append(&hours);
+    let app = gtk::Entry::builder().placeholder_text(tr("Nom de l’application ou exécutable")).build();
+    form.append(&app);
+    let show_mature = crate::settings::Content::load().show_mature;
+    let items: Vec<_> = library.iter().filter(|w| w.kind.supported() && (show_mature || !w.is_mature())).map(|w| (w.title.clone(), w.dir.clone())).collect();
+    let names = items.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+    let first = gtk::DropDown::from_strings(&names);
+    let other = gtk::DropDown::from_strings(&names);
+    let pair = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    for (text, list) in [(tr("Fond quand la règle s’applique"), &first), (tr("Sinon"), &other)] {
+        list.set_enable_search(true);
+        pair.append(&gtk::Label::builder().label(text).xalign(0.0).build());
+        pair.append(list);
+    }
+    form.append(&pair);
+    pair.append(&gtk::Label::builder().label(tr("Cette règle suspend la rotation de cet écran et active le démarrage avec la session.")).wrap(true).max_width_chars(32).xalign(0.0).build());
+    let save = gtk::Button::with_label(&tr("Enregistrer la règle"));
+    form.append(&save);
+    let field = app.clone();
+    mode.connect_selected_notify(move |m| {
+        hours.set_visible(m.selected() == 1);
+        field.set_visible(m.selected() == 2);
+        pair.set_visible(m.selected() != 0);
+    });
+    let items = Rc::new(items);
+    let refresh = {
+        let (mode, first, other, start, end, app, items) = (mode.clone(), first.clone(), other.clone(), start.clone(), end.clone(), app.clone(), items.clone());
+        move |target: &gtk::DropDown| {
+            let rule = selected(target).and_then(|s| switching::load().ok()?.remove(&s));
+            let (index, from, until, name) = match rule.as_ref().map(|r| &r.when) {
+                Some(Trigger::Hours { start, end }) => (1, *start, *end, ""),
+                Some(Trigger::App(name)) => (2, 7, 20, name.as_str()),
+                None => (0, 7, 20, ""),
+            };
+            mode.set_selected(index);
+            mode.notify("selected");
+            app.set_text(name);
+            start.set_value(from.into());
+            end.set_value(until.into());
+            for (list, path) in [(&first, rule.as_ref().map(|r| &r.first)), (&other, rule.as_ref().map(|r| &r.second))] {
+                list.set_selected(items.iter().position(|(_, p)| Some(p) == path).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+            }
+        }
+    };
+    refresh(targets);
+    targets.connect_selected_notify(refresh);
+    let targets = targets.clone();
+    save.connect_clicked(move |b| {
+        let Some(screen) = selected(&targets) else { return };
+        let rule = if mode.selected() == 0 { None } else {
+            let (Some((_, a)), Some((_, z))) = (items.get(first.selected() as usize), items.get(other.selected() as usize)) else {
+                say(tr("Choisis deux fonds disponibles et différents."));
+                return;
+            };
+            let when = if mode.selected() == 1 {
+                Trigger::Hours { start: start.value_as_int() as u8, end: end.value_as_int() as u8 }
+            } else { Trigger::App(app.text().trim().to_owned()) };
+            Some(Rule { first: a.clone(), second: z.clone(), when })
+        };
+        let (b, say) = (b.clone(), say.clone());
+        b.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            if let Ok(Ok(text) | Err(text)) = gio::spawn_blocking(move || switching::configure(screen, rule)).await {
+                say(text);
+            }
+            b.set_sensitive(true);
+        });
+    });
 }

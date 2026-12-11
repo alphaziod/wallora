@@ -25,6 +25,7 @@ mod i18n;
 mod launch;
 mod props;
 mod rotation;
+mod switching;
 mod rotation_page;
 mod report;
 mod screens;

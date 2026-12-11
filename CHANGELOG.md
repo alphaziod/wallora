@@ -16,6 +16,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - The local orientation filter uses cached scene, video or preview dimensions alongside text search.
 - Each screen has Fill, Fit with blurred or coloured margins, Stretch and Center modes.
 - The player and rotation can run without a systemd user manager.
+- A local time range or the foreground application selects between two wallpapers per screen.
 
 ## [0.12a] - 2026-12-10
 

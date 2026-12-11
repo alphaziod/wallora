@@ -18,10 +18,10 @@ your Steam client, and whatever is shared lives on GitHub.
 - The local orientation filter uses cached scene, video or preview dimensions alongside text search.
 - Each screen has Fill, Fit with blurred or coloured margins, Stretch and Center modes.
 - The player and rotation can run without a systemd user manager.
+- A local time range or the foreground application selects between two wallpapers per screen.
 
 ## Next (0.2 – 0.3)
 
-2. **Wallpaper by time of day** (day / night) or by the app in front.
 3. **Profiles** « Work / Game / Night »: wallpapers and settings changed at once, with a shortcut.
 4. **More wallpapers supported**: animated models (MDLV0013), relief in 3D scenes (normal maps),
    Web wallpapers.
