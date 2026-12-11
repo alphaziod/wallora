@@ -56,6 +56,18 @@ struct Sheet {
 }
 
 impl Sheet {
+    /// Move only legacy crops whose wallpaper and screen orientation are known.
+    fn load(path: Option<PathBuf>, last: Option<&Path>, screens: &[Screen]) -> Self {
+        let mut sheet = Self::open(path);
+        let portrait = |connector: &str| screens.iter().find(|s| s.connector == connector).map(|s| s.orientation == Orientation::Portrait);
+        if sheet.trouble.is_none() && sheet.setups.migrate(last.filter(|p| p.is_absolute()), portrait)
+            && let Err(error) = sheet.write()
+        {
+            sheet.trouble = Some(error);
+        }
+        sheet
+    }
+
     /// Reads the setups of the file.
     fn open(path: Option<PathBuf>) -> Self {
         let (setups, trouble) = match &path {
@@ -189,7 +201,7 @@ struct Framing {
 
 /// Builds the bar.
 pub fn bar(hooks: Hooks) -> ScreenBar {
-    let sheet = Sheet::open(screens::setups_path());
+    let sheet = Sheet::load(screens::setups_path(), crate::launch::last().as_deref(), &screens::now());
     let buttons = gtk::Box::builder().css_classes(["linked"]).build();
     let details = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["dim-label", "caption"]).build();
     let framing_button = gtk::Button::builder().label(tr("Cadrer…")).tooltip_text(tr("Choisir la partie du fond que cet écran montre")).visible(false).build();
@@ -736,6 +748,48 @@ mod tests {
     /// A library without any wallpaper.
     fn no_library() -> Vec<(String, PathBuf)> {
         Vec::new()
+    }
+
+    #[test]
+    fn loading_moves_the_vertical_screen_crop_to_the_last_wallpaper_once() {
+        let (path, dir) = setups_file("migration");
+        let last = dir.join("3133545620");
+        let old = serde_json::json!({"screens": {
+            "DP-1": {"wallpaper": "/wallpapers/own", "frame": {"zoom": 2.0}},
+            "DP-2": {"frame": {"x": 0.448, "y": 0.5, "zoom": 1.0}},
+            "DP-9": {"frame": {"x": 0.2}}
+        }});
+        std::fs::write(&path, old.to_string()).unwrap();
+        let screens = two_screens();
+        let sheet = Sheet::load(Some(path.clone()), Some(&last), &screens);
+        let saved = screens::load_setups(&path);
+        assert_eq!(sheet.setups, saved);
+        assert_eq!(saved.remembered(&last, true), Some(Frame { x: 0.448, ..Frame::CENTRED }));
+        assert_eq!(saved.remembered(&last, false), None);
+        assert_eq!(saved.remembered(Path::new("/wallpapers/own"), false).unwrap().zoom, 2.0);
+        assert!(saved.get("DP-2").is_none());
+        assert_eq!(saved.frame("DP-9").x, 0.2);
+        assert_eq!(saved.frame_for("DP-2", Path::new("/wallpapers/other"), true), Frame::CENTRED);
+
+        // A second load, even with a different default, must not rewrite the file.
+        let original = dir.join("original");
+        std::fs::hard_link(&path, &original).unwrap();
+        let again = Sheet::load(Some(path.clone()), Some(&dir), &screens);
+        assert_eq!(again.setups, saved);
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), std::fs::metadata(original).unwrap().ino());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loading_without_a_last_wallpaper_leaves_the_unassigned_crop_intact() {
+        let (path, dir) = setups_file("unknown-default");
+        let old = r#"{"screens":{"DP-2":{"frame":{"x":0.448}}}}"#;
+        std::fs::write(&path, old).unwrap();
+        let sheet = Sheet::load(Some(path.clone()), None, &two_screens());
+        assert_eq!(sheet.setups.frame("DP-2").x, 0.448);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), old);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
