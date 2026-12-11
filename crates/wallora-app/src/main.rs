@@ -447,6 +447,7 @@ struct Inspector {
     tags: gtk::Label,
     folder: gtk::Label,
     apply: gtk::Button,
+    vertical: gtk::Button,
     note: gtk::Label,
     /// "Steam : abonné" and the subscribe / unsubscribe button (Workshop wallpapers only).
     steam: gtk::Box,
@@ -646,6 +647,12 @@ fn build(app: &adw::Application) {
         },
     }));
     content.insert_child_after(&screen_bar.widget, Some(&search_row));
+    {
+        let screen_bar = screen_bar.clone();
+        inspector.vertical.connect_clicked(move |_| {
+            screen_bar.frame_selected_vertical();
+        });
+    }
 
     // --- behaviour ---
     // "12 fonds", "3 / 12 fonds" while searching, then how many mature wallpapers are left out.
@@ -1486,6 +1493,7 @@ fn inspector() -> Inspector {
             .css_classes(["caption", "dim-label"])
             .build(),
         apply: gtk::Button::builder().label(tr("Appliquer")).css_classes(["suggested-action", "pill"]).build(),
+        vertical: gtk::Button::builder().label(tr("Cadrage vertical…")).visible(false).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
         steam: gtk::Box::builder().spacing(8).visible(false).build(),
         steam_state: gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["caption"]).build(),
@@ -1513,6 +1521,7 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
     b.append(&i.meta);
     b.append(&i.tags);
     b.append(&i.apply);
+    b.append(&i.vertical);
     b.append(&i.note);
     i.steam.append(&i.steam_state);
     i.steam.append(&i.steam_button);
@@ -1531,6 +1540,7 @@ fn clear(i: &Inspector) {
         label.set_label("");
     }
     i.apply.set_sensitive(false);
+    i.vertical.set_visible(false);
     i.steam.set_visible(false);
     i.shelf.set_sensitive(false);
     i.fav.set_sensitive(false);
@@ -1556,9 +1566,20 @@ fn show(i: &Inspector, w: &Wallpaper, blur: bool) {
     let ok = w.kind.supported();
     i.shelf.set_sensitive(true);
     i.apply.set_sensitive(ok);
-    let reason = wallora_library::unsupported_reason(w);
-    i.note.set_label(&reason.map(tr).unwrap_or_default());
-    i.note.set_visible(reason.is_some());
+    i.vertical.set_visible(false);
+    i.note.set_visible(false);
+    // Inspect the selected scene or video off the UI thread. A slow result must not
+    // change the actions for a different selection.
+    let (panel, selected) = (i.clone(), w.clone());
+    glib::spawn_future_local(async move {
+        let dir = selected.dir.clone();
+        let Ok((reason, horizontal)) = gio::spawn_blocking(move || wallora_library::inspect(&selected)).await else { return };
+        if panel.folder.text().as_str() == dir.to_string_lossy() {
+            panel.note.set_label(&reason.map(tr).unwrap_or_default());
+            panel.note.set_visible(reason.is_some());
+            panel.vertical.set_visible(horizontal);
+        }
+    });
     props::fill(&i.props, w, blur && w.is_mature());
 }
 

@@ -279,6 +279,13 @@ impl ScreenBar {
         sheet.write()
     }
 
+    /// Prepare a wallpaper for portrait screens without assigning it to one.
+    pub fn frame_selected_vertical(&self) {
+        let Some(folder) = (self.inner.hooks.selected)() else { return };
+        let screen = portrait_screen(&self.inner.state.borrow().screens);
+        self.inner.open_framing(&screen, Some(folder));
+    }
+
     /// Ask once for a portrait crop. « Cadrer… » can change it later.
     pub fn ask_framing(&self, target: Option<&str>, folder: &Path) {
         if self.inner.sheet.borrow().setups.remembered(folder, true).is_some() {
@@ -553,6 +560,14 @@ impl Inner {
             (self.hooks.say)(trf("{0} : cadrage appliqué.", &[&framing.connector]));
         }
     }
+}
+
+/// Without a connected portrait monitor, preview the most common portrait proportions.
+/// Only the relative crop is saved, never this example screen.
+fn portrait_screen(screens: &[Screen]) -> Screen {
+    screens.iter().find(|s| s.orientation == Orientation::Portrait).cloned().unwrap_or_else(|| {
+        Screen::new("9:16", [0.0, 0.0, 1080.0, 1920.0], (1080, 1920), 1.0, 0, false, None)
+    })
 }
 
 /// A screen's button: a small screen with its number, in its own proportions, and its name.
@@ -1094,6 +1109,15 @@ mod tests {
         assert!(moved.contains("gauche"), "{moved}");
         let zoomed = frame_label(Frame { x: 0.5, y: 0.5, zoom: 2.0 });
         assert!(zoomed.contains("×2.0"), "{zoomed}");
+    }
+
+    #[test]
+    fn vertical_preview_uses_a_portrait_screen_or_nine_by_sixteen() {
+        let all = two_screens();
+        assert_eq!(portrait_screen(&all), all[1]);
+        let preview = portrait_screen(&all[..1]);
+        assert_eq!(preview.native, (1080, 1920));
+        assert_eq!(preview.orientation, Orientation::Portrait);
     }
 
     #[test]

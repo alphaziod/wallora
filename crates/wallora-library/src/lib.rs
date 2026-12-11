@@ -738,24 +738,84 @@ mod condition_tests {
 /// Why a wallpaper will not show right yet, if Wallora knows it from its files (`None`: expected to
 /// play). Reads only `project.json` and the package's `scene.json`.
 pub fn unsupported_reason(w: &Wallpaper) -> Option<&'static str> {
+    // Filtering the whole library never needs to probe every video.
+    if w.kind == Kind::Video { None } else { inspect(w).0 }
+}
+
+/// Playback warning and whether the wallpaper is wider than tall. A Workshop thumbnail
+/// may be square even when the scene is not. Read the scene just once for both answers.
+pub fn inspect(w: &Wallpaper) -> (Option<&'static str>, bool) {
     match w.kind {
-        Kind::Web => return Some("Les fonds Web ne sont pas encore pris en charge."),
-        Kind::Application => return Some("Les fonds Application ne sont pas encore pris en charge."),
-        Kind::Unknown => return Some("Type de fond inconnu."),
-        Kind::Video => return None,
+        Kind::Web => return (Some("Les fonds Web ne sont pas encore pris en charge."), false),
+        Kind::Application => return (Some("Les fonds Application ne sont pas encore pris en charge."), false),
+        Kind::Unknown => return (Some("Type de fond inconnu."), false),
+        Kind::Video => return (None, video_is_horizontal(&w.dir).unwrap_or(false)),
         Kind::Scene => {}
     }
-    let scene: serde_json::Value = match wallora_formats::Package::open(w.dir.join("scene.pkg")) {
-        Ok(p) => p.get("scene.json").and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok())?,
-        Err(_) => std::fs::read(w.dir.join("scene.json")).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())?,
-    };
+    let Some(scene) = read_scene(&w.dir) else { return (None, false) };
     let three_d = scene["general"].get("orthogonalprojection").is_none_or(|v| v.is_null())
         || scene["objects"].as_array().is_some_and(|o| o.iter().any(|o| o.get("model").and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty())));
-    three_d.then_some("Scène 3D : pas encore prise en charge, le fond restera noir.")
+    let warning = three_d.then_some("Scène 3D : pas encore prise en charge, le fond restera noir.");
+    let projection = &scene["general"]["orthogonalprojection"];
+    let size = if projection["auto"] == true && projection.get("width").is_none() {
+        // GIF imports centre the first layer at half the scene's width and height.
+        let mut origin = scene["objects"][0]["origin"].as_str().unwrap_or_default().split_whitespace().filter_map(|s| s.parse::<f64>().ok());
+        origin.next().zip(origin.next())
+    } else {
+        projection["width"].as_f64().zip(projection["height"].as_f64())
+    };
+    (warning, !three_d && size.is_some_and(|(w, h)| w > h && h > 0.0))
+}
+
+fn project_file(dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(wallora_formats::paths::safe_join(dir, "project.json")?).ok()?;
+    let project: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()?;
+    Some(project["file"].as_str()?.to_owned())
+}
+
+fn read_scene(dir: &Path) -> Option<serde_json::Value> {
+    use wallora_formats::paths::{is_contained, safe_join};
+    let file = project_file(dir).filter(|f| f.ends_with(".json") && is_contained(f)).unwrap_or_else(|| "scene.json".into());
+    let package = Path::new(&file).with_extension("pkg");
+    let parse = |b: &[u8]| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok();
+    if let Some(pkg) = safe_join(dir, package.to_str()?).and_then(|p| wallora_formats::Package::open(p).ok()) {
+        parse(pkg.get(&file)?)
+    } else {
+        parse(&std::fs::read(safe_join(dir, &file)?).ok()?)
+    }
+}
+
+fn video_is_horizontal(dir: &Path) -> Option<bool> {
+    let video = wallora_formats::paths::safe_join(dir, &project_file(dir)?)?;
+    if !video.is_file() {
+        return None;
+    }
+    let output = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mpeg,mpegts", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", "-i"])
+        .arg(video).output().ok()?;
+    let (width, height) = std::str::from_utf8(&output.stdout).ok()?.trim().split_once('x')?;
+    let (w, h) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
+    Some(output.status.success() && w > h && h > 0)
 }
 
 #[cfg(test)]
 mod support_tests {
+    #[test]
+    fn vertical_framing_uses_the_scene_dimensions_even_without_a_preview() {
+        let dir = std::env::temp_dir().join(format!("wallora-shape-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json"}"#).unwrap();
+        let wallpaper = super::read_wallpaper(&dir, super::Source::Local).unwrap();
+        for (width, height, horizontal) in [(1920, 1080, true), (800, 1200, false), (500, 500, false), (100, 0, false)] {
+            let scene = serde_json::json!({"general":{"orthogonalprojection":{"width":width,"height":height}}});
+            std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+            assert_eq!(super::inspect(&wallpaper), (None, horizontal));
+        }
+        std::fs::write(dir.join("scene.json"), r#"{"general":{"orthogonalprojection":{"auto":true}},"objects":[{"origin":"960 540 0"}]}"#).unwrap();
+        assert_eq!(super::inspect(&wallpaper), (None, true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn three_d_scenes_are_flagged() {
         let dir = super::home().join("Documents/reverse/wallpaper-engine/echantillons");
