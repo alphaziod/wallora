@@ -14,6 +14,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - GNOME pauses a covered screen by default when its top window is maximized.
 - Presentable mode remembers a wallpaper per screen and restores each rotation timer after a global or individual toggle.
 - The local orientation filter uses cached scene, video or preview dimensions alongside text search.
+- Each screen has Fill, Fit with blurred or coloured margins, Stretch and Center modes.
 
 ## [0.12a] - 2026-12-10
 

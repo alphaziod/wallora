@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use wallora_scene::framing::Frame;
+use wallora_scene::framing::{Frame, Layout};
 
 /// What a screen shows, and the part of it that is shown.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,13 +20,14 @@ pub struct Setup {
     pub wallpaper: Option<PathBuf>,
     /// The part of the picture the screen shows.
     pub frame: Frame,
+    pub layout: Layout,
 }
 
 impl Setup {
     /// Whether the setup says anything: a wallpaper of its own, or a framing that is not the
     /// centred one.
     pub fn is_meaningful(&self) -> bool {
-        self.wallpaper.is_some() || !self.frame.is_centred()
+        self.wallpaper.is_some() || !self.frame.is_centred() || self.layout != Layout::default()
     }
 }
 
@@ -99,7 +100,8 @@ impl Setups {
                 .filter(|p| !p.is_empty() && Path::new(p).is_absolute())
                 .map(PathBuf::from);
             let frame = setup.get("frame").and_then(|f| serde_json::from_value::<Frame>(f.clone()).ok()).unwrap_or_default().usable();
-            let entry = Setup { wallpaper, frame };
+            let layout = serde_json::from_value(setup["layout"].clone()).unwrap_or_default();
+            let entry = Setup { wallpaper, frame, layout };
             if entry.is_meaningful() {
                 out.screens.insert(connector.clone(), entry);
             }
@@ -126,6 +128,9 @@ impl Setups {
                 let mut entry = serde_json::Map::new();
                 if let Some(wallpaper) = &setup.wallpaper {
                     entry.insert("wallpaper".into(), serde_json::Value::String(wallpaper.display().to_string()));
+                }
+                if setup.layout != Layout::default() {
+                    entry.insert("layout".into(), serde_json::json!(setup.layout));
                 }
                 if !setup.frame.is_centred() {
                     entry.insert("frame".into(), serde_json::to_value(setup.frame).unwrap_or(serde_json::Value::Null));
@@ -230,6 +235,15 @@ impl Setups {
         self.tidy(connector);
     }
 
+    pub fn layout(&self, connector: &str) -> Layout {
+        self.get(connector).map(|s| s.layout).unwrap_or_default()
+    }
+
+    pub fn set_layout(&mut self, connector: &str, layout: Layout) {
+        self.screens.entry(connector.to_owned()).or_default().layout = layout;
+        self.tidy(connector);
+    }
+
     /// Chooses the part of the picture a screen shows.
     pub fn set_frame(&mut self, connector: &str, frame: Frame) {
         let entry = self.screens.entry(connector.to_string()).or_default();
@@ -257,6 +271,21 @@ impl Setups {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_is_per_screen_and_independent_of_the_wallpaper() {
+        use wallora_scene::framing::{Layout, Mode};
+        let mut setups = Setups::default();
+        let fit = Layout { mode: Mode::Fit, color: Some([10, 20, 30]) };
+        setups.set_layout("DP-1", fit);
+        setups.set_wallpaper("DP-1", Some("/test".into()));
+        setups.set_wallpaper("DP-1", None);
+        let mut again = Setups::from_json(&setups.to_json());
+        assert_eq!(again.layout("DP-1"), fit);
+        assert_eq!(again.layout("DP-2"), Layout::default());
+        again.set_layout("DP-1", Layout::default());
+        assert!(again.is_empty());
+    }
     use serde_json::json;
 
     #[test]

@@ -1940,6 +1940,8 @@ pub struct Renderer<'a> {
     /// The part of the picture the screen shows (moved and zoomed by the user); the centred
     /// largest rectangle until it is set.
     framing: wallora_scene::framing::Frame,
+    layout: wallora_scene::framing::Layout,
+    source_size: (u32, u32),
 }
 
 /// The shadow pass: world-space positions through the light's matrix, linear depth (0..1) written
@@ -1958,7 +1960,7 @@ struct SOut { @builtin(position) pos: vec4<f32>, @location(0) d: f32 };
 ";
 
 const BLIT_WGSL: &str = r"
-struct Crop { rect: vec4<f32> };
+struct Crop { rect: vec4<f32>, ambient: vec4<f32>, color: vec4<f32> };
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var<uniform> crop: Crop;
@@ -1971,13 +1973,32 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     return o;
 }
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> {
-    return vec4<f32>(textureSample(tex, samp, i.uv).rgb, 1.0);
+    if (all(i.uv >= vec2<f32>(0.0)) && all(i.uv <= vec2<f32>(1.0))) {
+        return vec4<f32>(textureSampleLevel(tex, samp, i.uv, 0.0).rgb, 1.0);
+    }
+    if (crop.color.a > 0.0) {
+        return crop.color;
+    }
+    // Sample a centered cover copy only in the bands. A weighted 5x5 kernel
+    // uses the same radius in screen pixels on both axes.
+    let screen = (i.uv - crop.rect.xy) / crop.rect.zw;
+    let uv = crop.ambient.xy + screen * crop.ambient.zw;
+    let dims = vec2<f32>(textureDimensions(tex));
+    let step = 0.035 * min(dims.x, dims.y) / dims;
+    var sum = vec3<f32>(0.0);
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let weight = f32((3 - abs(x)) * (3 - abs(y)));
+            sum += weight * textureSampleLevel(tex, samp, uv + vec2<f32>(f32(x), f32(y)) * step, 0.0).rgb;
+        }
+    }
+    return vec4<f32>(sum / 81.0, 1.0);
 }
 ";
 
 impl<'a> Renderer<'a> {
     pub fn new(gpu: &'a Gpu, assets: Option<&'a Assets>) -> Self {
-        Self { profile: false, frame: Frame::new(gpu, assets), target: None, depth: None, hdr: None, blits: HashMap::new(), framing: wallora_scene::framing::Frame::CENTRED }
+        Self { profile: false, frame: Frame::new(gpu, assets), target: None, depth: None, hdr: None, blits: HashMap::new(), framing: wallora_scene::framing::Frame::CENTRED, layout: Default::default(), source_size: (1, 1) }
     }
 
     pub fn enable_timing(&mut self) {
@@ -1995,7 +2016,29 @@ impl<'a> Renderer<'a> {
 
     /// The cover transform used by both the screen blit and the report.
     pub fn cover(&self, surface: (u32, u32)) -> Option<crate::diagnostics::Cover> {
-        Some(crate::diagnostics::Cover::framed(self.target.as_ref()?.size, surface, self.framing))
+        let target = self.target.as_ref()?;
+        let size = if self.layout.mode == wallora_scene::framing::Mode::Center { self.source_size } else { target.size };
+        Some(crate::diagnostics::Cover::placed(size, surface, self.framing, self.layout.mode))
+    }
+
+    pub fn layout(&self) -> wallora_scene::framing::Layout {
+        self.layout
+    }
+
+    pub fn set_layout(&mut self, layout: wallora_scene::framing::Layout) {
+        self.layout = layout;
+    }
+
+    /// The GNOME fallback still must include the same margins as the live view.
+    pub fn presented_snapshot(&mut self, size: (u32, u32)) -> Option<(Vec<u8>, u32, u32)> {
+        self.target.as_ref()?;
+        let gpu = self.frame.gpu;
+        if size.0 == 0 || size.1 == 0 || size.0.max(size.1) > gpu.max_texture {
+            return None;
+        }
+        let output = gpu.target_as(size.0, size.1, FORMAT);
+        self.present(&output.view, FORMAT, size);
+        Some((gpu.read(&output), size.0, size.1))
     }
 
     /// Chooses the part of the picture the screen shows (see `wallora_scene::framing`).
@@ -2020,11 +2063,11 @@ impl<'a> Renderer<'a> {
         self.frame.audio = uniforms;
     }
 
-    /// Copies the last rendered picture onto `view` (a window's surface), scaled to cover it:
-    /// the picture keeps its proportions and the overflow is cropped, where the framing says.
+    /// Copies the last rendered picture to the surface using its output layout.
     pub fn present(&mut self, view: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32)) {
         let gpu = self.frame.gpu;
         let Some(target) = self.target.as_ref() else { return };
+        let Some(cover) = self.cover(size) else { return };
         let d = &gpu.device;
         let (pipeline, layout) = self.blits.entry(format).or_insert_with(|| {
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()) });
@@ -2049,7 +2092,7 @@ impl<'a> Renderer<'a> {
                     },
                     wgpu::BindGroupLayoutEntry {
                         binding: 2,
-                        visibility: wgpu::ShaderStages::VERTEX,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                         count: None,
                     },
@@ -2074,7 +2117,13 @@ impl<'a> Renderer<'a> {
             });
             (pipeline, layout)
         });
-        let rect = crate::diagnostics::Cover::framed(target.size, size, self.framing).uv;
+        let ambient = crate::diagnostics::Cover::new(target.size, size).uv;
+        let color = match (self.layout.mode, self.layout.color) {
+            (wallora_scene::framing::Mode::Fit, None) => [0.0; 4],
+            (wallora_scene::framing::Mode::Fit, Some([r, g, b])) => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0],
+            _ => [0.0, 0.0, 0.0, 1.0],
+        };
+        let rect = [cover.uv, ambient, color];
         let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&rect), usage: wgpu::BufferUsages::UNIFORM });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2106,6 +2155,7 @@ impl<'a> Renderer<'a> {
 
     pub fn render(&mut self, layers: &Layers, width: u32, height: u32, time: f32) -> (&wgpu::TextureView, &Report) {
         let gpu = self.frame.gpu;
+        self.source_size = (layers.width, layers.height);
         if self.target.as_ref().is_none_or(|t| t.size != (width, height)) {
             // The screen's own picture is always made: nothing could be drawn without it.
             self.target = Some(self.frame.needed_target(width, height, FORMAT));
@@ -2346,6 +2396,27 @@ mod presentation_tests {
 
         let pixels = framed(&mut renderer, Framing { x: 0.5, y: 0.5, zoom: 2.0 });
         assert!(half_red_half_blue(&pixels), "twice as close: the middle, twice as large");
+        assert_eq!(renderer.cover(output.size).unwrap().uv, [0.375, 0.25, 0.25, 0.5]);
+
+        use wallora_scene::framing::{Layout, Mode};
+        renderer.set_layout(Layout { mode: Mode::Fit, color: Some([32, 128, 64]) });
+        let (p, _, _) = renderer.presented_snapshot(output.size).unwrap();
+        assert_eq!(&p[..4], &[32, 128, 64, 255]);
+        assert!(is_red(&p, 205) && is_blue(&p, 215));
+        assert_eq!(renderer.cover(output.size).unwrap().unproject([0.0, 5.0]), [0.0, 0.0]);
+        renderer.set_layout(Layout { mode: Mode::Fit, color: None });
+        let (p, _, _) = renderer.presented_snapshot(output.size).unwrap();
+        assert!(p[red(9)] > 10 && p[blue(9)] > 10, "ambient band mixes the two halves");
+        assert!(is_red(&p, 205) && is_blue(&p, 215));
+        renderer.set_layout(Layout { mode: Mode::Stretch, color: None });
+        assert!(half_red_half_blue(&renderer.presented_snapshot(output.size).unwrap().0));
+        renderer.set_layout(Layout { mode: Mode::Center, color: None });
+        renderer.render(&layers, 80, 40, 0.0);
+        assert_eq!(renderer.cover((80, 40)).unwrap().uv, [-0.5, -0.5, 2.0, 2.0]);
+        let (p, _, _) = renderer.presented_snapshot((80, 40)).unwrap();
+        assert_eq!(&p[..4], &[0, 0, 0, 255]);
+        assert!(is_red(&p, 20 * 80 + 21));
+        renderer.set_layout(Layout::default());
         assert_eq!(renderer.cover(output.size).unwrap().uv, [0.375, 0.25, 0.25, 0.5]);
     }
 }

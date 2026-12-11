@@ -16,6 +16,7 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 - GNOME met par défaut le fond en pause quand la fenêtre agrandie au premier plan couvre l’écran.
 - Le mode présentable garde un fond par écran et reprend chaque minuterie après une bascule globale ou individuelle.
 - Le filtre d’orientation local combine la recherche avec les dimensions des scènes, vidéos ou aperçus mises en cache.
+- Chaque écran propose Remplir, Ajuster avec bandes floutées ou colorées, Étirer et Centrer.
 
 ## Ensuite (0.2 – 0.3)
 

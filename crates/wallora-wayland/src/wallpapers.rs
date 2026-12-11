@@ -77,7 +77,7 @@ mod tests {
 
     /// The setup of a screen: a wallpaper of its own, and a framing.
     fn setup(wallpaper: Option<&str>, frame: Frame) -> Setup {
-        Setup { wallpaper: wallpaper.map(PathBuf::from), frame }
+        Setup { wallpaper: wallpaper.map(PathBuf::from), frame, ..Default::default() }
     }
 
     /// The setups of three screens: one with a wallpaper of its own, one with only a

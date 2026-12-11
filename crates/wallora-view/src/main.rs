@@ -298,8 +298,9 @@ fn seen_size(gnome_ext: bool, window: (u32, u32), screen: Option<(u32, u32)>) ->
 
 /// A point of a window (pixels) as a point of the scene, 0..1 from the top left, through the
 /// cover crop of `Renderer::present` and the part of the picture the screen shows.
-fn cover_point(scene: (u32, u32), window: (u32, u32), frame: Frame, p: [f32; 2]) -> [f32; 2] {
-    Cover::framed(scene, window, frame).unproject(p)
+fn cover_point(scene: (u32, u32), window: (u32, u32), frame: Frame, mode: wallora_scene::framing::Mode, p: [f32; 2]) -> Option<[f32; 2]> {
+    let point = Cover::placed(scene, window, frame, mode).unproject(p);
+    point.iter().all(|v| (0.0..=1.0).contains(v)).then_some(point)
 }
 
 /// The connector each monitor's window is named after, in the monitors' order. The extension
@@ -835,7 +836,7 @@ impl App {
             // The extension gives the pointer in the screen's true pixels, and the window is
             // stretched over the whole screen: the screen is what the point is a part of.
             let seen = seen_size(gnome_ext, (w.config.width, w.config.height), w.gnome.as_ref().map(|s| s.native));
-            *point = Some(cover_point(l.playing[w.playing].wallpaper(wp).size, seen, w.frame, p));
+            *point = cover_point(l.playing[w.playing].wallpaper(wp).size, seen, w.frame, w.renderer.layout().mode, p);
         }
         // The scene and the layers of every wallpaper shown: one set for the screens that
         // show it.
@@ -979,7 +980,14 @@ impl App {
         // Only under GNOME: elsewhere (Openbox, X11 window managers) nothing shows that picture,
         // and no screen can give one (measured under Openbox: « 0 of 2 screens captured »).
         if self.desktop && !l.picture_set && l.wins.iter().any(|w| w.gnome.is_some()) && l.drawn.saturating_sub(l.picture_from) as f32 >= self.max_fps * 2.0 && l.picture_retry.is_none_or(|at| begin >= at) {
-            let shots: Vec<_> = l.wins.iter().filter_map(|w| Some((w.renderer.snapshot()?, w.gnome.clone()?, w.frame))).collect();
+            let shots: Vec<_> = l.wins.iter_mut().filter_map(|w| {
+                let screen = w.gnome.clone()?;
+                if w.renderer.layout().mode == wallora_scene::framing::Mode::Fill {
+                    Some((w.renderer.snapshot()?, screen, w.frame))
+                } else {
+                    Some((w.renderer.presented_snapshot(screen.native)?, screen, Frame::CENTRED))
+                }
+            }).collect();
             match still_decision(shots.len(), l.wins.len(), l.picture_tries) {
                 Still::Write => {
                     l.picture_set = true;
@@ -1415,7 +1423,9 @@ impl App {
                 again = true;
                 println!("wallpaper changed on {}: {}", connector_of(w).unwrap_or("a screen"), wallpaper.title);
             }
-            if w.frame != *frame {
+            let layout = self.setups.layout(connector_of(w).unwrap_or_default());
+            if w.frame != *frame || w.renderer.layout() != layout {
+                w.renderer.set_layout(layout);
                 w.frame = *frame;
                 w.stale = true;
                 again = true;

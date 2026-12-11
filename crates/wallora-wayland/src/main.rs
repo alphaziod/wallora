@@ -289,6 +289,7 @@ impl State {
                 screen.renderer.set_framing(screen.frame);
                 screen.folder = shown.folder.clone();
             }
+            screen.renderer.set_layout(self.setups.layout(&shown.connector));
             if screen.frame != shown.frame {
                 screen.frame = shown.frame;
                 // The framing only changes the rectangle copied at the presentation: the
@@ -322,8 +323,10 @@ impl State {
         let Some(screen) = self.screens.iter().find(|s| s.layer.wl_surface().id().protocol_id() == id) else { return out };
         let Some(wallpaper) = self.wallpapers.get(&screen.folder) else { return out };
         // The point of the scene, through the part of the picture the screen shows.
-        let point = cover_point(wallpaper.scene_size, screen.logical, screen.frame, [x, y]);
-        out.insert(screen.folder.clone(), Some(point));
+        let size = screen.config.as_ref().map_or(screen.logical, |c| (c.width, c.height));
+        let p = [x * size.0 as f32 / screen.logical.0.max(1) as f32, y * size.1 as f32 / screen.logical.1.max(1) as f32];
+        let point = cover_point(wallpaper.scene_size, size, screen.frame, screen.renderer.layout().mode, p);
+        out.insert(screen.folder.clone(), point.iter().all(|v| (0.0..=1.0).contains(v)).then_some(point));
         out
     }
 
@@ -710,8 +713,8 @@ fn values_mtime(id: &str) -> Option<std::time::SystemTime> {
 
 /// A point on a screen (logical pixels) as a point of the scene, 0..1 from the top left, through
 /// the part of the picture the screen shows (the frame the setup asks for).
-fn cover_point(picture: (u32, u32), screen: (u32, u32), frame: Frame, p: [f32; 2]) -> [f32; 2] {
-    Cover::framed(picture, screen, frame).unproject(p)
+fn cover_point(picture: (u32, u32), screen: (u32, u32), frame: Frame, mode: wallora_scene::framing::Mode, p: [f32; 2]) -> [f32; 2] {
+    Cover::placed(picture, screen, frame, mode).unproject(p)
 }
 
 impl LayerShellHandler for State {
@@ -1013,15 +1016,15 @@ mod tests {
         let screen = (1080, 1920);
         // The middle of the screen is the middle of the picture, when the screen shows the
         // middle of the picture.
-        let centred = cover_point(picture, screen, Frame::CENTRED, [540.0, 960.0]);
+        let centred = cover_point(picture, screen, Frame::CENTRED, wallora_scene::framing::Mode::Fill, [540.0, 960.0]);
         assert!((centred[0] - 0.5).abs() < 1e-5 && (centred[1] - 0.5).abs() < 1e-5, "{centred:?}");
         // The screen shows the left of the picture: the same point of the screen is further
         // left in the picture.
-        let left = cover_point(picture, screen, Frame { x: 0.0, y: 0.5, zoom: 1.0 }, [540.0, 960.0]);
+        let left = cover_point(picture, screen, Frame { x: 0.0, y: 0.5, zoom: 1.0 }, wallora_scene::framing::Mode::Fill, [540.0, 960.0]);
         assert!((left[0] - 0.158_203_13).abs() < 1e-5, "{left:?}");
         assert!((left[1] - 0.5).abs() < 1e-5, "{left:?}");
         // The screen shows the right of the picture: the point is further right in it.
-        let right = cover_point(picture, screen, Frame { x: 1.0, y: 0.5, zoom: 1.0 }, [540.0, 960.0]);
+        let right = cover_point(picture, screen, Frame { x: 1.0, y: 0.5, zoom: 1.0 }, wallora_scene::framing::Mode::Fill, [540.0, 960.0]);
         assert!((right[0] - 0.841_796_9).abs() < 1e-5, "{right:?}");
     }
 

@@ -17,8 +17,12 @@ impl Cover {
 
     /// Like `new`, with the part of the picture the screen shows chosen by the user.
     pub fn framed(picture: (u32, u32), (sw, sh): (u32, u32), frame: wallora_scene::framing::Frame) -> Self {
+        Self::placed(picture, (sw, sh), frame, wallora_scene::framing::Mode::Fill)
+    }
+
+    pub fn placed(picture: (u32, u32), (sw, sh): (u32, u32), frame: wallora_scene::framing::Frame, mode: wallora_scene::framing::Mode) -> Self {
         Self {
-            uv: wallora_scene::framing::crop(picture, (sw, sh), frame),
+            uv: mode.rect(picture, (sw, sh), frame),
             surface: [sw.max(1) as f32, sh.max(1) as f32],
         }
     }

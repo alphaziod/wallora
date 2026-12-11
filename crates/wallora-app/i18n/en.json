@@ -720,5 +720,11 @@
   "Basculer": "Toggle",
   "Désactive d’abord le mode présentable sur les écrans concernés.": "Turn off presentable mode on the affected screens first.",
   "Toutes les orientations": "All orientations",
-  "Paysage": "Landscape"
+  "Paysage": "Landscape",
+  "Mode d’affichage de cet écran": "Display mode for this screen",
+  "Bandes floutées": "Blurred margins",
+  "Remplir": "Fill",
+  "Ajuster": "Fit",
+  "Étirer": "Stretch",
+  "Centrer": "Center"
 }

@@ -121,6 +121,10 @@ Si l’extension manque ou doit être mise à jour, ouvre les **Réglages** depu
 
 Par défaut, le fond se met en pause sur l’écran où la fenêtre au premier plan est agrandie et couvre la zone de travail. Une petite fenêtre au-dessus ou la vue d’ensemble relance la lecture. Tes réglages explicites de lecture restent prioritaires.
 
+## Affichage par écran
+
+Sélectionne un écran dans la bibliothèque, ouvre son mode d’affichage puis clique sur **Appliquer**. **Remplir** utilise le cadrage mémorisé. **Ajuster** montre toute l’image avec des bandes floutées ou une couleur au choix. **Étirer** occupe tout l’écran en modifiant les proportions. **Centrer** garde la taille d’origine, avec des marges noires ou une découpe si nécessaire. Changer de mode conserve ton cadrage.
+
 ## Filtre d’orientation
 
 Choisis **Portrait** ou **Paysage** à côté de la recherche locale. Wallora lit les dimensions de la scène ou de la vidéo en arrière-plan, puis celles de l’aperçu si nécessaire. Les fonds carrés ou de taille inconnue restent visibles dans **Toutes les orientations**. Actualise la bibliothèque pour relire les fichiers modifiés.

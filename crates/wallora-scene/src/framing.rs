@@ -1,6 +1,6 @@
 //! Framing: which part of a wallpaper's picture a screen shows.
 //!
-//! A picture is never stretched. The screen shows a rectangle of the picture that has the
+//! In Fill mode a picture is never stretched. The screen shows a rectangle of the picture that has the
 //! screen's own proportions; by default it is the largest such rectangle, centred. A [`Frame`]
 //! moves that rectangle and makes it smaller. It can never leave the picture, never be larger
 //! than the largest rectangle (no bands around the picture) and never change the proportions
@@ -11,6 +11,41 @@
 //! (0..1 of its width and height). `top` is the top edge of the picture.
 
 use serde::{Deserialize, Serialize};
+
+/// Per-output placement. Only Fill consumes the wallpaper's saved crop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub mode: Mode,
+    /// None selects a blurred background for Fit. Center has black margins.
+    pub color: Option<[u8; 3]>,
+}
+
+impl Mode {
+    /// Output corners in image coordinates. Values outside 0..1 are margins.
+    pub fn rect(self, picture: (u32, u32), screen: (u32, u32), frame: Frame) -> [f32; 4] {
+        let (w, h) = match self {
+            Self::Fill => return crop(picture, screen, frame),
+            Self::Stretch => (1.0, 1.0),
+            Self::Fit => {
+                let (x, y) = largest(screen, picture);
+                (1.0 / x, 1.0 / y)
+            }
+            Self::Center => (screen.0.max(1) as f32 / picture.0.max(1) as f32, screen.1.max(1) as f32 / picture.1.max(1) as f32),
+        };
+        [(1.0 - w) * 0.5, (1.0 - h) * 0.5, w, h]
+    }
+}
 
 /// Where the shown rectangle sits in the picture, and how much of the picture it takes.
 ///

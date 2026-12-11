@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use wallora_desktop::assign::{Setup, Setups};
 use wallora_desktop::screens::{Change, Orientation, Screen};
-use wallora_scene::framing::Frame;
+use wallora_scene::framing::{Frame, Layout, Mode};
 
 use crate::framing::FramingView;
 use crate::i18n::{tr, trf};
@@ -179,6 +179,7 @@ struct Inner {
     details: gtk::Label,
     /// Opens the framing of the chosen screen.
     framing_button: gtk::Button,
+    layout_button: gtk::MenuButton,
     /// What the bar needs from the application.
     hooks: Hooks,
     /// What each screen shows, and the file it is written to.
@@ -220,11 +221,14 @@ pub fn bar(hooks: Hooks) -> ScreenBar {
     widget.append(&gtk::Label::builder().label(tr("Écran")).css_classes(["dim-label"]).build());
     widget.append(&buttons);
     widget.append(&details);
+    let layout_button = gtk::MenuButton::builder().tooltip_text(tr("Mode d’affichage de cet écran")).visible(false).build();
+    widget.append(&layout_button);
     widget.append(&framing_button);
     let inner = Rc::new(Inner {
         buttons,
         details,
         framing_button: framing_button.clone(),
+        layout_button,
         hooks,
         sheet: RefCell::new(sheet),
         state: RefCell::new(State { screens: Vec::new(), watcher: None }),
@@ -320,7 +324,8 @@ impl ScreenBar {
             return;
         }
         let screens = self.inner.state.borrow().screens.clone();
-        let asked = screens.into_iter().find(|s| s.orientation == Orientation::Portrait && target.is_none_or(|t| t == s.connector));
+        let asked = screens.into_iter().find(|s| s.orientation == Orientation::Portrait && target.is_none_or(|t| t == s.connector)
+            && self.inner.sheet.borrow().setups.layout(&s.connector).mode == Mode::Fill);
         if let Some(screen) = asked {
             self.inner.open_framing(&screen, Some(folder.to_path_buf()));
         }
@@ -462,7 +467,11 @@ impl Inner {
                 }
                 self.details.set_label(&text);
                 let vertical = screen.orientation == Orientation::Portrait;
-                self.framing_button.set_visible(true);
+                let layout = sheet.setups.layout(&screen.connector);
+                self.layout_button.set_visible(true);
+                self.layout_button.set_label(&mode_label(layout.mode));
+                self.layout_button.set_popover(Some(&self.layout_popover(screen.connector.clone(), layout)));
+                self.framing_button.set_visible(layout.mode == Mode::Fill);
                 if vertical {
                     self.framing_button.add_css_class("suggested-action");
                 } else {
@@ -478,9 +487,54 @@ impl Inner {
                     n => trf("Le fond choisi s'applique aux {0} écrans.", &[&n.to_string()]),
                 };
                 self.details.set_label(&text);
+                self.layout_button.set_visible(false);
                 self.framing_button.set_visible(false);
             }
         }
+    }
+
+    fn layout_popover(self: &Rc<Self>, connector: String, layout: Layout) -> gtk::Popover {
+        let popover = gtk::Popover::new();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let modes = [Mode::Fill, Mode::Fit, Mode::Stretch, Mode::Center];
+        let names = modes.map(mode_label);
+        let choice = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        choice.set_selected(modes.iter().position(|m| *m == layout.mode).unwrap_or_default() as u32);
+        column.append(&choice);
+        let margins = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let blur = gtk::CheckButton::builder().label(tr("Bandes floutées")).active(layout.color.is_none()).build();
+        let color = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(false).build()));
+        let [r, g, b] = layout.color.unwrap_or([0; 3]).map(|v| f32::from(v) / 255.0);
+        color.set_rgba(&gtk::gdk::RGBA::new(r, g, b, 1.0));
+        blur.bind_property("active", &color, "sensitive").invert_boolean().sync_create().build();
+        margins.append(&blur);
+        margins.append(&color);
+        column.append(&margins);
+        margins.set_visible(layout.mode == Mode::Fit);
+        choice.connect_selected_notify(move |c| margins.set_visible(c.selected() == 1));
+        let apply = gtk::Button::builder().label(tr("Appliquer")).css_classes(["suggested-action"]).build();
+        column.append(&apply);
+        let weak = Rc::downgrade(self);
+        apply.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(&mode) = modes.get(choice.selected() as usize) else { return };
+            let rgba = color.rgba();
+            let color = (!blur.is_active()).then(|| [rgba.red(), rgba.green(), rgba.blue()].map(|v| (v * 255.0).round() as u8));
+            let result = crate::rotation::settings_lock().and_then(|_guard| {
+                let mut sheet = inner.sheet.borrow_mut();
+                sheet.merge_changes();
+                let before = sheet.setups.layout(&connector);
+                sheet.setups.set_layout(&connector, Layout { mode, color });
+                sheet.write().inspect_err(|_| sheet.setups.set_layout(&connector, before))
+            });
+            inner.layout_button.popdown();
+            if let Err(e) = result {
+                (inner.hooks.say)(e);
+            }
+            inner.show_details();
+        });
+        popover.set_child(Some(&column));
+        popover
     }
 
     /// The screen « Cadrer… » is for: the chosen one, or the only one.
@@ -593,6 +647,15 @@ impl Inner {
 
 /// Without a connected portrait monitor, preview the most common portrait proportions.
 /// Only the relative crop is saved, never this example screen.
+fn mode_label(mode: Mode) -> String {
+    tr(match mode {
+        Mode::Fill => "Remplir",
+        Mode::Fit => "Ajuster",
+        Mode::Stretch => "Étirer",
+        Mode::Center => "Centrer",
+    })
+}
+
 fn portrait_screen(screens: &[Screen]) -> Screen {
     screens.iter().find(|s| s.orientation == Orientation::Portrait).cloned().unwrap_or_else(|| {
         Screen::new("9:16", [0.0, 0.0, 1080.0, 1920.0], (1080, 1920), 1.0, 0, false, None)
