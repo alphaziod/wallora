@@ -150,7 +150,7 @@ fn tick(clocks: &mut Clocks, all: &[collections::Collection], now: u64, paused: 
     if !picks.is_empty() {
         let _guard = settings_lock()?;
         let protected = hotkeys::protected_screens();
-        if collections::load() != all || switching::load()? != rules || wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
+        if collections::for_rotation() != all || switching::load()? != rules || wallora_desktop::user_paused() || picks.iter().any(|(s, _)| protected(s)) || launch::playing().is_none() {
             *clocks = load_clocks();
             crate::journal::info("change put off: settings, pause or presentable mode changed meanwhile");
             return Ok(());
@@ -179,7 +179,7 @@ pub fn settings_lock() -> Result<std::fs::File, String> {
 pub fn worker() -> Result<(), String> {
     let mut clocks = load_clocks();
     loop {
-        let all = collections::load();
+        let all = collections::for_rotation();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         let paused = wallora_desktop::user_paused();
         let before = clocks.clone();
@@ -197,7 +197,7 @@ pub fn worker() -> Result<(), String> {
 const UNIT: &str = "wallora-rotation";
 
 pub fn ensure() -> Result<(), String> {
-    if !enabled(&collections::load()) || launch::active(UNIT) {
+    if !enabled(&collections::for_rotation()) || launch::active(UNIT) {
         return Ok(());
     }
     let program = autostart::program().ok_or_else(|| tr("Programme Wallora introuvable."))?;
@@ -232,7 +232,7 @@ fn assign(all: &mut [collections::Collection], screen: &str, name: Option<&str>,
 pub fn configure(screen: &str, name: Option<&str>, minutes: u32, order: Order) -> Result<String, String> {
     let result = configure_logged(screen, name, minutes, order);
     match (&result, name) {
-        (Ok(_), Some(name)) => crate::journal::info(format!("{screen}: rotation set to « {name} », every {minutes} min, {order:?}")),
+        (Ok(_), Some(name)) => crate::journal::info(format!("{screen}: rotation set to « {} », every {minutes} min, {order:?}", collections::display_name(name))),
         (Ok(_), None) => crate::journal::info(format!("{screen}: rotation off")),
         (Err(e), _) => crate::journal::error(format!("{screen}: rotation not saved: {e}")),
     }
@@ -240,7 +240,7 @@ pub fn configure(screen: &str, name: Option<&str>, minutes: u32, order: Order) -
 }
 
 fn configure_logged(screen: &str, name: Option<&str>, minutes: u32, order: Order) -> Result<String, String> {
-    let mut all = collections::load();
+    let mut all = collections::for_rotation();
     if let Some(name) = name {
         let pool = hotkeys::pool(Some(name), false)?;
         if launch::playing().is_none() {
@@ -251,10 +251,10 @@ fn configure_logged(screen: &str, name: Option<&str>, minutes: u32, order: Order
         }
     }
     assign(&mut all, screen, name, minutes, order);
-    crate::atomic::write_atomic(&collections::path(), collections::to_text(&all).as_bytes()).map_err(|e| e.to_string())?;
+    collections::save_for_rotation(&all)?;
     ensure()?;
     Ok(match name {
-        Some(name) => trf("{0} · {1} · toutes les {2} min", &[screen, name, &minutes.to_string()]),
+        Some(name) => trf("{0} · {1} · toutes les {2} min", &[screen, &collections::display_name(name), &minutes.to_string()]),
         None => trf("{0} · rotation arrêtée", &[screen]),
     })
 }
@@ -295,7 +295,8 @@ mod tests {
         fs::write(config.join("wallpaper"), dirs[2].to_str().unwrap()).unwrap();
         let mut all = parse(r#"[{"name":"A","ids":["one","two","three"]}]"#);
         assign(&mut all, "DP-2", Some("A"), 1, Order::Forward);
-        collections::save(&all);
+        collections::save_for_rotation(&all).unwrap();
+        all = collections::for_rotation();
         let mut clocks = Clocks::default();
         let shown = || wallora_desktop::assign::Setups::load().wallpaper("DP-2", &dirs[2]).to_owned();
         tick(&mut clocks, &all, 100, false).unwrap();
@@ -334,7 +335,8 @@ mod tests {
         assert_eq!(first(), None);
         assert_eq!(shown(), dirs[0]);
         assign(&mut all, "DP-1", Some("A"), 1, Order::Forward);
-        collections::save(&all);
+        collections::save_for_rotation(&all).unwrap();
+        all = collections::for_rotation();
         tick(&mut clocks, &all, 240, false).unwrap();
         assert_eq!(first(), Some(dirs[0].clone()));
         tick(&mut clocks, &all, 300, false).unwrap();
@@ -343,6 +345,7 @@ mod tests {
         assert_eq!(clocks["DP-2"].paused, Some(240));
         hotkeys::run(Action::PresentableScreen, Some("DP-2"), None).unwrap();
         assert_eq!(shown(), dirs[1]);
+
         tick(&mut clocks, &all, 301, false).unwrap();
         assert_eq!(clocks["DP-2"].due, 351);
         let before = wallora_desktop::assign::Setups::load();
@@ -406,6 +409,21 @@ mod tests {
         assert_eq!(shown(), dirs[1]);
         server.join().unwrap();
         tick(&mut clocks, &all, 623, false).unwrap();
+        assert_eq!(shown(), dirs[1]);
+        // The favourites: the starred wallpapers rotate like a collection, in their own file.
+        fs::write(config.join("switching.json"), "{}").unwrap();
+        fs::write(crate::favorites::path(), r#"["two","three"]"#).unwrap();
+        let pool = hotkeys::pool(Some(collections::FAVORITES), false).unwrap();
+        // Kept sorted by id, so « List » order follows the numbers.
+        assert_eq!(pool, [dirs[2].clone(), dirs[1].clone()]);
+        assign(&mut all, "DP-2", Some(collections::FAVORITES), 1, Order::Forward);
+        collections::save_for_rotation(&all).unwrap();
+        all = collections::for_rotation();
+        assert!(!fs::read_to_string(collections::path()).unwrap().contains(collections::FAVORITES), "the favourites stay out of collections.json");
+        assert_eq!(all.last().unwrap().rotation.screens, ["DP-2"]);
+        tick(&mut clocks, &all, 700, false).unwrap();
+        assert_eq!(shown(), dirs[2]);
+        tick(&mut clocks, &all, 760, false).unwrap();
         assert_eq!(shown(), dirs[1]);
     }
 

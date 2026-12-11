@@ -189,9 +189,9 @@ impl Page {
             row.add_suffix(&toggle);
         }
         if action == Action::RandomCollection {
-            let names: Vec<String> = crate::collections::load().into_iter().map(|c| c.name).collect();
+            let names: Vec<String> = crate::collections::for_rotation().into_iter().map(|c| c.name).collect();
             let mut shown = vec![tr("Choisir une collection")];
-            shown.extend(names.iter().cloned());
+            shown.extend(names.iter().map(|n| crate::collections::display_name(n)));
             let list = gtk::DropDown::from_strings(&shown.iter().map(String::as_str).collect::<Vec<_>>());
             list.set_valign(gtk::Align::Center);
             let chosen = current.as_ref().and_then(|b| b.collection.as_ref()).and_then(|c| names.iter().position(|n| n == c));
@@ -287,9 +287,9 @@ impl Page {
 
     /// The presentable mode's own choice: where its wallpapers come from.
     fn presentable_row(self: &Rc<Self>) -> adw::ComboRow {
-        let names: Vec<String> = crate::collections::load().into_iter().map(|c| c.name).collect();
+        let names: Vec<String> = crate::collections::for_rotation().into_iter().map(|c| c.name).collect();
         let mut shown = vec![tr("Toute la bibliothèque (tout public)")];
-        shown.extend(names.iter().cloned());
+        shown.extend(names.iter().map(|n| crate::collections::display_name(n)));
         let model = gtk::StringList::new(&shown.iter().map(String::as_str).collect::<Vec<_>>());
         let row = adw::ComboRow::builder()
             .title(tr("Fonds du mode présentable"))

@@ -9,7 +9,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
         root.remove(&child);
     }
     let screens = hotkeys::screen_order(&crate::screens::now());
-    let all = Rc::new(collections::load());
+    let all = Rc::new(collections::for_rotation());
     let title = gtk::Label::builder().label(tr("Liste de lecture")).xalign(0.0).css_classes(["title-2"]).build();
     root.append(&title);
     if screens.is_empty() {
@@ -55,8 +55,8 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
         controls.append(&gtk::Label::builder().label(text).xalign(0.0).css_classes(["heading"]).build());
         controls.append(&control);
     }
-    let hint = if all.is_empty() {
-        tr("Crée une collection dans la bibliothèque pour commencer.")
+    let hint = if all.iter().all(|c| c.ids.is_empty()) {
+        tr("Mets une étoile sur des fonds, ou crée une collection dans la bibliothèque, pour commencer.")
     } else {
         tr("L’ordre et la durée sont communs aux écrans de cette collection. Activer la rotation active aussi le démarrage avec la session.")
     };
@@ -73,7 +73,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
             order.set_sensitive(item.is_some());
             minutes.set_sensitive(item.is_some());
             let Some(selected) = item else { return };
-            let list = collections::load();
+            let list = collections::for_rotation();
             let Some(c) = list.iter().find(|c| c.name == selected.name) else { return };
             minutes.set_value(c.rotation.minutes.into());
             order.set_selected(match c.rotation.order { Order::Random => 0, Order::Forward => 1, Order::Reverse => 2 });
@@ -93,7 +93,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
         let choices = choices.clone();
         move |target: &gtk::DropDown| {
             let Some(screen) = selected(target) else { return };
-            let list = collections::load();
+            let list = collections::for_rotation();
             let index = list.iter().position(|c| c.rotation.screens.contains(&screen)).map_or(0, |i| i as u32 + 1);
             if choices.selected() == index { choices.notify("selected"); } else { choices.set_selected(index); }
         }

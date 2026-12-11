@@ -154,6 +154,50 @@ pub fn tail(n: usize) -> Vec<String> {
     lines.split_off(skip)
 }
 
+/// The end of the journal as a report carries it: the wallpapers not reported (`others`: their
+/// journal name and folder id) and the collection names are replaced by `masks`, so that a report
+/// does not list the user's library.
+pub fn for_report(lines: &[String], others: &[(String, String)], collections: &[String], masks: (&str, &str)) -> Vec<String> {
+    let (other, collection) = masks;
+    let mut names: Vec<&(String, String)> = others.iter().collect();
+    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    lines
+        .iter()
+        .map(|line| {
+            let mut line = line.clone();
+            for c in collections {
+                line = line.replace(&format!("« {c} »"), &format!("« {collection} »"));
+            }
+            for (name, _) in &names {
+                line = line.replace(name.as_str(), other);
+            }
+            for (_, id) in &names {
+                line = replace_word(&line, id, other);
+            }
+            line
+        })
+        .collect()
+}
+
+/// `text` with every `word` that stands alone (no letter or digit touching it) replaced; ids
+/// shorter than 4 are left, they would hit screen names and counts.
+fn replace_word(text: &str, word: &str, by: &str) -> String {
+    if word.chars().count() < 4 {
+        return text.to_owned();
+    }
+    let alone = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(word) {
+        let (before, after) = (rest[..at].chars().next_back(), rest[at + word.len()..].chars().next());
+        out.push_str(&rest[..at]);
+        out.push_str(if alone(before) && alone(after) { by } else { word });
+        rest = &rest[at + word.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether a journal line is a warning or an error.
 pub fn is_problem(line: &str) -> bool {
     line.contains("  WARN   ") || line.contains("  ERROR  ")
@@ -192,5 +236,24 @@ mod tests {
         std::fs::write(dir.join("project.json"), r#"{"title":" Ocean "}"#).unwrap();
         assert_eq!(wallpaper(&dir), "Ocean (123)");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_report_names_only_the_wallpapers_it_is_about() {
+        let lines: Vec<String> = [
+            "t  app       INFO   apply Ocean (123456)",
+            "t  rotation  INFO   DP-2 → Night City (777777) (rotation)",
+            "t  command   ERROR  Night City (777777) did not start: ~/Steam/431960/777777/scene.pkg missing",
+            "t  app       INFO   DP-1: rotation set to « Mes secrets », every 5 min, Random",
+            "t  app       INFO   update: 1777777 downloaded; DP-1 and 7777 frames",
+        ].map(String::from).to_vec();
+        let others = [("Night City (777777)".to_owned(), "777777".to_owned()), ("Tiny (7777)".to_owned(), "7777".to_owned())];
+        let out = for_report(&lines, &others, &["Mes secrets".to_owned()], ("[other]", "[collection]"));
+        assert_eq!(out[0], lines[0], "the wallpaper reported keeps its name");
+        assert_eq!(out[1], "t  rotation  INFO   DP-2 → [other] (rotation)");
+        assert_eq!(out[2], "t  command   ERROR  [other] did not start: ~/Steam/431960/[other]/scene.pkg missing");
+        assert_eq!(out[3], "t  app       INFO   DP-1: rotation set to « [collection] », every 5 min, Random");
+        // Only whole ids: a longer number that contains one stays.
+        assert_eq!(out[4], "t  app       INFO   update: 1777777 downloaded; DP-1 and [other] frames");
     }
 }

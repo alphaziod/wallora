@@ -151,6 +151,7 @@ Open **Rotation**, choose a screen and a local collection, set 1 to 1,440 minute
 Each collection shares its interval and play order across screens. **Random** plays each wallpaper once
 before reshuffling and avoids repeating the last one when there is a choice. **List** runs in either direction.
 Choose **Single wallpaper** and apply to stop the timer on that screen.
+**★ Favourites** is offered like a collection: the starred wallpapers rotate, with no collection to make.
 
 Enabling rotation turns on start at login. The user service keeps running after the window closes.
 **Pause** freezes the remaining time. **Previous** and **Next** move through each screen’s history.
@@ -163,7 +164,8 @@ stopped, rotation and time/app changes, shortcuts, profiles, GNOME extension, up
 crashes. Every Wallora program writes there (the window, the rotation timer, the shortcuts). The
 file is `~/.local/state/wallora/journal.log`, kept under 1 MB (the previous part is
 `journal.old.log`); the home folder is written as `~`. The same tab shows the log of the
-wallpaper's player.
+wallpaper's player. A problem report ends with the last 40 lines of the journal, the other
+wallpapers and the collection names hidden.
 
 ## Tested on
 

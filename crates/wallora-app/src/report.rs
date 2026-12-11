@@ -44,6 +44,41 @@ fn copied(button: &gtk::Button, text: &str, label: String) {
 
 const COPY: &str = "Copier le rapport";
 const COPY_NAME: &str = "Copier le nom et le numéro";
+/// How much of Wallora's journal a report ends with.
+const JOURNAL_LINES: usize = 40;
+
+/// The words a report's end of journal is written with, taken on the GTK thread.
+struct JournalWords {
+    heading: String,
+    other: String,
+    collection: String,
+}
+
+impl JournalWords {
+    fn now() -> Self {
+        Self {
+            heading: tr("— Fin du journal de Wallora ({0} lignes ; les autres fonds et les collections sont masqués) —"),
+            other: tr("[autre fond]"),
+            collection: tr("[collection]"),
+        }
+    }
+}
+
+/// The last lines of Wallora's journal, the wallpapers not reported and the collections hidden.
+fn journal_end(reported: &[String], words: &JournalWords) -> String {
+    let lines = crate::journal::tail(JOURNAL_LINES);
+    if lines.is_empty() {
+        return String::new();
+    }
+    let others: Vec<(String, String)> = wallora_library::scan()
+        .into_iter()
+        .filter(|w| !reported.contains(&w.id))
+        .map(|w| (crate::journal::wallpaper(&w.dir), w.id))
+        .collect();
+    let collections: Vec<String> = crate::collections::load().into_iter().map(|c| c.name).collect();
+    let lines = crate::journal::for_report(&lines, &others, &collections, (&words.other, &words.collection));
+    format!("\n\n{}\n{}\n", words.heading.replace("{0}", &lines.len().to_string()), lines.join("\n"))
+}
 
 /// The page, and what fills it. `back` returns to the library.
 pub fn page(back: impl Fn() + 'static) -> (gtk::Widget, Report) {
@@ -74,7 +109,7 @@ pub fn page(back: impl Fn() + 'static) -> (gtk::Widget, Report) {
     column.append(&r.title);
     column.append(
         &gtk::Label::builder()
-            .label(tr("Ce rapport dit où chaque calque est posé sur tes écrans et ce que le moteur a vu (shaders refusés, fichiers manquants, erreurs de scripts). Copie-le dans ton signalement avec ce qui s'affiche mal. Il ne contient ni ton nom, ni celui de la machine, ni ton compte Steam, ni la liste de tes fonds. Relis-le quand même : les noms des fonds et des calques viennent de leurs auteurs."))
+            .label(tr("Ce rapport dit où chaque calque est posé sur tes écrans et ce que le moteur a vu (shaders refusés, fichiers manquants, erreurs de scripts). Copie-le dans ton signalement avec ce qui s'affiche mal. La fin du journal de Wallora est ajoutée en bas. Il ne contient ni ton nom, ni celui de la machine, ni ton compte Steam, ni la liste de tes fonds ou de tes collections. Relis-le quand même : les noms des fonds et des calques viennent de leurs auteurs."))
             .xalign(0.0)
             .wrap(true)
             .build(),
@@ -129,9 +164,17 @@ impl Report {
         args.push("--text".into());
         self.source.set_label(&tr("Préparation du rapport…"));
         let this = self.clone();
+        let reported: Vec<String> = wallpapers.iter().map(|(dir, _)| id(dir)).collect();
+        let words = JournalWords::now();
         glib::spawn_future_local(async move {
             let program = crate::launch::bin("wallora-report");
-            let output = gio::spawn_blocking(move || Command::new(program).args(args).output()).await;
+            let output = gio::spawn_blocking(move || {
+                Command::new(program).args(args).output().map(|mut out| {
+                    out.stdout.extend_from_slice(journal_end(&reported, &words).as_bytes());
+                    out
+                })
+            })
+            .await;
             if this.asked.get() != asked {
                 return;
             }

@@ -155,6 +155,7 @@ Dans **Rotation**, choisis un écran, une collection locale et un délai de 1 à
 Les écrans d’une même collection partagent le délai et l’ordre de lecture. **Aléatoire** joue tous les fonds
 avant de les mélanger à nouveau, sans répéter le dernier si un autre choix existe. **Liste** se lit dans les deux sens.
 Choisis **Fond unique** puis **Appliquer** pour arrêter le minuteur de cet écran.
+**★ Favoris** est proposé comme une collection : les fonds étoilés tournent, sans collection à créer.
 
 La rotation active le démarrage avec la session. Le service utilisateur continue après la fermeture de la fenêtre.
 **Pause** fige le temps restant. **Fond précédent** et **Fond suivant** parcourent l’historique de chaque écran.
@@ -167,7 +168,8 @@ et arrêtés, rotation et changements selon l'heure ou l'appli, raccourcis, prof
 mises à jour, erreurs et plantages. Tous les programmes de Wallora y écrivent (la fenêtre, la
 minuterie de rotation, les raccourcis). Le fichier est `~/.local/state/wallora/journal.log`, gardé
 sous 1 Mo (la partie précédente est `journal.old.log`) ; le dossier personnel y est écrit `~`. Le
-même onglet montre le journal du lecteur du fond.
+même onglet montre le journal du lecteur du fond. Un rapport de problème se termine par les
+40 dernières lignes du journal, les autres fonds et les noms des collections masqués.
 
 ## Testé sur
 

@@ -326,6 +326,10 @@ pub(crate) fn random_index(n: usize) -> usize {
 pub(crate) fn pool(collection: Option<&str>, everyone_only: bool) -> Result<Vec<PathBuf>, String> {
     let all = wallora_library::scan();
     let list: Vec<Wallpaper> = match collection {
+        Some(crate::collections::FAVORITES) => {
+            let c = crate::collections::favorites_collection();
+            crate::collections::members(&c, all)
+        }
         Some(name) => {
             let found = crate::collections::load().into_iter().find(|c| c.name == name);
             let c = found.ok_or_else(|| trf("La collection « {0} » n'existe plus.", &[name]))?;
@@ -337,7 +341,7 @@ pub(crate) fn pool(collection: Option<&str>, everyone_only: bool) -> Result<Vec<
     let out: Vec<PathBuf> = list.into_iter().filter(|w| (mature_ok || !w.is_mature()) && wallora_library::unsupported_reason(w).is_none()).map(|w| w.dir).collect();
     if out.is_empty() {
         return Err(match collection {
-            Some(name) => trf("Aucun fond jouable dans la collection « {0} ».", &[name]),
+            Some(name) => trf("Aucun fond jouable dans la collection « {0} ».", &[&crate::collections::display_name(name)]),
             None => tr("Aucun fond jouable dans la bibliothèque."),
         });
     }

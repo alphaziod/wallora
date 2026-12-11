@@ -41,12 +41,57 @@ pub fn path() -> PathBuf {
     wallora_library::config_dir().join("collections.json")
 }
 
+/// The key the favourites go by where a collection name is expected (rotation, shortcuts,
+/// profiles). No collection of the user's can be called that.
+pub const FAVORITES: &str = "@favorites";
+
+/// Where the favourites' own rotation settings are kept (their wallpapers are the stars).
+pub fn favorites_rotation_path() -> PathBuf {
+    wallora_library::config_dir().join("favorites-rotation.json")
+}
+
+/// The favourites as a collection: the starred wallpapers, and their rotation settings.
+pub fn favorites_collection() -> Collection {
+    let rotation = std::fs::read(favorites_rotation_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    favorites_with(crate::favorites::load().into_iter().collect(), rotation)
+}
+
+fn favorites_with(ids: Vec<String>, mut rotation: crate::rotation::Rotation) -> Collection {
+    rotation.minutes = rotation.minutes.clamp(1, 1440);
+    rotation.screens.retain(|s| !s.is_empty());
+    rotation.screens.sort();
+    rotation.screens.dedup();
+    Collection { name: FAVORITES.to_owned(), ids, rotation }
+}
+
+/// What the rotation picks from: the user's collections, then the favourites. A screen kept
+/// by a collection is not also given to the favourites.
+pub fn for_rotation() -> Vec<Collection> {
+    with_favorites(load(), favorites_collection())
+}
+
+fn with_favorites(mut all: Vec<Collection>, mut favorites: Collection) -> Vec<Collection> {
+    favorites.rotation.screens.retain(|s| !all.iter().any(|c| c.rotation.screens.contains(s)));
+    all.push(favorites);
+    all
+}
+
+/// Writes what `for_rotation` gave: the collections to their file, the favourites' rotation
+/// settings to theirs.
+pub fn save_for_rotation(all: &[Collection]) -> Result<(), String> {
+    let (favorites, own): (Vec<Collection>, Vec<Collection>) = all.iter().cloned().partition(|c| c.name == FAVORITES);
+    crate::atomic::write_atomic(&path(), to_text(&own).as_bytes()).map_err(|e| e.to_string())?;
+    let rotation = favorites.into_iter().next().map(|c| c.rotation).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&rotation).map_err(|e| e.to_string())?;
+    crate::atomic::write_atomic(&favorites_rotation_path(), text.as_bytes()).map_err(|e| e.to_string())
+}
+
 /// The collections in `text`; anything unreadable is left out rather than failing the whole file.
 pub fn parse(text: &str) -> Vec<Collection> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(text) else { return Vec::new() };
     let mut all: Vec<Collection> = Vec::new();
     for entry in list {
-        let Some(name) = entry.get("name").and_then(Value::as_str).map(tidy).filter(|n| !n.is_empty()) else { continue };
+        let Some(name) = entry.get("name").and_then(Value::as_str).map(tidy).filter(|n| !n.is_empty() && !same_name(n, FAVORITES)) else { continue };
         if all.iter().any(|c| same_name(&c.name, &name)) {
             continue;
         }
@@ -105,7 +150,7 @@ pub fn name_for(all: &[Collection], wanted: &str, renaming: Option<&str>) -> Res
     if name.is_empty() {
         return Err(NameError::Empty);
     }
-    if all.iter().any(|c| same_name(&c.name, &name) && renaming.is_none_or(|own| c.name != own)) {
+    if same_name(&name, FAVORITES) || all.iter().any(|c| same_name(&c.name, &name) && renaming.is_none_or(|own| c.name != own)) {
         return Err(NameError::Taken);
     }
     Ok(name)
@@ -152,6 +197,9 @@ pub fn add_all(all: &mut Vec<Collection>, wanted: &str, ids: &[String]) -> Resul
     if name.is_empty() {
         return Err(NameError::Empty);
     }
+    if same_name(&name, FAVORITES) {
+        return Err(NameError::Taken);
+    }
     if let Some(c) = all.iter_mut().find(|c| same_name(&c.name, &name)) {
         let before = c.ids.len();
         for id in ids {
@@ -178,7 +226,12 @@ pub fn members(c: &Collection, available: Vec<Wallpaper>) -> Vec<Wallpaper> {
 
 /// "Nom (3)": the collection in the library menu.
 pub fn label(c: &Collection) -> String {
-    format!("{} ({})", c.name, c.ids.len())
+    format!("{} ({})", display_name(&c.name), c.ids.len())
+}
+
+/// A collection's name as shown: the favourites by their own word.
+pub fn display_name(name: &str) -> String {
+    if name == FAVORITES { format!("★ {}", tr("Favoris")) } else { name.to_owned() }
 }
 
 #[cfg(test)]
@@ -251,5 +304,22 @@ mod tests {
         // Entries without a usable name, repeated names and repeated or odd ids are dropped.
         let damaged = r#"[{"ids": ["1"]}, {"name": " ", "ids": []}, {"name": "A", "ids": ["1", 2, "1", ""]}, {"name": "a", "ids": ["9"]}, {"name": "B"}]"#;
         assert_eq!(parse(damaged), [Collection { rotation: Default::default(), name: "A".into(), ids: ids(&["1"]) }, Collection { rotation: Default::default(), name: "B".into(), ids: vec![] }]);
+    }
+
+    #[test]
+    fn the_favourites_rotate_like_a_collection_without_taking_a_screen_twice() {
+        let mut own = parse(r#"[{"name":"A","ids":["1"],"rotation":{"screens":["DP-1"]}}]"#);
+        let favorites = favorites_with(ids(&["7", "8"]), crate::rotation::Rotation { screens: vec!["DP-2".into(), "DP-1".into()], minutes: 0, ..Default::default() });
+        let all = with_favorites(own.clone(), favorites);
+        let f = all.last().unwrap();
+        assert_eq!((f.name.as_str(), f.ids.clone()), (FAVORITES, ids(&["7", "8"])));
+        assert_eq!(f.rotation.screens, ["DP-2"], "DP-1 stays with collection A");
+        assert_eq!(f.rotation.minutes, 1);
+        assert!(display_name(FAVORITES).contains('★'));
+        assert_eq!(display_name("A"), "A");
+        // Nobody can make a collection that would be taken for the favourites.
+        assert_eq!(create(&mut own, "@Favorites", Vec::new()), Err(NameError::Taken));
+        assert_eq!(add_all(&mut own, "@favorites", &ids(&["1"])).map(|r| r.0), Err(NameError::Taken));
+        assert!(parse(r#"[{"name":"@favorites","ids":["1"]}]"#).is_empty());
     }
 }

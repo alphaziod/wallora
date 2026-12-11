@@ -72,6 +72,10 @@ fn save_logged(action: Action) -> Result<String, String> {
             }
         }
     }
+    let favorites = crate::collections::favorites_collection().rotation;
+    if !favorites.screens.is_empty() {
+        rotations.insert(crate::collections::FAVORITES.to_owned(), favorites);
+    }
     let profile = Profile { wallpaper, screens, playback: playback.clone(), rotations, rules: switching::load()? };
     let bytes = serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?;
     atomic::write_atomic(&path(action), &bytes).map_err(|e| e.to_string())?;
@@ -102,6 +106,10 @@ pub fn restore(action: Action, apply: impl FnOnce(&Path) -> Result<String, Strin
     }
     let mut screens = current("screens.json", serde_json::json!({}))?;
     screens.as_object_mut().ok_or_else(invalid)?.insert("screens".into(), Value::Object(profile.screens));
+    let favorites = match profile.rotations.remove(crate::collections::FAVORITES) {
+        Some(rotation) => rotation,
+        None => rotation::Rotation { screens: Vec::new(), ..crate::collections::favorites_collection().rotation },
+    };
     let mut collections = current("collections.json", serde_json::json!([]))?;
     for entry in collections.as_array_mut().ok_or_else(invalid)? {
         let name = entry["name"].as_str().ok_or_else(invalid)?;
@@ -116,7 +124,7 @@ pub fn restore(action: Action, apply: impl FnOnce(&Path) -> Result<String, Strin
     }
     let base = wallora_library::config_dir();
     let mut files = Vec::new();
-    for (name, value) in [("config.json", config), ("collections.json", collections), ("switching.json", serde_json::json!(profile.rules)), ("screens.json", screens)] {
+    for (name, value) in [("config.json", config), ("collections.json", collections), ("favorites-rotation.json", serde_json::json!(favorites)), ("switching.json", serde_json::json!(profile.rules)), ("screens.json", screens)] {
         let path = base.join(name);
         let before = match fs::read(&path) {
             Ok(b) => Some(b),
