@@ -6,28 +6,10 @@ Where Wallora is heading, step by step. Nothing is promised for a date: the orde
 with your reports. Wallora stays free and runs no server of its own: the Workshop goes through
 your Steam client, and whatever is shared lives on GitHub.
 
-## Done, not released yet
+## Already out
 
-These are in the code and will come with the next version:
-
-- Framing kept per wallpaper and orientation, with a vertical framing for horizontal wallpapers.
-- Automatic change per screen from a collection (shuffled or in order), pause, and a history to
-  go back and forth.
-- A small on-screen message when a shortcut acts.
-- Shortcuts under X11 (Openbox…) taken by Wallora itself; lines to copy for niri and Hyprland.
-- The GNOME extension installed, updated and restored from the app, with a warning when it is
-  missing.
-- Pause under GNOME when the window on top is maximized and covers the wallpaper.
-- Presentable mode, per screen or for all screens at once.
-- Portrait / Landscape filter in the library.
-- Fill, Fit (blurred or coloured bands), Stretch and Center per screen.
-- Starting without systemd.
-- Wallpaper by time of day or by the app in front.
-- Profiles « Work / Game / Night ».
-- More wallpapers supported: animated MDLV0013 models, normal maps in 3D scenes, local Web
-  wallpapers (no network, no sound).
-- A shared [compatibility list](docs/compatibility.md).
-- A journal of what Wallora did and why, in its own tab.
+What each version brought is in the [changelog](CHANGELOG.md). Everything planned up to
+0.14a is released: nothing is waiting in the code.
 
 ## Next
 
