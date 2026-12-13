@@ -172,6 +172,14 @@ fn vec3(l: &Option<Live>, user: &UserValues, default: [f32; 3]) -> [f32; 3] {
     l.as_ref().and_then(|l| l.vec3(user)).unwrap_or(default)
 }
 
+/// The box a puppet's posed mesh covers, layer-centred (`[min x, min y]`, `[max x, max y]`),
+/// never smaller than the layer itself (`hw`, `hh`: its half-size).
+fn mesh_reach(positions: &[[f32; 2]], hw: f32, hh: f32) -> ([f32; 2], [f32; 2]) {
+    positions.iter().filter(|p| p[0].is_finite() && p[1].is_finite()).fold(([-hw, -hh], [hw, hh]), |([x0, y0], [x1, y1]), p| {
+        ([x0.min(p[0]), y0.min(p[1])], [x1.max(p[0]), y1.max(p[1])])
+    })
+}
+
 pub(crate) fn blend_of(pass: &Json) -> Blend {
     match pass.get("blending").and_then(Json::as_str) {
         Some("additive") => Blend::Additive,
@@ -1297,8 +1305,7 @@ impl Layers {
                 let dy = if al.contains("top") { -s[1] / 2.0 } else if al.contains("bottom") { s[1] / 2.0 } else { 0.0 };
                 (s[0], s[1], mul(&m, &[1.0, 0.0, 0.0, 1.0, dx, dy]))
             };
-            let (hw, hh) = (w / 2.0, h / 2.0);
-            let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];
+            let (mut w, mut h, mut m) = (w, h, m);
             let [r, g, b] = vec3(&o.color, user, [1.0; 3]);
             let k = o.brightness.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
             let a = o.alpha.as_ref().and_then(|l| l.f32(user)).unwrap_or(1.0);
@@ -1320,8 +1327,29 @@ impl Layers {
             let puppet = model.get("puppet").and_then(Json::as_str).and_then(|p| {
                 let mdl = cache.model(assets, p)?;
                 let img = &cache.images[image];
-                crate::puppet::pose(&mdl, &o.animationlayers, user, time, [img.uv[2], img.uv[3]]).map(std::sync::Arc::new)
+                crate::puppet::pose(&mdl, &o.animationlayers, user, time, [img.uv[2], img.uv[3]])
             });
+            let layer_effects = effects(o, assets, user, &mut out.skipped);
+            // Without effects the engine draws a puppet's mesh straight into the scene, wherever
+            // its bones take it; here it is first drawn flat into a picture the layer's size
+            // (`Renderer::layer_image`), which would cut what goes past the layer's edges (an arm
+            // of 3764725758 reaching 3.8× its layer's half-width, seen on 2026-12-13). The layer
+            // is widened to the whole mesh. With effects the engine works at the layer's size too.
+            let puppet = puppet.map(|mut mesh| {
+                if layer_effects.is_empty() {
+                    let ([x0, y0], [x1, y1]) = mesh_reach(&mesh.positions, w / 2.0, h / 2.0);
+                    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                    for p in &mut mesh.positions {
+                        p[0] -= cx;
+                        p[1] -= cy;
+                    }
+                    m = mul(&m, &[1.0, 0.0, 0.0, 1.0, cx, cy]);
+                    (w, h) = (x1 - x0, y1 - y0);
+                }
+                std::sync::Arc::new(mesh)
+            });
+            let (hw, hh) = (w / 2.0, h / 2.0);
+            let corners = [apply(&m, -hw, -hh), apply(&m, hw, -hh), apply(&m, hw, hh), apply(&m, -hw, hh)];
             out.quads.push(Quad {
                 name: o.name.clone(),
                 id: o.id,
@@ -1354,7 +1382,7 @@ impl Layers {
                 constants: obj("constantshadervalues"),
                 transform: m,
                 size: [w, h],
-                effects: effects(o, assets, user, &mut out.skipped),
+                effects: layer_effects,
                 sprites: None,
                 puppet,
                 meshes: Vec::new(),
@@ -1395,6 +1423,15 @@ impl Layers {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[test]
+    fn a_puppet_reaches_past_its_layer() {
+        // The arm of 3764725758 swings out of its 125-wide layer: the box follows it.
+        let (lo, hi) = mesh_reach(&[[-10.0, 5.0], [150.0, -240.0], [f32::NAN, 1e9]], 62.5, 229.5);
+        assert_eq!((lo, hi), ([-62.5, -240.0], [150.0, 229.5]));
+        // Inside its layer: the layer's own box.
+        assert_eq!(mesh_reach(&[[0.0, 0.0]], 10.0, 20.0), ([-10.0, -20.0], [10.0, 20.0]));
+    }
 
     /// A decoded picture of `bytes` bytes.
     fn picture(bytes: usize) -> Image {

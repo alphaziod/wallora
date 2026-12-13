@@ -423,6 +423,15 @@ fn pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &'e wgpu::TextureView, clea
     })
 }
 
+/// How a layer is placed in the scene. An opaque puppet (`blending: normal`) is drawn by the
+/// engine as its mesh only, the outline of the part; here the posed mesh is first drawn flat
+/// into a picture the size of the layer, transparent around it (`layer_image`): placed opaque,
+/// that transparent part would hide what is under the layer with a black rectangle (an eye of
+/// 3764725758, seen on 2026-12-13). It is placed with its transparency instead.
+fn placed_blend(q: &Quad) -> Blend {
+    if q.puppet.is_some() && q.blend == Blend::Normal { Blend::Translucent } else { q.blend }
+}
+
 fn blend_state(b: Blend) -> Option<wgpu::BlendState> {
     match b {
         Blend::Normal => None,
@@ -1813,7 +1822,10 @@ impl<'a> Frame<'a> {
             let (mut enc, query) = self.encoder();
             {
                 let mut p = pass(&mut enc, &target.view, Some(wgpu::Color::TRANSPARENT));
-                p.set_pipeline(&self.simple[Blend::Translucent as usize]);
+                // An opaque puppet: its texture is copied as it is inside the mesh (the layer is
+                // then placed with its transparency, see `placed_blend`).
+                let flat = if q.blend == Blend::Normal { Blend::Normal } else { Blend::Translucent };
+                p.set_pipeline(&self.simple[flat as usize]);
                 p.set_bind_group(0, &bg, &[]);
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.draw(0..verts.len() as u32, 0..1);
@@ -1866,7 +1878,7 @@ impl<'a> Frame<'a> {
             // The engine's `passthrough` and `composelayer` shaders never read `g_Color`: the layer's
             // colour changes nothing (2370927443: two grey separators darkened the whole scene by half).
             let color = [1.0, 1.0, 1.0, q.color[3]];
-            self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, color, q.blend, false);
+            self.simple(&mut enc, &t.view, [0.0, 0.0, 1.0, 1.0], &target.view, clip, color, placed_blend(q), false);
             self.submit(enc, query);
             self.report.material_draws += 1;
             return;
@@ -1923,11 +1935,12 @@ impl<'a> Frame<'a> {
             textures.insert(4, copy.bound());
             _scene_copy = copy;
         }
-        if self.material(&mut enc, &target.view, false, shader, &q.combos, q.blend, &q.constants, &textures, engine, &verts, FORMAT, None) {
+        let blend = placed_blend(q);
+        if self.material(&mut enc, &target.view, false, shader, &q.combos, blend, &q.constants, &textures, engine, &verts, FORMAT, None) {
             self.report.material_draws += 1;
         } else {
             let clip = q.corners.map(|[x, y]| [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0]);
-            self.simple(&mut enc, &src.view, uv, &target.view, clip, color, q.blend, false);
+            self.simple(&mut enc, &src.view, uv, &target.view, clip, color, blend, false);
             self.report.fallback_draws += 1;
         }
         self.submit(enc, query);
