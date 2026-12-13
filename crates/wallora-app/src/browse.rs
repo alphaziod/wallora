@@ -63,7 +63,6 @@ struct State {
     items: Vec<(WorkshopItem, Option<String>)>,
     selected: Option<usize>,
     subscribed: HashSet<String>,
-    present: HashSet<String>,
     /// Mature wallpapers are left out of the list, or listed with a blurred preview.
     hide_mature: bool,
     blur_mature: bool,
@@ -378,8 +377,10 @@ fn forget_old_previews() {
     }
 }
 
-fn ids_on_disk() -> HashSet<String> {
-    wallora_library::scan().into_iter().map(|w| w.id).collect()
+/// Whether the wallpaper `id` is on the disk, in any library folder. Read on the disk each time:
+/// a list made once kept « Déjà sur ce disque » for wallpapers deleted since (2026-12-13).
+fn on_disk(id: &str) -> bool {
+    !id.is_empty() && wallora_library::folders().iter().any(|(root, _)| root.join(id).join("project.json").is_file())
 }
 
 /// The Workshop page. Steam is asked for the first page only once the page is shown.
@@ -392,7 +393,6 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         items: Vec::new(),
         selected: None,
         subscribed: workshop::subscriptions(),
-        present: ids_on_disk(),
         hide_mature: !content.show_mature,
         blur_mature: content.show_mature && content.blur_mature,
         request: 0,
@@ -707,17 +707,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                     badge.show(downloads::progress(id).as_ref());
                 }
             });
-            let came = downloads::items().is_empty();
-            if came {
-                state.borrow_mut().present = ids_on_disk();
-            }
             show_fetch(&w2, &state.borrow());
-        });
-    }
-    {
-        let state = state.clone();
-        downloads::on_arrival(move |id| {
-            state.borrow_mut().present.insert(id.to_owned());
         });
     }
     {
@@ -732,6 +722,12 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         // The collections: one line each, and the one that creates a collection.
         let (w2, state, hooks) = (w.clone(), state.clone(), hooks.clone());
         popover.connect_show(move |popover| fill_shelf(&w2, popover, &state, &hooks));
+    }
+    {
+        // Back on the page: what is on the disk may have changed (a wallpaper deleted from the
+        // library), the panel says it again.
+        let (w2, state) = (w.clone(), state.clone());
+        w.root.connect_map(move |_| show_picked(&w2, &state.borrow()));
     }
     {
         // The first page is asked for when the page is first shown, not when the application starts.
@@ -946,7 +942,7 @@ fn show_picked(w: &Widgets, s: &State) {
     w.title.set_label(&item.title);
     w.tags.set_label(&item.tags.iter().map(|t| tr(filters::label(t).unwrap_or(t))).collect::<Vec<_>>().join(" · "));
     // The download folder is looked at again: a download may have ended since the window opened.
-    let here = s.present.contains(&item.id) || wallora_library::wallora_workshop_dir().join(&item.id).is_dir();
+    let here = on_disk(&item.id);
     let subscribed = s.subscribed.contains(&item.id);
     w.place.set_label(&match (here, subscribed) {
         (true, true) => tr("Déjà sur ce disque · abonné"),
@@ -965,7 +961,7 @@ fn show_picked(w: &Widgets, s: &State) {
 /// The download part of the panel for the wallpaper picked.
 fn show_fetch(w: &Widgets, s: &State) {
     let Some((item, _)) = s.selected.and_then(|i| s.items.get(i)) else { return };
-    let here = s.present.contains(&item.id) || wallora_library::wallora_workshop_dir().join(&item.id).is_dir();
+    let here = on_disk(&item.id);
     let progress = downloads::progress(&item.id);
     let going = progress.as_ref().is_some_and(|p| !matches!(p, Progress::Failed(_)));
     w.download.set_visible(!here && !going);
@@ -998,7 +994,7 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
     }
     let Some(item) = picked(&state.borrow()) else { return };
     let all = collections::load();
-    let here = state.borrow().present.contains(&item.id);
+    let here = on_disk(&item.id);
     let filed = move |name: &str| if here { trf("Rangé dans « {0} ».", &[name]) } else { trf("Rangé dans « {0} » : il y apparaîtra une fois téléchargé.", &[name]) };
     for c in &all {
         let line = crate::menu_line(&if c.ids.contains(&item.id) { format!("{} ✓", c.name) } else { c.name.clone() });

@@ -12,6 +12,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - A wallpaper the Steam client downloads without a subscription is moved into Wallora's folder: Steam keeps no copy of it (it used to stay twice on the disk). Subscribed wallpapers stay in Steam's folder.
 
 ### Fixed
+- The Workshop page no longer says « Déjà sur ce disque » for a wallpaper deleted since the page was opened: it looks at the disk each time.
 - Animated parts (puppets) drawn with opaque blending no longer show a black rectangle around them (an eye of 3764725758 had a black box over the face): they are placed with their transparency, as Wallpaper Engine draws only their mesh.
 - Soft edges of animated parts (puppets) are no longer darkened: their transparency was applied twice, which drew a dark line along them (the elbow of 3764725758).
 - Animated parts that move past their layer's edges are no longer cut (an arm of 3764725758 stopped in a straight line): a puppet without effects is drawn over the whole area its mesh reaches.
