@@ -4,6 +4,10 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Changed
+
+- Workshop previews are shown whole and sharper: square cards instead of cropped ones, previews fetched at 512 pixels instead of 384, and the details panel loads a 1024-pixel version of the picked wallpaper (Steam never enlarges: most previews are 860 to 900 pixels; animated GIF previews stay the size their author made them). Previews kept at the old size are removed and fetched again.
+
 ## [0.14a] - 2026-12-11
 
 ### Fixed

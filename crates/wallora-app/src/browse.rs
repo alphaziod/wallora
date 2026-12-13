@@ -26,6 +26,20 @@ use wallora_library::steam::{self as workshop, WorkshopItem, WorkshopPage};
 const PREVIEW_START: u64 = 128 * 1024;
 /// A still preview (never a GIF) larger than `PREVIEW_START` is fetched whole, up to this size.
 const PREVIEW_MAX: u64 = 2 * 1024 * 1024;
+/// Longest side asked of Steam for a card: twice its width, for scaled screens. Steam scales
+/// still pictures only; a GIF comes as the author made it (160 to 256 pixels for most).
+const CARD_SIDE: u32 = 512;
+/// Longest side asked for the details panel, fetched when a wallpaper is picked. Steam never
+/// enlarges: most still previews are 860 to 900 pixels.
+const PANEL_SIDE: u32 = 1024;
+/// A card's preview is square, like nearly every Workshop preview, and shown whole.
+const CARD_PICTURE: i32 = crate::CARD_W;
+
+thread_local! {
+    /// Counts the wallpapers shown in the details panel: a preview that arrives for an older
+    /// pick is dropped.
+    static PANEL_TURN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// Called when subscriptions or collections changed, with the ids subscribed to just now.
 pub type Changed = Rc<dyn Fn(&[String])>;
@@ -188,19 +202,20 @@ fn fetch_bytes(agent: &ureq::Agent, url: &str, range: Option<&str>) -> Option<An
     None
 }
 
-/// The preview picture of `id`, fetched once from `url` then read from the cache folder.
-/// Only the start of an animated preview is fetched. Blocking: call it off the main thread.
-fn fetch_preview(id: &str, url: &str) -> Option<PathBuf> {
+/// The preview picture of `id` at most `side` pixels on its longest side, fetched once from
+/// `url` then read from the cache folder (`<id>.<side>`). Only the start of an animated preview
+/// is fetched. Blocking: call it off the main thread.
+fn fetch_preview(id: &str, url: &str, side: u32) -> Option<PathBuf> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let path = preview_dir().join(id);
+    let path = preview_dir().join(format!("{id}.{side}"));
     if path.metadata().is_ok_and(|m| m.len() > 0) {
         return Some(path);
     }
     let url = workshop::preview_address(url)?;
-    // Steam's picture servers scale still pictures on request: a card needs a small one.
-    let small = format!("{url}{}imw=384&imh=384&ima=fit&impolicy=Letterbox&letterbox=false", if url.contains('?') { '&' } else { '?' });
+    // Steam's picture servers scale still pictures on request, the proportions kept.
+    let small = format!("{url}{}imw={side}&imh={side}&ima=fit&impolicy=Letterbox&letterbox=false", if url.contains('?') { '&' } else { '?' });
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     // The redirects are followed by hand, so that each destination is checked before the
     // request is made there: ureq's own would send it to any host the answer names.
@@ -239,17 +254,74 @@ fn preview_texture(path: &std::path::Path, blur: bool) -> Option<gdk::Texture> {
     if blur { crate::blurred(&texture) } else { Some(texture) }
 }
 
-/// Shows the preview of `id` in `picture` once it is there.
+/// Whether the file at `path` is a GIF: Steam does not scale those, a larger one is the same.
+fn is_gif(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"GIF8"
+}
+
+/// Shows the card-sized preview of `id` in `picture` once it is there.
 fn show_preview(picture: &gtk::Picture, id: &str, url: Option<&str>, blur: bool) {
     picture.set_paintable(None::<&gdk::Paintable>);
     let Some(url) = url else { return };
     let (weak, id, url) = (picture.downgrade(), id.to_owned(), url.to_owned());
     glib::spawn_future_local(async move {
-        let texture = gio::spawn_blocking(move || fetch_preview(&id, &url).and_then(|path| preview_texture(&path, blur))).await.ok().flatten();
+        let texture = gio::spawn_blocking(move || fetch_preview(&id, &url, CARD_SIDE).and_then(|path| preview_texture(&path, blur))).await.ok().flatten();
         if let (Some(picture), Some(texture)) = (weak.upgrade(), texture) {
             picture.set_paintable(Some(&texture));
         }
     });
+}
+
+/// Shows the preview of `id` in the details panel: the card's one at once (already fetched
+/// for the grid), then the large one when it has come.
+fn show_panel_preview(picture: &gtk::Picture, id: &str, url: Option<&str>, blur: bool) {
+    let turn = PANEL_TURN.with(|t| {
+        t.set(t.get() + 1);
+        t.get()
+    });
+    picture.set_paintable(None::<&gdk::Paintable>);
+    let Some(url) = url else { return };
+    let (weak, id, url) = (picture.downgrade(), id.to_owned(), url.to_owned());
+    let current = move || PANEL_TURN.with(|t| t.get()) == turn;
+    glib::spawn_future_local(async move {
+        let (small_id, small_url) = (id.clone(), url.clone());
+        let small = gio::spawn_blocking(move || {
+            let path = fetch_preview(&small_id, &small_url, CARD_SIDE)?;
+            Some((is_gif(&path), preview_texture(&path, blur)?))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((gif, texture)) = small else { return };
+        match weak.upgrade() {
+            Some(picture) if current() => picture.set_paintable(Some(&texture)),
+            _ => return,
+        }
+        if gif {
+            return;
+        }
+        let large = gio::spawn_blocking(move || fetch_preview(&id, &url, PANEL_SIDE).and_then(|path| preview_texture(&path, blur))).await.ok().flatten();
+        if let (Some(picture), Some(texture)) = (weak.upgrade(), large) {
+            if current() {
+                picture.set_paintable(Some(&texture));
+            }
+        }
+    });
+}
+
+/// Removes the previews kept before they were named after their size (`<id>` alone, 384
+/// pixels): they are fetched again, sharper, when needed.
+fn forget_old_previews() {
+    let Ok(entries) = std::fs::read_dir(preview_dir()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let old = name.to_str().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if old && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn ids_on_disk() -> HashSet<String> {
@@ -259,6 +331,7 @@ fn ids_on_disk() -> HashSet<String> {
 /// The Workshop page. Steam is asked for the first page only once the page is shown.
 pub fn page(hooks: Hooks) -> gtk::Widget {
     let content = settings::Content::load();
+    let _ = gio::spawn_blocking(forget_old_previews);
     let state = Rc::new(RefCell::new(State {
         page: 1,
         pages: 1,
@@ -325,7 +398,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         next: gtk::Button::builder().label(tr("Page suivante")).build(),
         page: gtk::Label::builder().css_classes(["dim-label"]).build(),
         side: adw::OverlaySplitView::builder().sidebar_position(gtk::PackType::End).min_sidebar_width(320.0).max_sidebar_width(400.0).show_sidebar(false).build(),
-        picture: gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).height_request(200).css_classes(["wallora-inspector-thumb"]).overflow(gtk::Overflow::Hidden).build(),
+        picture: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).height_request(320).css_classes(["wallora-inspector-thumb"]).overflow(gtk::Overflow::Hidden).build(),
         title: gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).css_classes(["title-3"]).build(),
         tags: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption"]).build(),
         place: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build(),
@@ -727,9 +800,10 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
     }
 }
 
-/// A wallpaper of the Workshop in the grid: the same card as in the library.
+/// A wallpaper of the Workshop in the grid: the library's card, with a square preview shown
+/// whole (Workshop previews are square; the library's card would cut off their top and bottom).
 fn card(item: &WorkshopItem, preview: Option<&str>, blur: bool) -> gtk::Widget {
-    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).width_request(crate::CARD_W).height_request(crate::CARD_H).css_classes(["wallora-thumb"]).overflow(gtk::Overflow::Hidden).build();
+    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).width_request(crate::CARD_W).height_request(CARD_PICTURE).css_classes(["wallora-thumb"]).overflow(gtk::Overflow::Hidden).build();
     show_preview(&picture, &item.id, preview, blur);
     let title = gtk::Label::builder().label(&item.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["wallora-card-title"]).tooltip_text(&item.title).build();
     let tags = gtk::Label::builder().label(tag_line(item)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["dim-label", "caption"]).build();
@@ -749,7 +823,7 @@ fn show_picked(w: &Widgets, s: &State) {
         return;
     };
     w.side.set_show_sidebar(true);
-    show_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
+    show_panel_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
     w.title.set_label(&item.title);
     w.tags.set_label(&item.tags.iter().map(|t| tr(filters::label(t).unwrap_or(t))).collect::<Vec<_>>().join(" · "));
     // The download folder is looked at again: a download may have ended since the window opened.
@@ -898,8 +972,8 @@ mod tests {
     #[test]
     fn previews_are_kept_by_number_only() {
         // No request is sent for something that is not a Workshop number or not a Steam picture.
-        assert_eq!(fetch_preview("../../etc", "https://images.steamusercontent.com/ugc/1/A/"), None);
-        assert_eq!(fetch_preview("", "https://images.steamusercontent.com/ugc/1/A/"), None);
-        assert_eq!(fetch_preview("999999999999999999", "https://example.org/a.jpg"), None);
+        assert_eq!(fetch_preview("../../etc", "https://images.steamusercontent.com/ugc/1/A/", CARD_SIDE), None);
+        assert_eq!(fetch_preview("", "https://images.steamusercontent.com/ugc/1/A/", CARD_SIDE), None);
+        assert_eq!(fetch_preview("999999999999999999", "https://example.org/a.jpg", CARD_SIDE), None);
     }
 }
