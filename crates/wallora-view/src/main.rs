@@ -1385,8 +1385,9 @@ impl ApplicationHandler for App {
         // Next frame at the wanted rate (lower while a game shows fullscreen).
         let game = self.live.as_ref().and_then(|l| l.playback.as_ref()).is_some_and(|p| p.game_shown());
         let mut fps = wallora_desktop::game_rate(self.max_fps, game).max(1.0);
-        // A cursor effect follows the cursor at the screen's rate while it moves.
-        if !game && let Some(hz) = self.screen_hz && let Some(l) = self.live.as_ref() && cursor_effect_moving(l.pointer_moved, l.wins.iter().any(|w| w.renderer.reads_pointer()), Instant::now()) {
+        // A cursor effect follows the cursor at the screen's rate while it moves (on a screen
+        // that is drawn: a paused one, under a game or a window, stays at rest).
+        if !game && let Some(hz) = self.screen_hz && let Some(l) = self.live.as_ref() && cursor_effect_moving(l.pointer_moved, l.wins.iter().enumerate().any(|(i, w)| w.renderer.reads_pointer() && !l.playback.as_ref().is_some_and(|p| p.paused(i))), Instant::now()) {
             fps = fps.max(wallora_desktop::settings::frame_rate(hz, Some(hz)));
         }
         let next = last + Duration::from_secs_f32(1.0 / fps);

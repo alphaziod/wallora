@@ -4,6 +4,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.15a] - 2026-12-13
+
 ### Added
 - « Rayon de l'X-ray » in the settings of a wallpaper with the X-ray effect: makes the circle that shows the other picture under the cursor bigger or smaller (1 = the author's own).
 
@@ -13,7 +15,6 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - The cursor is given to shaders the right way up (0 at the top, as Wallpaper Engine gives it): the X-ray effect now shows under the cursor instead of mirrored vertically, and so do cursor ripples and eyes that follow the cursor.
 
 ### Changed
-
 - « Télécharger » works as in Wallpaper Engine: no window any more. The wallpaper is in the library from the click on, its card filling up (percentage, megabytes done and in all), and the Workshop card and details panel show the same progress. Steam's password or Steam Guard code is asked in the details panel. A download goes on when the tab changes or the subscriptions window closes (closing that window used to stop it), can be cancelled or tried again from its card, and is written in the journal. « S'abonner » is unchanged.
 - When the Steam client runs, it downloads the wallpaper itself, as with Wallpaper Engine (with its progress on the card), so Steam is no longer logged out by a download. A wallpaper not subscribed to is copied into Wallora's folder. steamcmd is only used when Steam is closed or offline.
 - When Steam is offline, « S'abonner » says so in French and how to fix it (Steam menu → Go Online) instead of Steam's English error. steamcmd logs in with the same account and Steam logs its client out (« Session Replaced »); the details panel now says it while a download runs.
