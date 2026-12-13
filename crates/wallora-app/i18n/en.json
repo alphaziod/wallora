@@ -815,5 +815,7 @@
   "Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les interrupteurs éteints : ces fonds sont listés comme les autres.": "Wallpapers their author rated “Questionable” or “Mature” on the Workshop. With the switches off, they are listed like the others.",
   "Masquer le contenu sensible": "Hide questionable content",
   "Tout public seulement : le contenu sensible et mature est masqué (Réglages → Bibliothèque).": "Everyone only: questionable and mature content is hidden (Settings → Library).",
-  "Contenu sensible ou mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu sensible » ou « Masquer le contenu mature ».": "Questionable or mature content hidden. To see it: Settings → Library, turn off “Hide questionable content” or “Hide mature content”."
+  "Contenu sensible ou mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu sensible » ou « Masquer le contenu mature ».": "Questionable or mature content hidden. To see it: Settings → Library, turn off “Hide questionable content” or “Hide mature content”.",
+  "Wallora {0} sur GitHub": "Wallora {0} on GitHub",
+  "Wallora {0} est disponible. Cette copie de Wallora n'est pas l'AppImage : elle ne peut pas se mettre à jour toute seule. Clic : ouvrir la page de téléchargement.": "Wallora {0} is available. This copy of Wallora is not the AppImage: it cannot update itself. Click: open the download page."
 }

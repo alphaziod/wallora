@@ -47,7 +47,10 @@ impl Button {
         let (ready, label, tip, sensitive) = match &face {
             Face::Idle(why) => (false, String::new(), why.clone(), true),
             Face::Checking => (false, String::new(), tr("Recherche d'une mise à jour…"), false),
-            Face::Available(r) => (true, trf("Mettre à jour {0}", &[&r.version]), trf("Wallora {0} est disponible ({1}). Les nouveautés : Réglages › Mises à jour.", &[&r.version, &glib::format_size(r.size)]), true),
+            Face::Available(r) if update::appimage().is_some() => (true, trf("Mettre à jour {0}", &[&r.version]), trf("Wallora {0} est disponible ({1}). Les nouveautés : Réglages › Mises à jour.", &[&r.version, &glib::format_size(r.size)]), true),
+            // Not started from the AppImage (built from the sources, a package): there is no file
+            // Wallora could replace, the button says it opens the releases page.
+            Face::Available(r) => (true, trf("Wallora {0} sur GitHub", &[&r.version]), trf("Wallora {0} est disponible. Cette copie de Wallora n'est pas l'AppImage : elle ne peut pas se mettre à jour toute seule. Clic : ouvrir la page de téléchargement.", &[&r.version]), true),
             Face::Downloading(pct) => (true, trf("Téléchargement {0} %", &[&pct.to_string()]), tr("Téléchargement de la nouvelle version…"), false),
             Face::Installed(v) => (true, tr("Redémarrer"), trf("{0} est installée : redémarrer Wallora pour l'utiliser.", &[v]), true),
         };
