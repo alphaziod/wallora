@@ -6,6 +6,10 @@
 //! wallora-steam unsubscribe <id>…    ok <id>  |  fail <id> <reason>
 //! wallora-steam details <id>…        item <id> <kind> <children> <tags> <title>      (tab-separated)
 //! wallora-steam collection <id>      collection <id> <title>, then one "item …" line per wallpaper in it
+//! wallora-steam download <id>…       by the Steam client itself, one at a time, as they go:
+//!                                    progress <id> <bytes done> <bytes in all>
+//!                                    installed <id> <folder>  |  fail <id> <reason>
+//!                                    offline  (the client is not logged on to Steam: nothing tried)
 //! wallora-steam browse <sort> <page> [text=…] [tag=…]… [not=…]… [days=N]
 //!                                    total <n>, then per wallpaper an "item …" line and "preview <id> <url>"
 //!                                    sort: trend | recent | subscribed | updated | votes ; pages start at 1
@@ -34,6 +38,10 @@ const NO_STEAM: u8 = 1;
 const USAGE: u8 = 2;
 const SOME_FAILED: u8 = 3;
 const NO_ANSWER: u8 = 4;
+/// The Steam client runs but is not logged on to Steam's servers.
+const OFFLINE: u8 = 5;
+/// A download that has not moved for this long is given up (Steam may refuse it without saying).
+const STALLED: Duration = Duration::from_secs(90);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,6 +67,7 @@ enum Command {
     Details(Vec<u64>),
     Collection(u64),
     Browse(Browse),
+    Download(Vec<u64>),
 }
 
 /// How a page of the Workshop is ordered.
@@ -143,6 +152,7 @@ impl Command {
             ("unsubscribe", [_, ..]) => Some(Command::Unsubscribe(ids)),
             ("details", [_, ..]) => Some(Command::Details(ids)),
             ("collection", [id]) => Some(Command::Collection(*id)),
+            ("download", [_, ..]) => Some(Command::Download(ids)),
             _ => None,
         }
     }
@@ -166,6 +176,7 @@ impl Command {
                 Err(code) => code,
             },
             Command::Browse(what) => browse(client, single, &what),
+            Command::Download(ids) => download(client, single, &ids),
             Command::Collection(id) => {
                 let found = match details(client, single, &[id]) {
                     Ok(items) => items.into_iter().next(),
@@ -254,6 +265,68 @@ fn change(client: &Client<ClientManager>, single: &SingleClient<ClientManager>, 
     } else {
         DONE
     }
+}
+
+/// Has the Steam client download each id, one after the other, printing how far it got. The
+/// client downloads with its own session: unlike steamcmd, it logs nobody out.
+fn download(client: &Client<ClientManager>, single: &SingleClient<ClientManager>, ids: &[u64]) -> u8 {
+    use std::io::Write;
+    if !client.user().logged_on() {
+        println!("offline");
+        return OFFLINE;
+    }
+    let ugc = client.ugc();
+    let (tx, rx) = mpsc::channel();
+    let _answers = client.register_callback(move |r: steamworks::DownloadItemResult| {
+        let _ = tx.send((r.published_file_id.0, r.error.map(|e| e.to_string())));
+    });
+    let mut failed = 0;
+    for &id in ids {
+        let item = PublishedFileId(id);
+        let installed = |ugc: &steamworks::UGC<ClientManager>| ugc.item_install_info(item).filter(|_| ugc.item_state(item).contains(ItemState::INSTALLED) && !ugc.item_state(item).contains(ItemState::NEEDS_UPDATE));
+        if let Some(info) = installed(&ugc) {
+            println!("installed {id} {}", one_line(&info.folder));
+            continue;
+        }
+        if !ugc.download_item(item, true) {
+            failed += 1;
+            println!("fail {id} Steam refused to start the download");
+            continue;
+        }
+        let (mut last, mut moved) = (None, Instant::now());
+        let outcome = loop {
+            single.run_callbacks();
+            if let Some(why) = rx.try_iter().find(|(got, _)| *got == id).map(|(_, why)| why) {
+                break why;
+            }
+            let now = ugc.item_download_info(item);
+            if now != last {
+                if let Some((done, total)) = now.filter(|(_, total)| *total > 0) {
+                    println!("progress {id} {done} {total}");
+                    let _ = std::io::stdout().flush();
+                }
+                last = now;
+                moved = Instant::now();
+            }
+            if moved.elapsed() > STALLED {
+                break Some("Steam did not download it".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        match (outcome, installed(&ugc)) {
+            (None, Some(info)) => println!("installed {id} {}", one_line(&info.folder)),
+            (None, None) => {
+                failed += 1;
+                println!("fail {id} Steam said it was done but did not install it");
+            }
+            (Some(why), _) => {
+                failed += 1;
+                println!("fail {id} {}", one_line(&why));
+            }
+        }
+        let _ = std::io::stdout().flush();
+    }
+    if failed > 0 { SOME_FAILED } else { DONE }
 }
 
 /// What Steam says of a Workshop item.
@@ -390,11 +463,12 @@ mod tests {
     fn commands() {
         assert_eq!(Command::parse(&args(&["list"])), Some(Command::List));
         assert_eq!(Command::parse(&args(&["subscribe", "12", "34"])), Some(Command::Subscribe(vec![12, 34])));
+        assert_eq!(Command::parse(&args(&["download", "12", "34"])), Some(Command::Download(vec![12, 34])));
         assert_eq!(Command::parse(&args(&["unsubscribe", "12"])), Some(Command::Unsubscribe(vec![12])));
         assert_eq!(Command::parse(&args(&["details", "7"])), Some(Command::Details(vec![7])));
         assert_eq!(Command::parse(&args(&["collection", "99"])), Some(Command::Collection(99)));
         // Wrong: nothing, an unknown word, a missing or extra id, an id that is not a number.
-        for wrong in [&[][..], &["play"], &["subscribe"], &["list", "1"], &["collection", "1", "2"], &["subscribe", "abc"], &["subscribe", "1", "-2"]] {
+        for wrong in [&[][..], &["play"], &["subscribe"], &["download"], &["download", "x"], &["list", "1"], &["collection", "1", "2"], &["subscribe", "abc"], &["subscribe", "1", "-2"]] {
             assert_eq!(Command::parse(&args(wrong)), None, "{wrong:?}");
         }
     }

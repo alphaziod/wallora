@@ -61,6 +61,10 @@ struct Run {
     /// Where steamcmd's content and workshop logs ended when the run started.
     log_from: (u64, u64),
     refused: Option<String>,
+    /// Downloaded by the Steam client (`wallora-steam download`), not by steamcmd.
+    client: bool,
+    /// The client said it is not logged on: the run is done again with steamcmd.
+    offline: bool,
 }
 
 /// Told the id of a wallpaper that has come.
@@ -72,6 +76,8 @@ struct Inner {
     items: Vec<Item>,
     run: Option<Run>,
     question: Option<Question>,
+    /// The Steam client was found offline: steamcmd downloads until the client is seen online.
+    client_offline: bool,
     /// Called on every change (cards, panel).
     watchers: Vec<Rc<dyn Fn()>>,
     /// Called with the id of a wallpaper that has just come (the library reads the disk again).
@@ -111,6 +117,11 @@ pub fn items() -> Vec<Item> {
 
 pub fn progress(id: &str) -> Option<Progress> {
     with(|i| i.items.iter().find(|it| it.id == id).map(|it| it.progress.clone()))
+}
+
+/// Whether the download going on is steamcmd's (it logs the Steam client out).
+pub fn by_steamcmd() -> bool {
+    with(|i| i.run.as_ref().is_some_and(|r| !r.client))
 }
 
 pub fn question() -> Option<Question> {
@@ -283,6 +294,18 @@ fn next() {
     if ids.is_empty() {
         return;
     }
+    // As Wallpaper Engine: when the Steam client runs, it downloads. steamcmd logs in with the
+    // same account, which logs the client out (« Session Replaced », seen on 2026-12-13).
+    if crate::steam::client_running() && crate::steam::api_library_present() && !with(|i| i.client_offline) {
+        match Download::start_client(&ids) {
+            Ok(d) => {
+                begin(Rc::new(d), &ids, true);
+                return;
+            }
+            Err(why) => crate::journal::warn(format!("the Steam client could not be asked to download: {why}")),
+        }
+    }
+    with(|i| i.client_offline = false);
     if workshop::steamcmd().is_none() {
         fail_all(&tr("steamcmd n'est pas installé (Réglages → Steam)"));
         return;
@@ -301,15 +324,20 @@ fn next() {
             return;
         }
     };
+    begin(download, &ids, false);
+}
+
+/// Follows a run that has just started.
+fn begin(download: Rc<Download>, ids: &[String], client: bool) {
     with(|i| {
         for it in &mut i.items {
             if ids.contains(&it.id) {
                 it.progress = Progress::Connecting;
             }
         }
-        i.run = Some(Run { download: download.clone(), ids: ids.clone(), over: HashSet::new(), log_from: log_ends(), refused: None });
+        i.run = Some(Run { download: download.clone(), ids: ids.to_vec(), over: HashSet::new(), log_from: log_ends(), refused: None, client, offline: false });
     });
-    crate::journal::info(format!("steamcmd started for {} wallpaper(s)", ids.len()));
+    crate::journal::info(format!("{} started for {} wallpaper(s)", if client { "the Steam client" } else { "steamcmd" }, ids.len()));
     glib::timeout_add_local(Duration::from_millis(400), move || follow(&download));
 }
 
@@ -331,6 +359,17 @@ fn follow(download: &Rc<Download>) -> glib::ControlFlow {
                 }
             }),
             Step::Event(SteamcmdEvent::NoSavedLogin) => {}
+            Step::Progress(id, done, total) => with(|i| {
+                if let Some(it) = i.items.iter_mut().find(|it| it.id == id) {
+                    it.progress = Progress::Downloading { done: done.min(total), total: Some(total) };
+                }
+            }),
+            Step::Offline => with(|i| {
+                i.client_offline = true;
+                if let Some(run) = &mut i.run {
+                    run.offline = true;
+                }
+            }),
             Step::Event(SteamcmdEvent::Downloaded(id)) => {
                 with(|i| {
                     i.items.retain(|it| it.id != id);
@@ -357,7 +396,17 @@ fn follow(download: &Rc<Download>) -> glib::ControlFlow {
                     i.question = None;
                     i.run.take()
                 });
-                if let Some(run) = run {
+                if let Some(run) = run.as_ref().filter(|r| r.offline) {
+                    // The client is offline: the same wallpapers, by steamcmd.
+                    crate::journal::info("the Steam client is offline: steamcmd downloads instead");
+                    with(|i| {
+                        for it in &mut i.items {
+                            if run.ids.contains(&it.id) && !run.over.contains(&it.id) {
+                                it.progress = Progress::Queued;
+                            }
+                        }
+                    });
+                } else if let Some(run) = run {
                     let why = run.refused.map(|r| trf("Steam a refusé la connexion : {0}", &[&r])).unwrap_or_else(|| tr("steamcmd s'est arrêté avant la fin"));
                     with(|i| {
                         for it in &mut i.items {
@@ -376,7 +425,7 @@ fn follow(download: &Rc<Download>) -> glib::ControlFlow {
     }
     // The wallpaper on its way: the first of the run not over yet.
     with(|i| {
-        let Some(run) = &i.run else { return };
+        let Some(run) = i.run.as_ref().filter(|r| !r.client) else { return };
         let Some(current) = run.ids.iter().find(|id| !run.over.contains(*id)).cloned() else { return };
         let (done, total) = (bytes_in(&partial_dir(&current)), size_from_logs(&current, run.log_from));
         if let Some(it) = i.items.iter_mut().find(|it| it.id == current)

@@ -962,7 +962,7 @@ fn show_fetch(w: &Widgets, s: &State) {
     }
     w.fetch.badge.show(progress.as_ref());
     w.fetch.cancel.set_visible(going);
-    w.fetch.kicked.set_visible(going && steam::client_running());
+    w.fetch.kicked.set_visible(going && steam::client_running() && downloads::by_steamcmd());
     // Steam's question concerns the run: shown on the wallpapers it holds.
     let question = downloads::question().filter(|_| progress.is_some());
     w.fetch.ask.set_visible(question.is_some());

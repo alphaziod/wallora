@@ -313,6 +313,7 @@ fn start(w: &Widgets, run: &Rc<RefCell<Option<Run>>>) {
                     }
                 }
                 Step::Event(_) => {}
+                Step::Progress(..) | Step::Offline => {}
                 Step::Finished(_) => {
                     let Some(r) = run.borrow_mut().take() else { return glib::ControlFlow::Break };
                     if let Err(e) = workshop::secure_home(&workshop::steamcmd_home()) {

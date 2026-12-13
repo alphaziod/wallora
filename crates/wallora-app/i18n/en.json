@@ -792,5 +792,7 @@
   "steamcmd s'est arrêté avant la fin": "steamcmd stopped before the end",
   "{0} dans la bibliothèque, en téléchargement : tu peux fermer cette fenêtre.": "{0} in the library, downloading: you can close this window.",
   "Steam est hors ligne. Après un téléchargement, c'est normal : steamcmd utilise ton compte et Steam se déconnecte. Dans Steam : menu Steam → Passer en ligne (ou relance Steam).": "Steam is offline. After a download this is expected: steamcmd uses your account and Steam logs out. In Steam: Steam menu → Go Online (or restart Steam).",
-  "Pendant le téléchargement, Steam se déconnecte (steamcmd utilise ton compte). Ensuite, dans Steam : menu Steam → Passer en ligne.": "During the download, Steam logs out (steamcmd uses your account). Afterwards, in Steam: Steam menu → Go Online."
+  "Pendant le téléchargement, Steam se déconnecte (steamcmd utilise ton compte). Ensuite, dans Steam : menu Steam → Passer en ligne.": "During the download, Steam logs out (steamcmd uses your account). Afterwards, in Steam: Steam menu → Go Online.",
+  "identifiant invalide": "invalid id",
+  "wallora-steam sans sortie": "wallora-steam without output"
 }

@@ -225,6 +225,62 @@ pub fn helper(args: &[String]) -> Result<String, Failure> {
     Failure::of(output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), &String::from_utf8_lossy(&output.stderr))
 }
 
+/// What a line of `wallora-steam download` means. An installed wallpaper not subscribed to is
+/// copied into Wallora's own folder first (blocking: called from the reading thread).
+fn client_step(line: &str) -> Option<Step> {
+    let mut words = line.splitn(3, ' ');
+    match (words.next()?, words.next(), words.next()) {
+        ("offline", None, None) => Some(Step::Offline),
+        ("progress", Some(id), Some(rest)) => {
+            let (done, total) = rest.split_once(' ')?;
+            Some(Step::Progress(id.to_owned(), done.parse().ok()?, total.trim().parse().ok()?))
+        }
+        ("installed", Some(id), Some(folder)) => Some(match keep(id, std::path::Path::new(folder.trim())) {
+            Ok(()) => Step::Event(SteamcmdEvent::Downloaded(id.to_owned())),
+            Err(e) => Step::Event(SteamcmdEvent::DownloadFailed(id.to_owned(), e)),
+        }),
+        ("fail", Some(id), why) => Some(Step::Event(SteamcmdEvent::DownloadFailed(id.to_owned(), why.unwrap_or("").to_owned()))),
+        _ => None,
+    }
+}
+
+/// Makes sure the wallpaper Steam installed in `folder` stays: subscribed, Steam keeps it (and
+/// the library reads Steam's folders); otherwise it is copied into Wallora's own folder.
+fn keep(id: &str, folder: &std::path::Path) -> Result<(), String> {
+    if !id.bytes().all(|b| b.is_ascii_digit()) || id.is_empty() {
+        return Err(tr("identifiant invalide"));
+    }
+    if wallora_library::steam::subscriptions().contains(id) {
+        return Ok(());
+    }
+    let to = wallora_library::wallora_workshop_dir().join(id);
+    if to.is_dir() {
+        return Ok(());
+    }
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    copy_tree(folder, &part).and_then(|_| std::fs::rename(&part, &to)).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&part);
+        e.to_string()
+    })
+}
+
+/// Copies a folder and everything in it; links are left out.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Steam's reason for refusing a change, said so the user can act on it.
 pub fn reason(why: &str) -> String {
     if why.contains("network connection to steam") {
@@ -249,6 +305,10 @@ pub enum Step {
     Event(SteamcmdEvent),
     /// steamcmd ended, with its exit status when it has one.
     Finished(Option<i32>),
+    /// The Steam client is downloading `id`: bytes done and in all.
+    Progress(String, u64, u64),
+    /// The Steam client is not logged on: it downloaded nothing.
+    Offline,
 }
 
 /// A steamcmd download in progress. Dropping it stops steamcmd.
@@ -313,6 +373,45 @@ impl Download {
         Ok(Download { child, stdin: Mutex::new(stdin), steps })
     }
 
+    /// Has the running Steam client download `ids` (`wallora-steam download`), as Wallpaper Engine
+    /// does: unlike steamcmd, which logs in with the same account and so logs the client out,
+    /// nothing else is touched. A wallpaper not subscribed to is copied into Wallora's own folder:
+    /// Steam may clear it from its cache later.
+    pub fn start_client(ids: &[String]) -> Result<Self, String> {
+        let dirs = api_dirs();
+        let mut path = std::env::join_paths(&dirs).unwrap_or_default();
+        if let Some(old) = std::env::var_os("LD_LIBRARY_PATH").filter(|p| !p.is_empty()) {
+            path.push(":");
+            path.push(old);
+        }
+        let mut child = Command::new(helper_path())
+            .arg("download")
+            .args(ids)
+            .env("LD_LIBRARY_PATH", path)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| tr("wallora-steam sans sortie"))?;
+        let child = Arc::new(Mutex::new(child));
+        let steps = Arc::new(Mutex::new(VecDeque::new()));
+        let (child_for_thread, steps_for_thread) = (child.clone(), steps.clone());
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let push = |step| steps_for_thread.lock().unwrap_or_else(|p| p.into_inner()).push_back(step);
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(step) = client_step(&line) {
+                    push(step);
+                }
+            }
+            let status = child_for_thread.lock().unwrap_or_else(|p| p.into_inner()).wait().ok().and_then(|s| s.code());
+            push(Step::Finished(status));
+        });
+        Ok(Download { child, stdin: Mutex::new(None), steps })
+    }
+
     /// What happened since the last call.
     pub fn take(&self) -> Vec<Step> {
         self.steps.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect()
@@ -352,6 +451,15 @@ impl Drop for Download {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_of_the_steam_client_download() {
+        assert_eq!(client_step("offline"), Some(Step::Offline));
+        assert_eq!(client_step("progress 12 300 900"), Some(Step::Progress("12".into(), 300, 900)));
+        assert_eq!(client_step("fail 12 Steam did not download it"), Some(Step::Event(SteamcmdEvent::DownloadFailed("12".into(), "Steam did not download it".into()))));
+        assert_eq!(client_step("progress 12 x 900"), None);
+        assert_eq!(client_step("something else"), None);
+    }
 
     #[test]
     fn only_a_64_bit_x86_library_is_taken() {

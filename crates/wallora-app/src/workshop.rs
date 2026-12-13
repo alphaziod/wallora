@@ -701,6 +701,7 @@ fn start_run(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, login_on
                         w.progress.set_fraction((r.done + r.failed.len()) as f64 / r.total.max(1) as f64);
                     }
                 }
+                Step::Progress(..) | Step::Offline => {}
                 Step::Finished(_) => {
                     let Some(r) = state.borrow_mut().download.take() else { return glib::ControlFlow::Break };
                     stop(&state);
