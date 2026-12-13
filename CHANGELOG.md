@@ -4,6 +4,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.16a] - 2026-12-14
+
 ### Added
 - The right-click menu of a card has « S'abonner » / « Se désabonner… » for Workshop wallpapers, and « Supprimer du disque… » for every wallpaper (Steam's folder, your own folders, the test base), not only those Wallora downloaded. A wallpaper subscribed in Steam's folder is unsubscribed first (Steam would download it again). Links and folders without a `project.json` are never deleted.
 - « Télécharger et essayer » in the Workshop panel: once downloaded, the wallpaper is put on every screen and Wallora asks « Garder ? Oui / Non ». No brings back the wallpaper of before (and each screen's own one) and deletes the new one from the disk. Several asked at once download one after the other, and each one that has come waits until the question about the previous one is answered. No deletes every copy of it.
