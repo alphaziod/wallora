@@ -777,5 +777,18 @@
   "[autre fond]": "[other wallpaper]",
   "[collection]": "[collection]",
   "Les fonds sont en pause (raccourci Pause).": "Wallpapers are paused (Pause shortcut).",
-  "Reprendre": "Resume"
+  "Reprendre": "Resume",
+  "Annuler le téléchargement": "Cancel the download",
+  "En attente…": "Waiting…",
+  "Fond du Workshop {0}": "Workshop wallpaper {0}",
+  "Réessayer le téléchargement": "Try the download again",
+  "Steam a refusé la connexion : {0}": "Steam refused the login: {0}",
+  "Steam demande le mot de passe du compte « {0} ». Il est donné à steamcmd ; Wallora ne l'enregistre pas.": "Steam asks for the password of the account « {0} ». It is given to steamcmd; Wallora does not keep it.",
+  "Steam demande un code Steam Guard (e-mail ou application Steam du téléphone) :": "Steam asks for a Steam Guard code (e-mail or the Steam app on your phone):",
+  "Ton nom de compte Steam, pour télécharger :": "Your Steam account name, to download:",
+  "Workshop · téléchargement": "Workshop · downloading",
+  "ce n'est pas un nom de compte Steam": "this is not a Steam account name",
+  "steamcmd n'est pas installé (Réglages → Steam)": "steamcmd is not installed (Settings → Steam)",
+  "steamcmd s'est arrêté avant la fin": "steamcmd stopped before the end",
+  "{0} dans la bibliothèque, en téléchargement : tu peux fermer cette fenêtre.": "{0} in the library, downloading: you can close this window."
 }

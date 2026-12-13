@@ -7,6 +7,7 @@
 //! fetched from Steam's picture servers and kept in the cache folder.
 
 use crate::collections;
+use crate::downloads::{self, Progress, Question};
 use crate::i18n::{tr, trf};
 use crate::settings;
 use crate::filters::{self, Filter};
@@ -36,6 +37,8 @@ const PANEL_SIDE: u32 = 1024;
 const CARD_PICTURE: i32 = crate::CARD_W;
 
 thread_local! {
+    /// The progress drawn on the cards of the page shown, by wallpaper id.
+    static BADGES: RefCell<std::collections::HashMap<String, downloads::Badge>> = RefCell::default();
     /// Counts the wallpapers shown in the details panel: a preview that arrives for an older
     /// pick is dropped.
     static PANEL_TURN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -95,6 +98,46 @@ struct Widgets {
     shelf_box: gtk::Box,
     steam_page: gtk::Button,
     note: gtk::Label,
+    /// The download of the wallpaper picked: its progress, a way to stop it, and what Steam asks.
+    fetch: Fetch,
+}
+
+/// The download part of the details panel.
+#[derive(Clone)]
+struct Fetch {
+    root: gtk::Box,
+    badge: downloads::Badge,
+    cancel: gtk::Button,
+    ask: gtk::Box,
+    question: gtk::Label,
+    secret: gtk::PasswordEntry,
+    text: gtk::Entry,
+    ok: gtk::Button,
+}
+
+impl Fetch {
+    fn new() -> Self {
+        let badge = downloads::Badge::new();
+        badge.root.set_valign(gtk::Align::Start);
+        let cancel = gtk::Button::builder().label(tr("Annuler le téléchargement")).css_classes(["flat"]).halign(gtk::Align::Start).build();
+        let question = gtk::Label::builder().xalign(0.0).wrap(true).build();
+        let secret = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(false).hexpand(true).build();
+        let text = gtk::Entry::builder().hexpand(true).build();
+        let ok = gtk::Button::builder().label(tr("Valider")).css_classes(["suggested-action"]).build();
+        let line = gtk::Box::builder().spacing(6).build();
+        line.append(&secret);
+        line.append(&text);
+        line.append(&ok);
+        let ask = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).visible(false).build();
+        ask.append(&question);
+        ask.append(&line);
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).visible(false).build();
+        // The question first: it is what waits for the user.
+        root.append(&ask);
+        root.append(&badge.root);
+        root.append(&cancel);
+        Fetch { root, badge, cancel, ask, question, secret, text, ok }
+    }
 }
 
 /// "2 713 554": a count with its thousands apart (narrow no-break spaces).
@@ -127,6 +170,11 @@ fn preview_dir() -> PathBuf {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
         .join("wallora/workshop-previews")
+}
+
+/// Where the preview of `id` fetched at `side` pixels is kept.
+pub fn preview_path(id: &str, side: &str) -> PathBuf {
+    preview_dir().join(format!("{id}.{side}"))
 }
 
 /// Whether a partial answer (`Content-Range: bytes 0-131071/1009978`) holds the whole file.
@@ -303,10 +351,10 @@ fn show_panel_preview(picture: &gtk::Picture, id: &str, url: Option<&str>, blur:
             return;
         }
         let large = gio::spawn_blocking(move || fetch_preview(&id, &url, PANEL_SIDE).and_then(|path| preview_texture(&path, blur))).await.ok().flatten();
-        if let (Some(picture), Some(texture)) = (weak.upgrade(), large) {
-            if current() {
-                picture.set_paintable(Some(&texture));
-            }
+        if let (Some(picture), Some(texture)) = (weak.upgrade(), large)
+            && current()
+        {
+            picture.set_paintable(Some(&texture));
         }
     });
 }
@@ -331,7 +379,7 @@ fn ids_on_disk() -> HashSet<String> {
 /// The Workshop page. Steam is asked for the first page only once the page is shown.
 pub fn page(hooks: Hooks) -> gtk::Widget {
     let content = settings::Content::load();
-    let _ = gio::spawn_blocking(forget_old_previews);
+    std::thread::spawn(forget_old_previews);
     let state = Rc::new(RefCell::new(State {
         page: 1,
         pages: 1,
@@ -408,11 +456,12 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         shelf_box,
         steam_page: gtk::Button::builder().label(tr("Voir la page sur Steam")).css_classes(["flat"]).halign(gtk::Align::Start).build(),
         note: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build(),
+        fetch: Fetch::new(),
     };
     let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
     // Workshop previews are square: without the clamp the picture takes half the panel's height.
     let picture = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(200).tightening_threshold(200).child(&w.picture).build();
-    for widget in [picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
+    for widget in [picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.fetch.root.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
         panel.append(widget);
     }
 
@@ -599,11 +648,59 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         });
     }
     {
-        let (state, hooks) = (state.clone(), hooks.clone());
-        w.download.connect_clicked(move |button| {
+        // Downloaded at once, as in Wallpaper Engine: no window, the wallpaper is in the library
+        // right away and its card fills up (see `downloads`).
+        let state = state.clone();
+        w.download.connect_clicked(move |_| {
             if let Some(item) = picked(&state.borrow()) {
-                (hooks.manage)(button.upcast_ref(), vec![item.id]);
+                let preview = [CARD_SIDE, PANEL_SIDE].iter().map(|side| preview_dir().join(format!("{}.{side}", item.id))).find(|p| p.is_file());
+                downloads::get(&item.id, &item.title, preview);
             }
+        });
+    }
+    {
+        let state = state.clone();
+        w.fetch.cancel.connect_clicked(move |_| {
+            if let Some(item) = picked(&state.borrow()) {
+                downloads::cancel(&item.id);
+            }
+        });
+    }
+    {
+        // What Steam asks (password, Steam Guard code, account name) is answered in the panel.
+        let f = w.fetch.clone();
+        let send = move || {
+            let text = if f.secret.is_visible() { f.secret.text() } else { f.text.text() };
+            f.secret.set_text("");
+            f.text.set_text("");
+            downloads::answer(&text);
+        };
+        let send = Rc::new(send);
+        let s2 = send.clone();
+        w.fetch.ok.connect_clicked(move |_| s2());
+        let s3 = send.clone();
+        w.fetch.secret.connect_activate(move |_| s3());
+        w.fetch.text.connect_activate(move |_| send());
+    }
+    {
+        let (w2, state) = (w.clone(), state.clone());
+        downloads::watch(move || {
+            BADGES.with(|b| {
+                for (id, badge) in b.borrow().iter() {
+                    badge.show(downloads::progress(id).as_ref());
+                }
+            });
+            let came = downloads::items().is_empty();
+            if came {
+                state.borrow_mut().present = ids_on_disk();
+            }
+            show_fetch(&w2, &state.borrow());
+        });
+    }
+    {
+        let state = state.clone();
+        downloads::on_arrival(move |id| {
+            state.borrow_mut().present.insert(id.to_owned());
         });
     }
     {
@@ -781,6 +878,7 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
         (s.blur_mature, page_summary(page.total, s.page, s.pages, s.hide_mature), s.page, s.pages)
     };
     w.flow.remove_all();
+    BADGES.with(|b| b.borrow_mut().clear());
     for (item, preview) in &page.items {
         w.flow.append(&card(item, preview.as_deref(), blur && item.rating() != Rating::Everyone));
     }
@@ -805,6 +903,10 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
 fn card(item: &WorkshopItem, preview: Option<&str>, blur: bool) -> gtk::Widget {
     let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).width_request(crate::CARD_W).height_request(CARD_PICTURE).css_classes(["wallora-thumb"]).overflow(gtk::Overflow::Hidden).build();
     show_preview(&picture, &item.id, preview, blur);
+    let badge = downloads::Badge::new();
+    badge.show(downloads::progress(&item.id).as_ref());
+    let picture = downloads::over(&picture, &badge);
+    BADGES.with(|b| b.borrow_mut().insert(item.id.clone(), badge));
     let title = gtk::Label::builder().label(&item.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["wallora-card-title"]).tooltip_text(&item.title).build();
     let tags = gtk::Label::builder().label(tag_line(item)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["dim-label", "caption"]).build();
     let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["wallora-card"]).build();
@@ -839,6 +941,33 @@ fn show_picked(w: &Widgets, s: &State) {
     w.subscribe.set_sensitive(!subscribed);
     w.download.set_visible(!here);
     w.note.set_label("");
+    show_fetch(w, s);
+}
+
+/// The download part of the panel for the wallpaper picked.
+fn show_fetch(w: &Widgets, s: &State) {
+    let Some((item, _)) = s.selected.and_then(|i| s.items.get(i)) else { return };
+    let here = s.present.contains(&item.id) || wallora_library::wallora_workshop_dir().join(&item.id).is_dir();
+    let progress = downloads::progress(&item.id);
+    let going = progress.as_ref().is_some_and(|p| !matches!(p, Progress::Failed(_)));
+    w.download.set_visible(!here && !going);
+    if let Some(Progress::Failed(_)) = progress {
+        w.download.set_label(&tr("Réessayer le téléchargement"));
+    } else {
+        w.download.set_label(&tr("Télécharger"));
+    }
+    w.fetch.badge.show(progress.as_ref());
+    w.fetch.cancel.set_visible(going);
+    // Steam's question concerns the run: shown on the wallpapers it holds.
+    let question = downloads::question().filter(|_| progress.is_some());
+    w.fetch.ask.set_visible(question.is_some());
+    if let Some(q) = question {
+        w.fetch.question.set_label(&downloads::question_text(q));
+        w.fetch.secret.set_visible(q == Question::Password);
+        w.fetch.text.set_visible(matches!(q, Question::Account | Question::GuardCode));
+        w.fetch.ok.set_visible(q != Question::Phone);
+    }
+    w.fetch.root.set_visible(progress.is_some());
 }
 
 /// Fills the "Ranger dans une collection" menu for the wallpaper picked.

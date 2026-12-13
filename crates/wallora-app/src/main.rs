@@ -26,6 +26,7 @@ mod autostart;
 mod bugs;
 mod browse;
 mod collections;
+mod downloads;
 mod filters;
 mod folders;
 mod framing;
@@ -95,6 +96,7 @@ const CSS: &str = "
 flowboxchild:selected .wallora-card { background: #1b1d22; box-shadow: inset 0 0 0 1px var(--accent-bg-color); }
 flowboxchild:selected, flowboxchild:hover { background: none; }
 .wallora-thumb { border-radius: 6px; background: #08090b; }
+.wallora-download { margin: 6px; padding: 6px 8px; border-radius: 6px; background: alpha(#000000, 0.72); color: #ffffff; }
 .wallora-card-title { font-weight: 600; }
 .wallora-bar { padding: 8px 14px; background: #0c0d10; border-top: 1px solid #1f2126; }
 .wallora-inspector-thumb { border-radius: 6px; background: #08090b; }
@@ -587,7 +589,25 @@ fn build(app: &adw::Application) {
         .margin_start(12)
         .margin_end(12)
         .build();
-    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
+    // Wallpapers being downloaded from the Workshop: in the library from the click on, their
+    // card filling up, as in Wallpaper Engine (see `downloads`).
+    let coming = gtk::FlowBox::builder()
+        .valign(gtk::Align::Start)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(12)
+        .row_spacing(6)
+        .column_spacing(6)
+        .selection_mode(gtk::SelectionMode::None)
+        .margin_top(12)
+        .margin_start(12)
+        .margin_end(12)
+        .visible(false)
+        .build();
+    let grid_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    grid_box.append(&coming);
+    grid_box.append(&flow);
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&grid_box).build();
 
     let empty = adw::StatusPage::builder().icon_name(APP_ID).title(tr(EMPTY_TITLE)).description(tr(EMPTY_TEXT)).vexpand(true).build();
     let stack = gtk::Stack::new();
@@ -1022,7 +1042,8 @@ fn build(app: &adw::Application) {
                 empty.set_title(&tr(EMPTY_TITLE));
                 empty.set_description(Some(&tr(EMPTY_TEXT)));
             }
-            stack.set_visible_child_name(if library.is_empty() { "empty" } else { "grid" });
+            let downloading = matches!(view, View::Library | View::New) && !downloads::items().is_empty();
+            stack.set_visible_child_name(if library.is_empty() && !downloading { "empty" } else { "grid" });
             let start = launch::playing().and_then(|p| library.iter().position(|w| same_dir(&w.dir, &p))).unwrap_or(0);
             let mut subscribed = wallora_library::steam::subscriptions();
             {
@@ -1159,6 +1180,55 @@ fn build(app: &adw::Application) {
     {
         let reload = reload.clone();
         refresh.connect_clicked(move |_| reload());
+    }
+    {
+        // The cards of the wallpapers on their way: added at the click, updated as they come,
+        // replaced by the real card (the library is read again) once on the disk.
+        let cards: Rc<RefCell<Vec<ComingCard>>> = Rc::default();
+        let sync = {
+            let (coming, cards, ui, stack) = (coming.clone(), cards.clone(), ui.clone(), stack.clone());
+            move || {
+                let items = downloads::items();
+                // Setting the stack below calls this again (its notify): that call has nothing
+                // to add and must not borrow the cards a second time.
+                let Ok(mut cards) = cards.try_borrow_mut() else { return };
+                cards.retain(|(id, child, _, _)| {
+                    let keep = items.iter().any(|it| &it.id == id);
+                    if !keep {
+                        coming.remove(child);
+                    }
+                    keep
+                });
+                for it in &items {
+                    if !cards.iter().any(|(id, ..)| id == &it.id) {
+                        let (widget, badge, retry) = coming_card(it);
+                        coming.append(&widget);
+                        let Some(child) = widget.parent().and_downcast::<gtk::FlowBoxChild>() else { continue };
+                        cards.push((it.id.clone(), child, badge, retry));
+                    }
+                }
+                for (id, _, badge, retry) in cards.iter() {
+                    let p = items.iter().find(|it| &it.id == id).map(|it| it.progress.clone());
+                    badge.show(p.as_ref());
+                    retry.set_visible(matches!(p, Some(downloads::Progress::Failed(_))));
+                }
+                drop(cards);
+                let library_view = matches!(ui.borrow().view, View::Library | View::New);
+                coming.set_visible(library_view && !items.is_empty());
+                if library_view && !items.is_empty() {
+                    stack.set_visible_child_name("grid");
+                }
+            }
+        };
+        let sync = Rc::new(sync);
+        let s2 = sync.clone();
+        downloads::watch(move || s2());
+        // A wallpaper that has come: the library is read again, its real card appears.
+        let reload = reload.clone();
+        downloads::on_arrival(move |_| reload());
+        // The view changed (a collection, the test base): the row follows.
+        let s3 = sync.clone();
+        stack.connect_visible_child_name_notify(move |_| s3());
     }
     {
         // The Workshop page: what is picked there is downloaded by the subscriptions window.
@@ -1667,6 +1737,55 @@ fn card(w: &Wallpaper, blur: bool, starred: bool) -> (gtk::Widget, gtk::ToggleBu
     }
     // Fixed card width: without the clamp, the preview's own size makes the grid two columns wide.
     (adw::Clamp::builder().maximum_size(CARD_W + 12).tightening_threshold(CARD_W + 12).child(&b).build().upcast(), star)
+}
+
+/// A card of the « on their way » row: the wallpaper id, its place in the row, its progress and
+/// its « try again » button.
+type ComingCard = (String, gtk::FlowBoxChild, downloads::Badge, gtk::Button);
+
+/// The card of a wallpaper being downloaded: its Workshop preview with the progress over it,
+/// its title, and buttons to stop or try again.
+fn coming_card(it: &downloads::Item) -> (gtk::Widget, downloads::Badge, gtk::Button) {
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .width_request(CARD_W)
+        .height_request(CARD_H)
+        .css_classes(["wallora-thumb"])
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    if let Some(p) = &it.preview {
+        let file = gio::File::for_path(p);
+        // A GIF preview: its first picture.
+        if let Ok(tex) = gdk::Texture::from_file(&file) {
+            picture.set_paintable(Some(&tex));
+        } else if let Some(tex) = thumbs::decode(p).map(texture_of) {
+            picture.set_paintable(Some(&tex));
+        }
+    }
+    let badge = downloads::Badge::new();
+    badge.show(Some(&it.progress));
+    let over = downloads::over(&picture, &badge);
+    let title = gtk::Label::builder().label(&it.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).css_classes(["wallora-card-title"]).tooltip_text(&it.title).build();
+    let retry = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text(tr("Réessayer")).css_classes(["flat", "circular"]).valign(gtk::Align::Center).visible(false).build();
+    let cancel = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(tr("Annuler le téléchargement")).css_classes(["flat", "circular"]).valign(gtk::Align::Center).build();
+    {
+        let (id, title, preview) = (it.id.clone(), it.title.clone(), it.preview.clone());
+        retry.connect_clicked(move |_| downloads::get(&id, &title, preview.clone()));
+    }
+    {
+        let id = it.id.clone();
+        cancel.connect_clicked(move |_| downloads::cancel(&id));
+    }
+    let head = gtk::Box::builder().spacing(2).build();
+    head.append(&title);
+    head.append(&retry);
+    head.append(&cancel);
+    let meta = gtk::Label::builder().label(tr("Workshop · téléchargement")).xalign(0.0).css_classes(["dim-label", "caption"]).build();
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["wallora-card"]).build();
+    b.append(&over);
+    b.append(&head);
+    b.append(&meta);
+    (adw::Clamp::builder().maximum_size(CARD_W + 12).tightening_threshold(CARD_W + 12).child(&b).build().upcast(), badge, retry)
 }
 
 fn inspector() -> Inspector {

@@ -5,6 +5,7 @@
 //! steamcmd and needs neither the Steam client nor Wallpaper Engine installed.
 
 use crate::collections;
+use crate::downloads;
 use crate::i18n::{tr, trf};
 use crate::settings;
 use crate::steam::{self, Download, Failure, Step};
@@ -599,11 +600,26 @@ pub(crate) fn login_outcome(refused: Option<&str>, logged_in: bool, saved: bool)
     }
 }
 
-/// Downloads `ids` with steamcmd, showing how it goes.
-fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, on_library_change: &Changed) {
-    if !ids.is_empty() {
-        start_run(w, state, ids, false, on_library_change);
+/// Downloads `ids`: they are in the library at once, their cards filling up as they come (see
+/// `downloads`); closing this window does not stop them.
+fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, _on_library_change: &Changed) {
+    if ids.is_empty() {
+        return;
     }
+    let account = w.account.text().trim().to_owned();
+    if !account.is_empty() {
+        let mut cfg = settings::load();
+        cfg.insert("steamaccount".into(), account.into());
+        cfg.insert("downloadthrottle".into(), ((w.throttle.value() * KBIT_PER_MB).round().max(0.0) as u32).into());
+        settings::save(&cfg);
+    }
+    let titles: Vec<(String, String)> = state.borrow().collection.iter().map(|i| (i.id.clone(), i.title.clone())).collect();
+    for id in &ids {
+        let title = titles.iter().find(|(i, _)| i == id).map_or_else(|| trf("Fond du Workshop {0}", &[id]), |(_, t)| t.clone());
+        let preview = ["512", "1024"].iter().map(|side| crate::browse::preview_path(id, side)).find(|p| p.is_file());
+        downloads::get(id, &title, preview);
+    }
+    w.status.set_label(&trf("{0} dans la bibliothèque, en téléchargement : tu peux fermer cette fenêtre.", &[&count(ids.len(), "fond", "fonds")]));
 }
 
 /// Runs steamcmd: logs in, then downloads `ids` (none when `login_only`).
