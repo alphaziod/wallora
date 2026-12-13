@@ -82,6 +82,8 @@ struct Inner {
     watchers: Vec<Rc<dyn Fn()>>,
     /// Called with the id of a wallpaper that has just come (the library reads the disk again).
     arrived: Vec<Arrival>,
+    /// Asked with « Télécharger et essayer »: put on the desktop once it has come (`take_trial`).
+    trials: HashSet<String>,
 }
 
 thread_local! {
@@ -146,11 +148,30 @@ pub fn get(id: &str, title: &str, preview: Option<PathBuf>) {
     }
 }
 
+/// Downloads like `get`, then the wallpaper is tried on the desktop once it has come: the app
+/// asks whether to keep it (see `take_trial`).
+pub fn get_and_try(id: &str, title: &str, preview: Option<PathBuf>) {
+    with(|i| i.trials.insert(id.to_owned()));
+    get(id, title, preview);
+    changed();
+}
+
+/// Whether `id` was asked with « Télécharger et essayer »; asked once: the mark is taken off.
+pub fn take_trial(id: &str) -> bool {
+    with(|i| i.trials.remove(id))
+}
+
+/// Whether `id`, on its way, will be tried on the desktop once it has come.
+pub fn is_trial(id: &str) -> bool {
+    with(|i| i.trials.contains(id))
+}
+
 /// Stops the download of `id` (or takes it out of the queue). The other wallpapers of the same
 /// run are asked again.
 pub fn cancel(id: &str) {
     let run = with(|i| {
         i.items.retain(|it| it.id != id);
+        i.trials.remove(id);
         if i.run.as_ref().is_some_and(|r| r.ids.iter().any(|r| r == id)) {
             i.question = None;
             i.run.take()
@@ -539,6 +560,16 @@ mod tests {
         // No workshop log: the last size written.
         assert_eq!(stage_total(content, "", "77"), Some(12));
         assert_eq!(stage_total("nothing here", "", "1"), None);
+    }
+
+    #[test]
+    fn a_trial_is_asked_once() {
+        with(|i| i.trials.insert("12".into()));
+        assert!(is_trial("12"));
+        assert!(take_trial("12"));
+        // Taken: the next arrival of the same wallpaper is not tried again.
+        assert!(!take_trial("12"));
+        assert!(!is_trial("12"));
     }
 
     #[test]

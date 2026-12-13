@@ -311,6 +311,31 @@ impl ScreenBar {
         sheet.write()
     }
 
+    /// The screens that show a wallpaper of their own, with it: what `apply_everywhere` forgets,
+    /// for `give_back`.
+    pub fn own_wallpapers(&self) -> Vec<(String, PathBuf)> {
+        let mut sheet = self.inner.sheet.borrow_mut();
+        sheet.merge_changes();
+        sheet.setups.screens.iter().filter_map(|(c, s)| s.wallpaper.clone().map(|w| (c.clone(), w))).collect()
+    }
+
+    /// Gives the screens their own wallpapers back (from `own_wallpapers`).
+    pub fn give_back(&self, own: &[(String, PathBuf)]) -> Result<(), String> {
+        if own.is_empty() {
+            return Ok(());
+        }
+        let _guard = crate::rotation::settings_lock()?;
+        let mut sheet = self.inner.sheet.borrow_mut();
+        sheet.merge_changes();
+        for (connector, wallpaper) in own {
+            screens::set_wallpaper(&mut sheet.setups, connector, Some(wallpaper.clone()))?;
+        }
+        let written = sheet.write();
+        drop(sheet);
+        self.inner.show_details();
+        written
+    }
+
     /// Prepare a wallpaper for portrait screens without assigning it to one.
     pub fn frame_selected_vertical(&self) {
         let Some(folder) = (self.inner.hooks.selected)() else { return };

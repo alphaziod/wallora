@@ -56,7 +56,7 @@ mod workshop;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use crate::i18n::{tr, trf};
@@ -383,11 +383,17 @@ fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
     dialog.set_close_response("cancel");
     let (title, id, shelf2) = (w.title.clone(), w.id.clone(), shelf.clone());
     dialog.connect_response(None, move |_, response| {
-        if response != "delete" {
-            return;
+        if response == "delete" {
+            erase(title.clone(), id.clone(), dir.clone(), unsubscribe, shelf2.clone());
         }
-        let (title, id, dir, shelf) = (title.clone(), id.clone(), dir.clone(), shelf2.clone());
-        glib::spawn_future_local(async move {
+    });
+    dialog.present(Some(&shelf.window));
+}
+
+/// Deletes `dir` (the folder of the wallpaper `title`, `id`) without asking; unsubscribes first
+/// when `unsubscribe`, and keeps the folder if Steam refuses.
+fn erase(title: String, id: String, dir: PathBuf, unsubscribe: bool, shelf: Shelf) {
+    glib::spawn_future_local(async move {
             if unsubscribe {
                 shelf.bar.label.set_label(&tr("Désabonnement sur Steam…"));
                 let args = vec!["unsubscribe".to_owned(), id.clone()];
@@ -408,9 +414,137 @@ fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
                 _ => shelf.bar.label.set_label(&trf("« {0} » supprimé du disque.", &[&title])),
             }
             (shelf.reload)();
-        });
     });
-    dialog.present(Some(&shelf.window));
+}
+
+/// The wallpapers asked with « Télécharger et essayer » that have come: tried one at a time, the
+/// next one waits until the question about the one on the desktop is answered.
+#[derive(Default)]
+struct Trials {
+    waiting: VecDeque<String>,
+    /// One is on the desktop with its question open, or the wallpaper of before is coming back.
+    busy: bool,
+}
+
+/// Puts the next wallpaper that has come on every screen and asks whether to keep it. Kept: it
+/// stays. Not kept: the wallpaper of before comes back (the screens' own ones too), and this
+/// one is deleted from the disk.
+fn try_next(trials: Rc<RefCell<Trials>>, shelf: Shelf, screen_bar: Rc<screens_page::ScreenBar>) {
+    let id = {
+        let mut t = trials.borrow_mut();
+        if t.busy {
+            return;
+        }
+        let Some(id) = t.waiting.pop_front() else { return };
+        t.busy = true;
+        id
+    };
+    let done: Rc<dyn Fn()> = {
+        let (trials, shelf, screen_bar) = (trials.clone(), shelf.clone(), screen_bar.clone());
+        Rc::new(move || {
+            trials.borrow_mut().busy = false;
+            try_next(trials.clone(), shelf.clone(), screen_bar.clone());
+        })
+    };
+    let Some(w) = wallora_library::scan().into_iter().find(|w| w.id == id && w.kind.supported()) else {
+        crate::journal::warn(format!("trial: {id} came but cannot be shown"));
+        shelf.bar.label.set_label(&trf("Le fond {0} est téléchargé, mais Wallora ne sait pas l'afficher : il n'est pas essayé.", &[&id]));
+        done();
+        return;
+    };
+    // What comes back if it is not kept.
+    let before = launch::playing();
+    let own = screen_bar.own_wallpapers();
+    if let Err(e) = screen_bar.apply_everywhere() {
+        shelf.bar.label.set_label(&e);
+    }
+    crate::journal::info(format!("trial: {} ({id})", w.title));
+    shelf.bar.label.set_label(&trf("Essai de « {0} » sur ton bureau…", &[&w.title]));
+    glib::spawn_future_local(async move {
+        let dir = w.dir.clone();
+        let res = gio::spawn_blocking(move || launch::apply(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
+        screen_bar.refresh();
+        if let Err(e) = res {
+            put_back(before, own, &shelf, &screen_bar).await;
+            shelf.bar.label.set_label(&failed(&trf("« {0} » n'a pas pu démarrer", &[&w.title]), &e));
+            done();
+            return;
+        }
+        set_playing(&shelf.bar, Some(&w.title));
+        follow_accent(&shelf.bar, &w);
+        let mut body = tr("Il est sur ton bureau. Oui : il reste. Non : le fond d'avant revient et celui-ci est supprimé du disque.");
+        let left = trials.borrow().waiting.len();
+        if left > 0 {
+            body.push(' ');
+            body.push_str(&trf("Ensuite : {0} déjà téléchargé(s) à essayer.", &[&left.to_string()]));
+        }
+        let dialog = adw::AlertDialog::new(Some(&trf("Garder « {0} » ?", &[&w.title])), Some(&body));
+        let (no, yes) = (tr("Non"), tr("Oui"));
+        dialog.add_responses(&[("no", no.as_str()), ("yes", yes.as_str())]);
+        dialog.set_response_appearance("no", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("yes"));
+        // Closed without an answer: kept (nothing is deleted without a « Non »).
+        dialog.set_close_response("yes");
+        let window = shelf.window.clone();
+        dialog.connect_response(None, move |_, response| {
+            let (w, shelf, screen_bar, done) = (w.clone(), shelf.clone(), screen_bar.clone(), done.clone());
+            if response != "no" {
+                crate::journal::info(format!("trial kept: {}", w.id));
+                ask_framing_later(&screen_bar, None, w);
+                done();
+                return;
+            }
+            crate::journal::info(format!("trial not kept: {}", w.id));
+            let (before, own) = (before.clone(), own.clone());
+            glib::spawn_future_local(async move {
+                put_back(before, own, &shelf, &screen_bar).await;
+                match deletable(&w) {
+                    // The wallpaper of before did not come back: this one still plays.
+                    Some(dir) if launch::playing().is_some_and(|p| same_dir(&p, &dir)) => shelf.bar.label.set_label(&trf("« {0} » est encore le fond en cours : il reste sur le disque.", &[&w.title])),
+                    Some(dir) => {
+                        let unsubscribe = w.source == Source::Steam && shelf.ui.borrow().subscribed.contains(&w.id);
+                        erase(w.title.clone(), w.id.clone(), dir, unsubscribe, shelf.clone());
+                    }
+                    None => shelf.bar.label.set_label(&trf("« {0} » reste sur le disque : Wallora ne peut pas supprimer son dossier ({1}).", &[&w.title, &w.dir.display().to_string()])),
+                }
+                done();
+            });
+        });
+        window.present();
+        dialog.present(Some(&window));
+    });
+}
+
+/// Gives back what played before a trial: the screens' own wallpapers, then the wallpaper (or
+/// nothing, if none played).
+async fn put_back(before: Option<PathBuf>, own: Vec<(String, PathBuf)>, shelf: &Shelf, screen_bar: &Rc<screens_page::ScreenBar>) {
+    if let Err(e) = screen_bar.give_back(&own) {
+        shelf.bar.label.set_label(&e);
+    }
+    match before {
+        Some(dir) => {
+            shelf.bar.label.set_label(&tr("Retour au fond d'avant…"));
+            let w = wallora_library::scan().into_iter().find(|w| same_dir(&w.dir, &dir));
+            let d = dir.clone();
+            match gio::spawn_blocking(move || launch::apply(&d)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté"))) {
+                Ok(_) => {
+                    let title = w.as_ref().map(|w| w.title.clone()).unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    set_playing(&shelf.bar, Some(&title));
+                    if let Some(w) = &w {
+                        follow_accent(&shelf.bar, w);
+                    }
+                }
+                Err(e) => shelf.bar.label.set_label(&failed(&tr("Le fond d'avant n'a pas pu revenir"), &e)),
+            }
+        }
+        None => {
+            let _ = gio::spawn_blocking(launch::stop).await;
+            accent::paint_app();
+            set_playing(&shelf.bar, None);
+        }
+    }
+    screen_bar.refresh();
 }
 
 /// Fills the right-click menu of the card of `w`: apply, the collections, then the folder, the
@@ -1282,6 +1416,15 @@ fn build(app: &adw::Application) {
         // A wallpaper that has come: the library is read again, its real card appears.
         let reload = reload.clone();
         downloads::on_arrival(move |_| reload());
+        // One asked with « Télécharger et essayer »: put on the desktop, then the question.
+        let trials: Rc<RefCell<Trials>> = Rc::default();
+        let (shelf, screen_bar) = (shelf.clone(), screen_bar.clone());
+        downloads::on_arrival(move |id| {
+            if downloads::take_trial(id) {
+                trials.borrow_mut().waiting.push_back(id.to_owned());
+                try_next(trials.clone(), shelf.clone(), screen_bar.clone());
+            }
+        });
         // The view changed (a collection, the test base): the row follows.
         let s3 = sync.clone();
         stack.connect_visible_child_name_notify(move |_| s3());

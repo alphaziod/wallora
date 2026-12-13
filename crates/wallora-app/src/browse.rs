@@ -94,6 +94,8 @@ struct Widgets {
     place: gtk::Label,
     subscribe: gtk::Button,
     download: gtk::Button,
+    /// Downloads, then puts it on the desktop and asks whether to keep it.
+    try_it: gtk::Button,
     shelf: gtk::MenuButton,
     shelf_box: gtk::Box,
     steam_page: gtk::Button,
@@ -456,6 +458,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         place: gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build(),
         subscribe: gtk::Button::builder().label(tr("S'abonner")).css_classes(["suggested-action", "pill"]).build(),
         download: gtk::Button::builder().label(tr("Télécharger")).css_classes(["pill"]).build(),
+        try_it: gtk::Button::builder().label(tr("Télécharger et essayer")).tooltip_text(tr("Une fois téléchargé, il est mis sur ton bureau et Wallora te demande si tu le gardes. Plusieurs à la fois : ils passent l'un après l'autre.")).css_classes(["pill"]).build(),
         shelf: gtk::MenuButton::builder().label(tr("Ranger dans une collection")).css_classes(["flat", "wallora-inline"]).halign(gtk::Align::Start).popover(&gtk::Popover::builder().child(&shelf_box).build()).build(),
         shelf_box,
         steam_page: gtk::Button::builder().label(tr("Voir la page sur Steam")).css_classes(["flat"]).halign(gtk::Align::Start).build(),
@@ -465,7 +468,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
     // Workshop previews are square: without the clamp the picture takes half the panel's height.
     let picture = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(200).tightening_threshold(200).child(&w.picture).build();
-    for widget in [picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.fetch.root.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
+    for widget in [picture.upcast_ref::<gtk::Widget>(), w.title.upcast_ref(), w.tags.upcast_ref(), w.place.upcast_ref(), w.subscribe.upcast_ref(), w.download.upcast_ref(), w.try_it.upcast_ref(), w.fetch.root.upcast_ref(), w.shelf.upcast_ref(), w.steam_page.upcast_ref(), w.note.upcast_ref()] {
         panel.append(widget);
     }
 
@@ -659,6 +662,16 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             if let Some(item) = picked(&state.borrow()) {
                 let preview = [CARD_SIDE, PANEL_SIDE].iter().map(|side| preview_dir().join(format!("{}.{side}", item.id))).find(|p| p.is_file());
                 downloads::get(&item.id, &item.title, preview);
+            }
+        });
+    }
+    {
+        // The same, then tried on the desktop once it has come (see `main::try_next`).
+        let state = state.clone();
+        w.try_it.connect_clicked(move |_| {
+            if let Some(item) = picked(&state.borrow()) {
+                let preview = [CARD_SIDE, PANEL_SIDE].iter().map(|side| preview_dir().join(format!("{}.{side}", item.id))).find(|p| p.is_file());
+                downloads::get_and_try(&item.id, &item.title, preview);
             }
         });
     }
@@ -944,6 +957,7 @@ fn show_picked(w: &Widgets, s: &State) {
     w.subscribe.set_label(&if subscribed { tr("Abonné ✓") } else { tr("S'abonner") });
     w.subscribe.set_sensitive(!subscribed);
     w.download.set_visible(!here);
+    w.try_it.set_visible(!here);
     w.note.set_label("");
     show_fetch(w, s);
 }
@@ -955,6 +969,8 @@ fn show_fetch(w: &Widgets, s: &State) {
     let progress = downloads::progress(&item.id);
     let going = progress.as_ref().is_some_and(|p| !matches!(p, Progress::Failed(_)));
     w.download.set_visible(!here && !going);
+    // On its way without the trial: it can still be asked to be tried once it has come.
+    w.try_it.set_visible(!here && !downloads::is_trial(&item.id) && !matches!(progress, Some(Progress::Failed(_))));
     if let Some(Progress::Failed(_)) = progress {
         w.download.set_label(&tr("Réessayer le téléchargement"));
     } else {

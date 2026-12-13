@@ -798,5 +798,18 @@
   "Rayon de l'X-ray": "X-ray radius",
   "La taille du cercle qui montre l'autre image sous la souris (1 = celle choisie par l'auteur)": "The size of the circle that shows the other picture under the cursor (1 = the author's own)",
   "Se désabonner…": "Unsubscribe…",
-  " Tu y es abonné sur Steam : Wallora te désabonne d'abord, sinon Steam le remettrait.": " You are subscribed to it on Steam: Wallora unsubscribes you first, or Steam would put it back."
+  " Tu y es abonné sur Steam : Wallora te désabonne d'abord, sinon Steam le remettrait.": " You are subscribed to it on Steam: Wallora unsubscribes you first, or Steam would put it back.",
+  "Télécharger et essayer": "Download and try",
+  "Une fois téléchargé, il est mis sur ton bureau et Wallora te demande si tu le gardes. Plusieurs à la fois : ils passent l'un après l'autre.": "Once downloaded, it is put on your desktop and Wallora asks whether you keep it. Several at once: they come one after the other.",
+  "Le fond {0} est téléchargé, mais Wallora ne sait pas l'afficher : il n'est pas essayé.": "Wallpaper {0} is downloaded, but Wallora cannot show it: it is not tried.",
+  "Essai de « {0} » sur ton bureau…": "Trying “{0}” on your desktop…",
+  "Il est sur ton bureau. Oui : il reste. Non : le fond d'avant revient et celui-ci est supprimé du disque.": "It is on your desktop. Yes: it stays. No: the previous wallpaper comes back and this one is deleted from the disk.",
+  "Ensuite : {0} déjà téléchargé(s) à essayer.": "Next: {0} already downloaded, waiting to be tried.",
+  "Garder « {0} » ?": "Keep “{0}”?",
+  "Non": "No",
+  "Oui": "Yes",
+  "« {0} » est encore le fond en cours : il reste sur le disque.": "“{0}” is still the wallpaper playing: it stays on the disk.",
+  "« {0} » reste sur le disque : Wallora ne peut pas supprimer son dossier ({1}).": "“{0}” stays on the disk: Wallora cannot delete its folder ({1}).",
+  "Retour au fond d'avant…": "Bringing back the previous wallpaper…",
+  "Le fond d'avant n'a pas pu revenir": "The previous wallpaper could not come back"
 }
