@@ -25,6 +25,15 @@ fn main() {
         }
         for an in &model.animations {
             println!("animation {:?} {:?} fps={} frames={} tracks={} morphs={}", an.id, an.name, an.fps, an.frame_count, an.tracks.len(), an.morph_groups.len());
+            // Per track: each key part's range, and its biggest step from one frame to the next.
+            for (t, track) in an.tracks.iter().enumerate() {
+                let parts: Vec<String> = (0..9).map(|c| {
+                    let (lo, hi) = track.iter().fold((f32::MAX, f32::MIN), |(lo, hi), k| (lo.min(k[c]), hi.max(k[c])));
+                    let step = track.windows(2).map(|w| (w[1][c] - w[0][c]).abs()).fold(0.0f32, f32::max);
+                    format!("{lo:.3}..{hi:.3} (step {step:.3})")
+                }).collect();
+                println!("  track {t}: t=[{}, {}, {}] r=[{}, {}, {}] s=[{}, {}, {}]", parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8]);
+            }
         }
         for m in &model.meshes {
             let v = m.vertices.first();

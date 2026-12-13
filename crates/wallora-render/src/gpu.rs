@@ -32,6 +32,13 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @lo
 @group(0) @binding(0) var t: texture_2d<f32>;
 @group(0) @binding(1) var s: sampler;
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> { return textureSample(t, s, i.uv) * i.col; }
+// A picture drawn with its alpha already applied to its colour, given back as a plain picture
+// (a puppet drawn flat, see `layer_image`).
+@fragment fn fs_unpremultiply(i: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(t, s, i.uv);
+    if c.a <= 0.0 { return vec4<f32>(0.0); }
+    return vec4<f32>(c.rgb / c.a, c.a);
+}
 // Refracting particle: multiplies what is under it by its colour, weighted by its alpha.
 @fragment fn fs_refract(i: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(t, s, i.uv) * i.col;
@@ -592,6 +599,8 @@ struct Frame<'a> {
     simple_layout: wgpu::BindGroupLayout,
     simple_pipeline_layout: wgpu::PipelineLayout,
     simple: [wgpu::RenderPipeline; 5],
+    /// Gives a picture drawn with its alpha applied to its colour back as a plain one.
+    unpremultiply: wgpu::RenderPipeline,
     /// 3D particle billboards (clip-space vertices), by target format (HDR scenes float).
     sprite3d: HashMap<wgpu::TextureFormat, [wgpu::RenderPipeline; 3]>,
     report: Report,
@@ -634,7 +643,7 @@ impl<'a> Frame<'a> {
         let layout =
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&simple_layout)], immediate_size: 0 });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("simple"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-        let pipeline = |blend: Blend| {
+        let pipeline_with = |blend: Blend, entry: &str| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("simple"),
                 layout: Some(&layout),
@@ -653,17 +662,23 @@ impl<'a> Frame<'a> {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some(match blend {
-                        Blend::Refract => "fs_refract",
-                        Blend::RefractAdditive => "fs_refract_add",
-                        _ => "fs",
-                    }),
+                    entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: blend_state(blend), write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let pipeline = |blend: Blend| {
+            pipeline_with(
+                blend,
+                match blend {
+                    Blend::Refract => "fs_refract",
+                    Blend::RefractAdditive => "fs_refract_add",
+                    _ => "fs",
+                },
+            )
         };
         Self {
             gpu,
@@ -703,6 +718,7 @@ impl<'a> Frame<'a> {
                 pipeline(Blend::Refract),
                 pipeline(Blend::RefractAdditive),
             ],
+            unpremultiply: pipeline_with(Blend::Normal, "fs_unpremultiply"),
             sprite3d: HashMap::new(),
             shadow: None,
             shadow_pipelines: HashMap::new(),
@@ -1796,7 +1812,8 @@ impl<'a> Frame<'a> {
         }
         let (w, h) = (q.size[0].max(1.0), q.size[1].max(1.0));
         let k = (4096.0 / w.max(h)).min(1.0);
-        let Some(target) = self.target((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32, FORMAT) else {
+        let (tw, th) = ((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32);
+        let (Some(target), Some(flat)) = (self.target(tw, th, FORMAT), self.target(tw, th, FORMAT)) else {
             // No room on the GPU for the puppet: the layer's own picture is drawn.
             return (self.images[q.image].clone(), q.uv);
         };
@@ -1821,14 +1838,35 @@ impl<'a> Frame<'a> {
             });
             let (mut enc, query) = self.encoder();
             {
-                let mut p = pass(&mut enc, &target.view, Some(wgpu::Color::TRANSPARENT));
-                // An opaque puppet: its texture is copied as it is inside the mesh (the layer is
-                // then placed with its transparency, see `placed_blend`).
-                let flat = if q.blend == Blend::Normal { Blend::Normal } else { Blend::Translucent };
-                p.set_pipeline(&self.simple[flat as usize]);
+                // The parts are laid one over the other with their transparency: the colour comes
+                // out multiplied by the alpha. Placed as it is, the layer would apply its alpha a
+                // second time and darken every soft edge (a dark line along an elbow of
+                // 3764725758, 2026-12-13): it is divided back out below.
+                let mut p = pass(&mut enc, &flat.view, Some(wgpu::Color::TRANSPARENT));
+                p.set_pipeline(&self.simple[Blend::Translucent as usize]);
                 p.set_bind_group(0, &bg, &[]);
                 p.set_vertex_buffer(0, vb.slice(..));
                 p.draw(0..verts.len() as u32, 0..1);
+            }
+            {
+                let full = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+                let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+                let v = |i: usize| Vertex { pos: full[i], uv: uvs[i], color: [1.0; 4] };
+                let quad = [v(0), v(1), v(2), v(0), v(2), v(3)];
+                let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&quad), usage: wgpu::BufferUsages::VERTEX });
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.simple_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&flat.view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.clamp_sampler) },
+                    ],
+                });
+                let mut p = pass(&mut enc, &target.view, Some(wgpu::Color::TRANSPARENT));
+                p.set_pipeline(&self.unpremultiply);
+                p.set_bind_group(0, &bg, &[]);
+                p.set_vertex_buffer(0, vb.slice(..));
+                p.draw(0..6, 0..1);
             }
             self.submit(enc, query);
         }
