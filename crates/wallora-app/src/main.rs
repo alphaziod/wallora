@@ -446,7 +446,11 @@ fn try_next(trials: Rc<RefCell<Trials>>, shelf: Shelf, screen_bar: Rc<screens_pa
             try_next(trials.clone(), shelf.clone(), screen_bar.clone());
         })
     };
-    let Some(w) = wallora_library::scan().into_iter().find(|w| w.id == id && w.kind.supported()) else {
+    // Wallora's own copy first: the Steam client leaves one in Steam's folder too, which Steam
+    // may take away since the account is not subscribed.
+    let mut found = copies(&id);
+    found.sort_by_key(|w| w.source != Source::Wallora);
+    let Some(w) = found.into_iter().find(|w| w.kind.supported()) else {
         crate::journal::warn(format!("trial: {id} came but cannot be shown"));
         shelf.bar.label.set_label(&trf("Le fond {0} est téléchargé, mais Wallora ne sait pas l'afficher : il n'est pas essayé.", &[&id]));
         done();
@@ -499,14 +503,21 @@ fn try_next(trials: Rc<RefCell<Trials>>, shelf: Shelf, screen_bar: Rc<screens_pa
             let (before, own) = (before.clone(), own.clone());
             glib::spawn_future_local(async move {
                 put_back(before, own, &shelf, &screen_bar).await;
-                match deletable(&w) {
-                    // The wallpaper of before did not come back: this one still plays.
-                    Some(dir) if launch::playing().is_some_and(|p| same_dir(&p, &dir)) => shelf.bar.label.set_label(&trf("« {0} » est encore le fond en cours : il reste sur le disque.", &[&w.title])),
-                    Some(dir) => {
-                        let unsubscribe = w.source == Source::Steam && shelf.ui.borrow().subscribed.contains(&w.id);
-                        erase(w.title.clone(), w.id.clone(), dir, unsubscribe, shelf.clone());
+                // Every copy: Wallora's and the one the Steam client left in Steam's folder.
+                for copy in copies(&w.id) {
+                    match deletable(&copy) {
+                        // The wallpaper of before did not come back: this one still plays.
+                        Some(dir) if launch::playing().is_some_and(|p| same_dir(&p, &dir)) => shelf.bar.label.set_label(&trf("« {0} » est encore le fond en cours : il reste sur le disque.", &[&w.title])),
+                        Some(dir) => {
+                            let unsubscribe = copy.source == Source::Steam && shelf.ui.borrow().subscribed.contains(&copy.id);
+                            crate::journal::info(format!("trial: deleting {}", dir.display()));
+                            erase(w.title.clone(), w.id.clone(), dir, unsubscribe, shelf.clone());
+                        }
+                        None => {
+                            crate::journal::warn(format!("trial: {} cannot be deleted", copy.dir.display()));
+                            shelf.bar.label.set_label(&trf("« {0} » reste sur le disque : Wallora ne peut pas supprimer son dossier ({1}).", &[&w.title, &copy.dir.display().to_string()]));
+                        }
                     }
-                    None => shelf.bar.label.set_label(&trf("« {0} » reste sur le disque : Wallora ne peut pas supprimer son dossier ({1}).", &[&w.title, &w.dir.display().to_string()])),
                 }
                 done();
             });
@@ -514,6 +525,16 @@ fn try_next(trials: Rc<RefCell<Trials>>, shelf: Shelf, screen_bar: Rc<screens_pa
         window.present();
         dialog.present(Some(&window));
     });
+}
+
+/// Every copy of the wallpaper `id` on the disk, one per library folder (the library itself
+/// lists only the first one found).
+fn copies(id: &str) -> Vec<Wallpaper> {
+    wallora_library::folders()
+        .into_iter()
+        .filter(|(root, _)| root.join(id).is_dir())
+        .filter_map(|(root, source)| wallora_library::scan_folders(&[(root, source)]).into_iter().find(|w| w.id == id))
+        .collect()
 }
 
 /// Gives back what played before a trial: the screens' own wallpapers, then the wallpaper (or
