@@ -136,6 +136,8 @@ struct Live {
     pointer: Option<wallora_desktop::gnome::PointerSource>,
     /// The last state the windows were placed from (they are looked up again when it changes).
     pointer_last: wallora_desktop::gnome::PointerState,
+    /// When the cursor last moved or a button changed.
+    pointer_moved: Option<Instant>,
     /// Whether the extension's first pointer signal arrived (told once in the log).
     pointer_seen: bool,
     /// On an X11 desktop: the windows let the clicks through to the desktop, and the pointer is
@@ -321,6 +323,16 @@ fn cover_point(scene: (u32, u32), window: (u32, u32), frame: Frame, mode: wallor
     point.iter().all(|v| (0.0..=1.0).contains(v)).then_some(point)
 }
 
+/// How long after the cursor stops a cursor effect is still drawn at the screen's rate (the
+/// effect's own easing, ripples, catch up).
+const CURSOR_FAST_FOR: Duration = Duration::from_millis(300);
+
+/// Whether the wallpaper is drawn at the screen's rate now: a shader reads the cursor and the
+/// cursor moved a moment ago.
+fn cursor_effect_moving(moved: Option<Instant>, reads_pointer: bool, now: Instant) -> bool {
+    reads_pointer && moved.is_some_and(|t| now.saturating_duration_since(t) < CURSOR_FAST_FOR)
+}
+
 /// A global GNOME position (logical pixels) in the true pixels of `screen`, from its top left:
 /// outside the screen too.
 fn screen_pixels(screen: &wallora_desktop::gnome::Screen, [x, y]: [f64; 2]) -> [f32; 2] {
@@ -432,6 +444,10 @@ struct App {
     /// The folders that could not be loaded: the player says it once for each of them.
     failed: BTreeSet<PathBuf>,
     max_fps: f32,
+    /// The fastest screen's refresh rate: the rate a cursor effect is drawn at while the
+    /// cursor moves (the cursor itself moves at it; at the wallpaper's own rate the effect
+    /// trailed behind it).
+    screen_hz: Option<f32>,
     desktop: bool,
     /// Native Wayland windows shown by the Wallora GNOME extension (implies `desktop`).
     gnome_ext: bool,
@@ -604,6 +620,7 @@ impl App {
         println!("{} on {}", self.wp.title, gpu.adapter_name);
         // More frames than the fastest screen shows are never seen (ULTRA follows it exactly).
         let hz = el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0);
+        self.screen_hz = hz;
         let rate = wallora_desktop::settings::frame_rate(self.max_fps, hz);
         if rate < self.max_fps {
             self.max_fps = rate;
@@ -659,6 +676,7 @@ impl App {
             right: false,
             pointer,
             pointer_last: Default::default(),
+            pointer_moved: None,
             pointer_seen: false,
             x11_input,
             x11_last: Default::default(),
@@ -803,6 +821,7 @@ impl App {
             let state = source.state();
             if state != l.pointer_last {
                 l.pointer_last = state;
+                l.pointer_moved = Some(begin);
                 l.left = state.left;
                 l.right = state.right;
                 let screens: Vec<_> = l.wins.iter().filter_map(|w| w.gnome.clone()).collect();
@@ -823,6 +842,7 @@ impl App {
             && state != l.x11_last
         {
             l.x11_last = state;
+            l.pointer_moved = Some(begin);
             l.left = state.left;
             l.right = state.right;
             l.cursor = l.wins.iter().find_map(|w| {
@@ -1364,7 +1384,11 @@ impl ApplicationHandler for App {
         let Some(last) = self.live.as_ref().map(|l| l.last) else { return };
         // Next frame at the wanted rate (lower while a game shows fullscreen).
         let game = self.live.as_ref().and_then(|l| l.playback.as_ref()).is_some_and(|p| p.game_shown());
-        let fps = wallora_desktop::game_rate(self.max_fps, game).max(1.0);
+        let mut fps = wallora_desktop::game_rate(self.max_fps, game).max(1.0);
+        // A cursor effect follows the cursor at the screen's rate while it moves.
+        if !game && let Some(hz) = self.screen_hz && let Some(l) = self.live.as_ref() && cursor_effect_moving(l.pointer_moved, l.wins.iter().any(|w| w.renderer.reads_pointer()), Instant::now()) {
+            fps = fps.max(wallora_desktop::settings::frame_rate(hz, Some(hz)));
+        }
         let next = last + Duration::from_secs_f32(1.0 / fps);
         if Instant::now() >= next {
             self.draw();
@@ -1383,7 +1407,7 @@ fn with_saved_values(defaults: &UserValues, id: &str) -> UserValues {
     let mut user = defaults.clone();
     for (k, v) in wallora_library::load_user_values(id) {
         // Wallora's own sound switch is not one of the wallpaper's properties.
-        if user.contains_key(&k) || k == wallora_scene::sound::SOUND_KEY {
+        if user.contains_key(&k) || k == wallora_scene::sound::SOUND_KEY || k == wallora_scene::xray::XRAY_SIZE_KEY {
             user.insert(k, v);
         }
     }
@@ -1799,6 +1823,7 @@ pub fn main() {
         opened,
         failed: BTreeSet::new(),
         max_fps,
+        screen_hz: None,
         desktop,
         gnome_ext,
         settings,
@@ -1826,6 +1851,18 @@ fn profiling() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cursor_effect_is_drawn_at_the_screens_rate_only_while_the_cursor_moves() {
+        let now = Instant::now();
+        let just = Some(now - Duration::from_millis(50));
+        assert!(cursor_effect_moving(just, true, now));
+        // No shader reads the cursor: the wallpaper's own rate.
+        assert!(!cursor_effect_moving(just, false, now));
+        // The cursor stopped a while ago, or never moved.
+        assert!(!cursor_effect_moving(Some(now - Duration::from_secs(1)), true, now));
+        assert!(!cursor_effect_moving(None, true, now));
+    }
+
     #[test]
     fn a_screen_sees_the_pointer_of_another_screen_outside_its_picture() {
         use wallora_desktop::gnome::Screen;

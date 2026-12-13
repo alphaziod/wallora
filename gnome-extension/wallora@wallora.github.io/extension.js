@@ -38,7 +38,9 @@ const isWallora = win => win?.title?.startsWith(PREFIX) ?? false;
 // The pointer is read this often while a Wallora window exists, and sent only when it moved or
 // a button changed (Wallpaper Engine drives the parallax with the cursor's position; a
 // wallpaper's click effects need the buttons). A press on the wallpaper is sent at once.
-const POINTER_EVERY_MS = 16;
+// 4 ms: a cursor effect (X-ray, ripples) follows a cursor on a 240 Hz screen; read every 16 ms
+// it moved by steps of four refreshes and trailed behind the cursor.
+const POINTER_EVERY_MS = 4;
 // The position is sent again this long after a Wallora window appeared: the player only
 // starts listening once its windows exist.
 const POINTER_AGAIN_MS = 500;

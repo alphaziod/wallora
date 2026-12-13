@@ -277,6 +277,12 @@ fn effects(o: &Object, assets: &Assets, user: &UserValues, skipped: &mut Vec<(St
             if let Some(scripted) = e.scripted_materials.get(&i) {
                 constants.extend(scripted.clone());
             }
+            // Wallora's own X-ray radius setting, over the author's.
+            if wallora_scene::xray::is_xray(&e.file)
+                && let Some(size) = wallora_scene::xray::scaled_size(constants.get("size"), user)
+            {
+                constants.insert("size".into(), size);
+            }
             passes.push(EffectPass {
                 shader: mp.get("shader").and_then(Json::as_str).unwrap_or_default().to_string(),
                 blend: blend_of(mp),

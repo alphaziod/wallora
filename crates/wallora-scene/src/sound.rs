@@ -44,15 +44,18 @@ pub const SOUND_KEY: &str = "wallora.sound";
 /// Whether the wallpaper in `dir` plays a sound: its scene (in the folder, else in
 /// `scene.pkg`) has an object with a `sound`.
 pub fn has_sounds(dir: &Path) -> bool {
+    scene_in(dir).is_some_and(|scene| !sounds(&scene, &UserValues::new()).is_empty())
+}
+
+/// The scene of the wallpaper in `dir`: its `scene.json`, in the folder, else in `scene.pkg`.
+pub(crate) fn scene_in(dir: &Path) -> Option<Scene> {
     let bytes = match wallora_formats::paths::safe_join(dir, "scene.json") {
         Some(path) => std::fs::read(path).ok(),
         None => wallora_formats::paths::safe_join(dir, "scene.pkg")
             .and_then(|p| wallora_formats::Package::open(p).ok())
             .and_then(|pkg| pkg.get("scene.json").map(<[u8]>::to_vec)),
     };
-    bytes
-        .and_then(|b| crate::from_slice::<Scene>(&b).ok())
-        .is_some_and(|scene| !sounds(&scene, &UserValues::new()).is_empty())
+    bytes.and_then(|b| crate::from_slice::<Scene>(&b).ok())
 }
 
 /// The file of a sound inside the wallpaper's folder.

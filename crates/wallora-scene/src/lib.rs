@@ -4,6 +4,7 @@
 pub mod framing;
 pub mod live;
 pub mod sound;
+pub mod xray;
 
 pub use live::{Live, UserBinding, UserValues};
 use serde::Deserialize;

@@ -535,6 +535,9 @@ type MeshBuffers = (Arc<Vec<f32>>, Arc<Vec<u16>>, wgpu::Buffer, wgpu::Buffer, u6
 
 struct Frame<'a> {
     gpu: &'a Gpu,
+    /// A shader drawn so far reads the cursor (`g_PointerPosition`): the player then draws
+    /// at the screen's rate while the cursor moves, so the effect keeps up with it.
+    reads_pointer: std::cell::Cell<bool>,
     /// Scene size in pixels (the layers' coordinate space).
     width: u32,
     height: u32,
@@ -671,6 +674,7 @@ impl<'a> Frame<'a> {
             uploads: HashMap::new(),
             pointer: [0.5, 0.5],
             pointer_last: [0.5, 0.5],
+            reads_pointer: std::cell::Cell::new(false),
             audio: [16, 32, 64].iter().flat_map(|n| ["Left", "Right"].map(|c| (format!("g_AudioSpectrum{n}{c}"), vec![0.0; *n]))).collect(),
             frame_no: 0,
             width: 1,
@@ -1065,6 +1069,9 @@ impl<'a> Frame<'a> {
         }
         let mut bufs = Vec::new();
         for b in [&m.vertex_block, &m.fragment_block].into_iter().flatten() {
+            if !self.reads_pointer.get() && b.members.iter().any(|m| m.name.starts_with("g_PointerPosition")) {
+                self.reads_pointer.set(true);
+            }
             let data = m.fill(b, constants, &engine);
             bufs.push((b.binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &data, usage: wgpu::BufferUsages::UNIFORM })));
         }
@@ -2010,6 +2017,11 @@ impl<'a> Renderer<'a> {
     /// WALLORA_CPU_PROFILE: prints the CPU time of the draw path by section, per frame drawn.
     pub fn print_cpu_profile(&self) {
         cpu_profile::print(self.frame.frame_no);
+    }
+
+    /// A shader of the wallpaper reads the cursor (seen once drawn).
+    pub fn reads_pointer(&self) -> bool {
+        self.frame.reads_pointer.get()
     }
 
     pub fn take_gpu_ms(&mut self) -> Option<f64> {

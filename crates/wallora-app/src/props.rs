@@ -41,7 +41,9 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper, blur: bool) {
     let editable = ordered.iter().filter(|(_, p)| !matches!(p.kind.as_str(), "group" | "text")).count();
     // Wallora's own switch for the wallpaper's sound, first, when it has one.
     let has_sound = wallora_scene::sound::has_sounds(&w.dir);
-    if editable == 0 && !has_sound {
+    // And its own X-ray radius, when the wallpaper has the X-ray effect.
+    let has_xray = wallora_scene::xray::has_xray(&w.dir);
+    if editable == 0 && !has_sound && !has_xray {
         container.append(&gtk::Label::builder().label(tr("Ce fond n'a pas de réglages.")).xalign(0.0).css_classes(["dim-label", "caption"]).build());
         return;
     }
@@ -49,6 +51,9 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper, blur: bool) {
     let mut defaults: Map<String, Json> = project.default_values().into_iter().collect();
     if has_sound {
         defaults.insert(wallora_scene::sound::SOUND_KEY.to_owned(), Json::Bool(true));
+    }
+    if has_xray {
+        defaults.insert(wallora_scene::xray::XRAY_SIZE_KEY.to_owned(), Json::from(1.0));
     }
     let mut values = defaults.clone();
     for (k, v) in wallora_library::load_user_values(&w.id) {
@@ -84,6 +89,17 @@ pub fn fill(container: &gtk::Box, w: &Wallpaper, blur: bool) {
         let switch: Option<Property> = serde_json::from_value(serde_json::json!({"type": "bool", "text": tr("Son du fond"), "value": true})).ok();
         if let Some(row) = switch.and_then(|switch| row(wallora_scene::sound::SOUND_KEY, &switch, &state)) {
             row.set_tooltip_text(Some(&tr("La musique et les sons de ce fond (le volume général est dans les réglages)")));
+            group.add(&row);
+        }
+    }
+    if has_xray {
+        let slider: Option<Property> = serde_json::from_value(serde_json::json!({
+            "type": "slider", "text": tr("Rayon de l'X-ray"),
+            "min": wallora_scene::xray::XRAY_SIZE_MIN, "max": wallora_scene::xray::XRAY_SIZE_MAX, "step": 0.05, "value": 1.0
+        }))
+        .ok();
+        if let Some(row) = slider.and_then(|slider| row(wallora_scene::xray::XRAY_SIZE_KEY, &slider, &state)) {
+            row.set_tooltip_text(Some(&tr("La taille du cercle qui montre l'autre image sous la souris (1 = celle choisie par l'auteur)")));
             group.add(&row);
         }
     }

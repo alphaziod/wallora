@@ -4,7 +4,11 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Added
+- « Rayon de l'X-ray » in the settings of a wallpaper with the X-ray effect: makes the circle that shows the other picture under the cursor bigger or smaller (1 = the author's own).
+
 ### Fixed
+- Cursor effects (X-ray, ripples) keep up with the cursor: while it moves, the wallpaper is drawn at the screen's refresh rate, and the GNOME extension reads the cursor every 4 ms instead of 16 (takes effect at the next login).
 - With two screens showing the same wallpaper, the screen without the cursor no longer draws the cursor effects (X-ray, ripples) at the other screen's position: each screen sees the cursor where it is relative to itself.
 - The cursor is given to shaders the right way up (0 at the top, as Wallpaper Engine gives it): the X-ray effect now shows under the cursor instead of mirrored vertically, and so do cursor ripples and eyes that follow the cursor.
 

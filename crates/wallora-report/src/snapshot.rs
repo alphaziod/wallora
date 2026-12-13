@@ -183,6 +183,8 @@ fn run(options: Args, reader: Reader) -> Result<Option<DiagnosticReport>, Box<dy
     for (key, value) in wallora_library::load_user_values(&id) {
         if let Some(old) = user.get_mut(&key) {
             *old = value;
+        } else if key == wallora_scene::xray::XRAY_SIZE_KEY {
+            user.insert(key, value);
         }
     }
     if report_only && let Some(source) = &source {

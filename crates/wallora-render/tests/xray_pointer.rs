@@ -89,9 +89,13 @@ void main() { gl_FragColor = texSample2D(g_Texture0, uv); }
 
 /// The frame drawn with the pointer at `pointer` (0..1 from the top left).
 fn frame(gpu: &wallora_render::Gpu, assets: &Assets, scene: &Scene, w: u32, h: u32, pointer: [f32; 2]) -> Vec<u8> {
+    frame_with(gpu, assets, scene, w, h, pointer, &UserValues::new())
+}
+
+fn frame_with(gpu: &wallora_render::Gpu, assets: &Assets, scene: &Scene, w: u32, h: u32, pointer: [f32; 2], user: &UserValues) -> Vec<u8> {
     let mut cache = Cache::default();
     cache.pointer = Some(pointer);
-    let layers = Layers::build_with(scene, assets, &UserValues::new(), 0.0, &mut cache);
+    let layers = Layers::build_with(scene, assets, user, 0.0, &mut cache);
     assert_eq!(layers.ignored, Vec::<(usize, &'static str)>::new(), "the layer must be drawn");
     let mut renderer = Renderer::new(gpu, Some(assets));
     renderer.set_pointer(Some(pointer));
@@ -173,4 +177,28 @@ fn a_pointer_over_another_screen_shows_no_xray() {
         let f = frame(&gpu, &assets, &scene, w, h, pointer);
         assert_eq!(red_spot(&f, w, h), None, "pointer {pointer:?} is off this screen");
     }
+}
+
+#[test]
+fn the_users_xray_radius_scales_the_circle() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let Some(shared) = shared() else { return };
+    let root = scratch("radius");
+    let (w, h) = (64, 64);
+    let scene = wallpaper(&root.0, &shared, w, h, 0.25);
+    let assets = Assets::open(root.0.clone(), Some(shared)).unwrap();
+    let width = |factor: Option<f64>| {
+        let mut user = UserValues::new();
+        if let Some(f) = factor {
+            user.insert(wallora_scene::xray::XRAY_SIZE_KEY.into(), serde_json::json!(f));
+        }
+        let f = frame_with(&gpu, &assets, &scene, w, h, [0.5, 0.5], &user);
+        let (cx, cy, sw, _, _) = red_spot(&f, w, h).expect("a circle");
+        assert!((cx - 32.0).abs() < 3.0 && (cy - 32.0).abs() < 3.0, "still under the cursor: ({cx}, {cy})");
+        sw
+    };
+    let (own, double, half) = (width(None), width(Some(2.0)), width(Some(0.5)));
+    println!("author {own}, x2 {double}, x0.5 {half}");
+    assert!(double.abs_diff(own * 2) <= 3, "twice the radius: {own} -> {double}");
+    assert!(half.abs_diff(own / 2) <= 2, "half the radius: {own} -> {half}");
 }
