@@ -75,7 +75,7 @@ pub fn changes(rules: &Rules, setups: &wallora_desktop::assign::Setups, started:
             return None;
         }
         let w = wallora_library::read_wallpaper(target, wallora_library::Source::Local)?;
-        if w.is_mature() && !crate::settings::Content::load().show_mature { return None }
+        if !crate::settings::Content::load().shows(w.rating) { return None }
         Some((screen.clone(), target.to_owned()))
     }).collect()
 }

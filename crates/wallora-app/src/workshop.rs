@@ -35,8 +35,9 @@ struct State {
     collection: Vec<WorkshopItem>,
     /// Its title on the Workshop (the name a local collection made from it gets).
     collection_title: String,
-    /// Mature wallpapers are hidden in the library: collections leave them out too.
-    hide_mature: bool,
+    /// What the settings let the library list (sensible, mature): collections leave the
+    /// others out too.
+    content: settings::Content,
     download: Option<Running>,
     /// The question (password, code) on screen, to take it away when the download stops.
     question: Option<adw::AlertDialog>,
@@ -105,8 +106,8 @@ fn missing(subscribed: &HashSet<String>, present: &HashSet<String>) -> Vec<Strin
 }
 
 /// The wallpapers of a collection Wallora acts on, and how many mature ones were left out.
-fn wanted(items: &[WorkshopItem], hide_mature: bool) -> (Vec<&WorkshopItem>, usize) {
-    let kept: Vec<&WorkshopItem> = items.iter().filter(|i| !hide_mature || i.rating() == wallora_library::Rating::Everyone).collect();
+fn wanted<'a>(items: &'a [WorkshopItem], content: &settings::Content) -> (Vec<&'a WorkshopItem>, usize) {
+    let kept: Vec<&WorkshopItem> = items.iter().filter(|i| content.shows(i.rating())).collect();
     let left_out = items.len() - kept.len();
     (kept, left_out)
 }
@@ -143,7 +144,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
         asked,
         collection: Vec::new(),
         collection_title: String::new(),
-        hide_mature: !settings::Content::load().show_mature,
+        content: settings::Content::load(),
         download: None,
         question: None,
     }));
@@ -309,7 +310,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
         w.get_collection.connect_clicked(move |_| {
             let ids = {
                 let s = state.borrow();
-                let mut ids: Vec<String> = wanted(&s.collection, s.hide_mature).0.into_iter().filter(|i| !s.present.contains(&i.id)).map(|i| i.id.clone()).collect();
+                let mut ids: Vec<String> = wanted(&s.collection, &s.content).0.into_iter().filter(|i| !s.present.contains(&i.id)).map(|i| i.id.clone()).collect();
                 ids.sort();
                 ids
             };
@@ -321,7 +322,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
         w.subscribe_all.connect_clicked(move |button| {
             let ids: Vec<String> = {
                 let s = state.borrow();
-                wanted(&s.collection, s.hide_mature).0.into_iter().filter(|i| !s.subscribed.contains(&i.id)).map(|i| i.id.clone()).collect()
+                wanted(&s.collection, &s.content).0.into_iter().filter(|i| !s.subscribed.contains(&i.id)).map(|i| i.id.clone()).collect()
             };
             if ids.is_empty() {
                 return;
@@ -364,7 +365,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
         keep_button.connect_clicked(move |_| {
             let (title, ids, on_disk) = {
                 let s = state.borrow();
-                let ids: Vec<String> = wanted(&s.collection, s.hide_mature).0.into_iter().map(|i| i.id.clone()).collect();
+                let ids: Vec<String> = wanted(&s.collection, &s.content).0.into_iter().map(|i| i.id.clone()).collect();
                 let on_disk = ids.iter().filter(|id| s.present.contains(*id)).count();
                 (s.collection_title.clone(), ids, on_disk)
             };
@@ -438,7 +439,7 @@ fn refresh(w: &Widgets, s: &State) {
     });
     w.get_asked.set_sensitive(can_download && to_get > 0);
 
-    let (kept, _) = wanted(&s.collection, s.hide_mature);
+    let (kept, _) = wanted(&s.collection, &s.content);
     let to_get = kept.iter().filter(|i| !s.present.contains(&i.id)).count();
     let to_subscribe = kept.iter().filter(|i| !s.subscribed.contains(&i.id)).count();
     w.get_collection.set_sensitive(can_download && to_get > 0);
@@ -448,7 +449,7 @@ fn refresh(w: &Widgets, s: &State) {
 
 /// What a collection holds, for the row under the entry.
 fn collection_summary(s: &State) -> String {
-    let (kept, left_out) = wanted(&s.collection, s.hide_mature);
+    let (kept, left_out) = wanted(&s.collection, &s.content);
     let on_disk = kept.iter().filter(|i| s.present.contains(&i.id)).count();
     let subscribed = kept.iter().filter(|i| s.subscribed.contains(&i.id)).count();
     let mut text = trf("{0} · {1} déjà sur ce disque · {2} déjà en abonnement", &[&count(kept.len(), "fond", "fonds"), &on_disk.to_string(), &subscribed.to_string()]);
@@ -752,11 +753,16 @@ mod tests {
     #[test]
     fn mature_wallpapers_of_a_collection_follow_the_library_setting() {
         let items = [item("1", &["Scene", "Everyone"]), item("2", &["Questionable"]), item("3", &["Mature", "Anime"]), item("4", &["Scene"])];
-        let (kept, left_out) = wanted(&items, true);
+        let hide_all = settings::Content::default();
+        let (kept, left_out) = wanted(&items, &hide_all);
         assert_eq!(kept.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["1", "4"]);
         assert_eq!(left_out, 2);
-        let (kept, left_out) = wanted(&items, false);
+        let show_all = settings::Content { show_sensitive: true, show_mature: true, blur_mature: false };
+        let (kept, left_out) = wanted(&items, &show_all);
         assert_eq!((kept.len(), left_out), (4, 0));
+        // « Sensible » listed, mature left out.
+        let sensitive_only = settings::Content { show_sensitive: true, ..hide_all };
+        assert_eq!(wanted(&items, &sensitive_only).0.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["1", "2", "4"]);
     }
 
     #[test]
@@ -800,7 +806,7 @@ mod tests {
         assert_eq!(count(0, "fond", "fonds"), "0 fonds");
         assert_eq!(refusal("Invalid Password"), "mot de passe refusé");
         assert_eq!(refusal("Something New"), "Something New");
-        let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), asked: Vec::new(), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], collection_title: String::new(), hide_mature: true, download: None, question: None };
+        let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), asked: Vec::new(), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], collection_title: String::new(), content: settings::Content::default(), download: None, question: None };
         assert_eq!(collection_summary(&state), "2 fonds · 2 déjà sur ce disque · 1 déjà en abonnement · 1 au contenu mature laissé de côté (masqué dans les Réglages)");
     }
 }

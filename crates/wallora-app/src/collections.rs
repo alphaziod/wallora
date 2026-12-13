@@ -224,11 +224,6 @@ pub fn members(c: &Collection, available: Vec<Wallpaper>) -> Vec<Wallpaper> {
     c.ids.iter().filter_map(|id| by_id.remove(id)).collect()
 }
 
-/// "Nom (3)": the collection in the library menu.
-pub fn label(c: &Collection) -> String {
-    format!("{} ({})", display_name(&c.name), c.ids.len())
-}
-
 /// A collection's name as shown: the favourites by their own word.
 pub fn display_name(name: &str) -> String {
     if name == FAVORITES { format!("★ {}", tr("Favoris")) } else { name.to_owned() }
@@ -258,7 +253,6 @@ mod tests {
         assert!(all.iter().any(|c| c.name == "Nuit") && !all.iter().any(|c| c.name == "calme"));
         remove(&mut all, "Nuit");
         assert!(!all.iter().any(|c| c.name == "Nuit"));
-        assert_eq!(label(&all[0]), "Mes préférés (2)");
     }
 
     #[test]

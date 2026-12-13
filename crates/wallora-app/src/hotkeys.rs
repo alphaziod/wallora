@@ -337,8 +337,9 @@ pub(crate) fn pool(collection: Option<&str>, everyone_only: bool) -> Result<Vec<
         }
         None => all,
     };
-    let mature_ok = !everyone_only && crate::settings::Content::load().show_mature;
-    let out: Vec<PathBuf> = list.into_iter().filter(|w| (mature_ok || !w.is_mature()) && wallora_library::unsupported_reason(w).is_none()).map(|w| w.dir).collect();
+    let content = crate::settings::Content::load();
+    let listed = |w: &wallora_library::Wallpaper| if everyone_only { !w.is_mature() } else { content.shows(w.rating) };
+    let out: Vec<PathBuf> = list.into_iter().filter(|w| listed(w) && wallora_library::unsupported_reason(w).is_none()).map(|w| w.dir).collect();
     if out.is_empty() {
         return Err(match collection {
             Some(name) => trf("Aucun fond jouable dans la collection « {0} ».", &[&crate::collections::display_name(name)]),

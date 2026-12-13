@@ -238,6 +238,11 @@ struct Ui {
     library: Vec<Wallpaper>,
     /// How many mature wallpapers were left out of `library`.
     hidden: usize,
+    /// Every wallpaper the settings hide (library and test base), by id: the menu's counts
+    /// leave them out.
+    hidden_ids: HashSet<String>,
+    /// The wallpapers of the test base the settings let be listed.
+    test_shown: usize,
     /// Mature wallpapers are listed with a blurred preview.
     blur: bool,
     /// Workshop ids the Steam account is subscribed to (Steam's list on disk, then `changes`).
@@ -272,13 +277,19 @@ enum View {
 
 /// The library menu: the library, the test base when there is one, the user's collections, then
 /// the entry that creates one.
-fn menu_entries(test_count: usize, fav_count: usize, bug_count: usize, shelves: &[collections::Collection]) -> Vec<(View, String)> {
+/// The counts leave out the wallpapers the settings hide (`hidden`, by id): a collection of 20
+/// holding 5 mature ones reads 15 when mature ones are hidden. `test_count`: none when there is
+/// no test base.
+fn menu_entries(test_count: Option<usize>, fav_count: usize, bug_count: usize, shelves: &[collections::Collection], hidden: &HashSet<String>) -> Vec<(View, String)> {
     let mut entries = vec![(View::Library, tr("Ma bibliothèque")), (View::Favorites, trf("Favoris ({0})", &[&fav_count.to_string()]))];
-    if test_count > 0 {
-        entries.push((View::Test, trf("Base de test ({0})", &[&test_count.to_string()])));
+    if let Some(n) = test_count {
+        entries.push((View::Test, trf("Base de test ({0})", &[&n.to_string()])));
     }
     entries.push((View::Bugs, trf("À signaler ({0})", &[&bug_count.to_string()])));
-    entries.extend(shelves.iter().map(|c| (View::Collection(c.name.clone()), collections::label(c))));
+    entries.extend(shelves.iter().map(|c| {
+        let listed = c.ids.iter().filter(|id| !hidden.contains(*id)).count();
+        (View::Collection(c.name.clone()), format!("{} ({listed})", collections::display_name(&c.name)))
+    }));
     entries.push((View::New, tr("Nouvelle collection…")));
     entries
 }
@@ -694,9 +705,9 @@ fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &S
 
 /// The wallpapers to list and how many were left out: the questionable and mature ones stay out
 /// unless the user asked to see them.
-fn visible(all: Vec<Wallpaper>, show_mature: bool) -> (Vec<Wallpaper>, usize) {
+fn visible(all: Vec<Wallpaper>, content: &settings::Content) -> (Vec<Wallpaper>, usize) {
     let total = all.len();
-    let shown: Vec<Wallpaper> = all.into_iter().filter(|w| show_mature || !w.is_mature()).collect();
+    let shown: Vec<Wallpaper> = all.into_iter().filter(|w| content.shows(w.rating)).collect();
     let hidden = total - shown.len();
     (shown, hidden)
 }
@@ -784,7 +795,7 @@ fn build(app: &adw::Application) {
         window.present();
         return;
     }
-    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() }));
+    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, hidden_ids: HashSet::new(), test_shown: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -1140,7 +1151,12 @@ fn build(app: &adw::Application) {
     let update_menu: Rc<dyn Fn()> = {
         let (ui, which, busy, rename, delete) = (ui.clone(), which.clone(), menu_busy.clone(), rename.clone(), delete.clone());
         Rc::new(move || {
-            let entries = menu_entries(test_count, favorites::load().len(), bugs::load().len(), &collections::load());
+            let (test_shown, hidden) = {
+                let ui = ui.borrow();
+                (ui.test_shown, ui.hidden_ids.clone())
+            };
+            let listed = |ids: std::collections::BTreeSet<String>| ids.iter().filter(|id| !hidden.contains(*id)).count();
+            let entries = menu_entries((test_count > 0).then_some(test_shown), listed(favorites::load()), listed(bugs::load()), &collections::load(), &hidden);
             let view = ui.borrow().view.clone();
             let labels: Vec<&str> = entries.iter().map(|(_, label)| label.as_str()).collect();
             let at = entries.iter().position(|(v, _)| *v == view).unwrap_or(0) as u32;
@@ -1211,8 +1227,12 @@ fn build(app: &adw::Application) {
                 View::Library | View::New => wallora_library::scan(),
             };
             let all: Vec<_> = if view == View::Bugs { all } else { all.into_iter().filter(|w| !marked.contains(&w.id)).collect() };
-            let (library, hidden) = visible(all, content.show_mature);
-            let blur = content.show_mature && content.blur_mature;
+            let (library, hidden) = visible(all, &content);
+            // What the settings hide anywhere, for the menu's counts.
+            let test_base = wallora_library::scan_test();
+            let test_shown = test_base.iter().filter(|w| content.shows(w.rating)).count();
+            let hidden_ids: HashSet<String> = wallora_library::scan().into_iter().chain(test_base).filter(|w| !content.shows(w.rating)).map(|w| w.id).collect();
+            let blur = content.blurs();
             flow.remove_all();
             let starred = favorites::load();
             stars.borrow_mut().clear();
@@ -1272,6 +1292,8 @@ fn build(app: &adw::Application) {
                 ui.orientation.revision += 1;
                 ui.orientation.scanning = false;
                 ui.hidden = hidden;
+                ui.hidden_ids = hidden_ids;
+                ui.test_shown = test_shown;
                 ui.blur = blur;
                 ui.selected = None;
             }
@@ -1285,6 +1307,16 @@ fn build(app: &adw::Application) {
         })
     };
     let shelf = Shelf { ui: ui.clone(), bar: bar.clone(), window: window.clone(), update_menu: update_menu.clone(), reload: reload.clone(), inspector: inspector.clone() };
+    {
+        // Back on the library: read again (wallpapers deleted or downloaded meanwhile, the
+        // settings), and the wallpaper playing selected, its settings in the details panel.
+        let reload = reload.clone();
+        tabs.connect_active_name_notify(move |tabs| {
+            if tabs.active_name().is_none_or(|n| n == "library") {
+                reload();
+            }
+        });
+    }
     {
         let ui = ui.clone();
         let bar = bar.clone();
@@ -2153,11 +2185,15 @@ mod tests {
     #[test]
     fn mature_wallpapers_are_left_out_unless_asked_for() {
         let all = || vec![wallpaper("1", Rating::Everyone), wallpaper("2", Rating::Questionable), wallpaper("3", Rating::Mature)];
-        let (shown, hidden) = visible(all(), false);
+        let hide_all = settings::Content::default();
+        let (shown, hidden) = visible(all(), &hide_all);
         assert_eq!(shown.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["1"]);
         assert_eq!(hidden, 2);
-        let (shown, hidden) = visible(all(), true);
+        let (shown, hidden) = visible(all(), &settings::Content { show_sensitive: true, show_mature: true, blur_mature: false });
         assert_eq!((shown.len(), hidden), (3, 0));
+        // Only mature ones hidden: « Sensible » is listed, and only the mature one is counted out.
+        let (shown, hidden) = visible(all(), &settings::Content { show_sensitive: true, ..hide_all });
+        assert_eq!((shown.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), hidden), (vec!["1", "2"], 1));
     }
 
     #[test]
@@ -2227,19 +2263,22 @@ mod tests {
     #[test]
     fn library_menu() {
         let shelves = [collections::Collection { rotation: Default::default(), name: "Calme".into(), ids: vec!["1".into(), "2".into()] }];
-        let entries = menu_entries(200, 5, 3, &shelves);
+        let entries = menu_entries(Some(200), 5, 3, &shelves, &HashSet::new());
         let labels: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
         assert_eq!(labels, ["Ma bibliothèque", "Favoris (5)", "Base de test (200)", "À signaler (3)", "Calme (2)", "Nouvelle collection…"]);
+        // A hidden wallpaper is not counted.
+        let entries = menu_entries(Some(200), 5, 3, &shelves, &HashSet::from(["2".to_owned()]));
+        assert_eq!(entries[4].1, "Calme (1)");
         assert_eq!(entries[1].0, View::Favorites);
         assert_eq!(entries[4].0, View::Collection("Calme".into()));
         // No test base: its entry is gone, and creating a collection stays last.
-        let entries = menu_entries(0, 0, 0, &[]);
+        let entries = menu_entries(None, 0, 0, &[], &HashSet::new());
         assert_eq!(entries.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(), [View::Library, View::Favorites, View::Bugs, View::New]);
     }
 
     #[test]
     fn subscription_state_and_outcome() {
-        let mut ui = Ui { library: Vec::new(), hidden: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() };
+        let mut ui = Ui { library: Vec::new(), hidden: 0, hidden_ids: HashSet::new(), test_shown: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() };
         assert_eq!(subscription(&ui, &wallpaper("42", Rating::Everyone)), Some(true));
         assert_eq!(subscription(&ui, &wallpaper("43", Rating::Everyone)), Some(false));
         // A local folder that is not a Workshop number has no Steam line at all.

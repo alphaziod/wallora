@@ -234,9 +234,9 @@ impl Filter {
         };
     }
 
-    /// The arguments of `wallora-steam browse` for this filter. `hide_mature`: the library's own
-    /// setting, which wins over the rating boxes.
-    pub fn args(&self, text: &str, page: u32, hide_mature: bool) -> Vec<String> {
+    /// The arguments of `wallora-steam browse` for this filter. `hidden`: the age rating tags
+    /// the library's own settings leave out, which win over the rating boxes.
+    pub fn args(&self, text: &str, page: u32, hidden: &[&str]) -> Vec<String> {
         let (_, key, days) = SORTS[self.sort.min(SORTS.len() - 1)];
         let mut args = vec!["browse".to_owned(), key.to_owned(), page.max(1).to_string()];
         if days > 0 {
@@ -247,9 +247,14 @@ impl Filter {
             args.push(format!("text={text}"));
         }
         for group in &GROUPS {
-            if group.key == RATING && hide_mature {
+            if group.key == RATING && !hidden.is_empty() {
                 // Every wallpaper of the Workshop carries its author's age rating as a tag.
-                args.push("tag=Everyone".to_owned());
+                let ticked: Vec<&str> = group.tags().filter(|t| !self.off.contains(*t) && !hidden.contains(t)).collect();
+                match ticked.as_slice() {
+                    [one] => args.push(format!("tag={one}")),
+                    [] => args.push("tag=Everyone".to_owned()),
+                    _ => args.extend(group.tags().filter(|t| self.off.contains(*t) || hidden.contains(t)).map(|t| format!("not={t}"))),
+                }
                 continue;
             }
             match group.mode {
@@ -293,7 +298,7 @@ fn heading(group: &Group, filter: &Filter) -> String {
 
 /// The filters panel. `changed` runs after the user ticks, unticks or resets (the filter is
 /// already saved).
-pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn() + 'static) -> gtk::Widget {
+pub fn panel(filter: &Rc<RefCell<Filter>>, hidden: Vec<&'static str>, changed: impl Fn() + 'static) -> gtk::Widget {
     let changed: Rc<dyn Fn()> = Rc::new(changed);
     // Set while the boxes are being put in step with the filter: their signals then do nothing.
     let syncing = Rc::new(Cell::new(false));
@@ -347,9 +352,16 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
         let expander = gtk::Expander::builder().label_widget(&title).expanded(group.open).child(&inside).css_classes(["wallora-filter-group"]).build();
         all.append(&expander);
 
-        if group.key == RATING && hide_mature {
-            inside.append(&gtk::Label::builder().label(tr("Tout public seulement : le contenu mature est masqué (Réglages → Bibliothèque).")).xalign(0.0).wrap(true).max_width_chars(30).css_classes(["caption", "dim-label"]).build());
+        let rating = group.key == RATING;
+        if rating && hidden.len() >= 2 {
+            inside.append(&gtk::Label::builder().label(tr("Tout public seulement : le contenu sensible et mature est masqué (Réglages → Bibliothèque).")).xalign(0.0).wrap(true).max_width_chars(30).css_classes(["caption", "dim-label"]).build());
             continue;
+        }
+        if rating && hidden.contains(&"Mature") {
+            inside.append(&gtk::Label::builder().label(tr("Le contenu mature est masqué (Réglages → Bibliothèque).")).xalign(0.0).wrap(true).max_width_chars(30).css_classes(["caption", "dim-label"]).build());
+        }
+        if rating && hidden.contains(&"Questionable") {
+            inside.append(&gtk::Label::builder().label(tr("Le contenu sensible est masqué (Réglages → Bibliothèque).")).xalign(0.0).wrap(true).max_width_chars(30).css_classes(["caption", "dim-label"]).build());
         }
         let count = group.tags().count();
         if group.mode == Mode::Shown && count > 4 {
@@ -375,7 +387,8 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hide_mature: bool, changed: impl Fn()
             // Short names side by side, the others one under the other.
             let columns = if count > 8 { 2 } else { 1 };
             let grid = gtk::Grid::builder().column_homogeneous(true).column_spacing(6).build();
-            for (at, (tag, text)) in section.tags.iter().enumerate() {
+            let tags: Vec<&(&'static str, &'static str)> = section.tags.iter().filter(|(tag, _)| !(rating && hidden.contains(tag))).collect();
+            for (at, &&(tag, text)) in tags.iter().enumerate() {
                 // A name too long for its column is cut with "…" (whole in its tooltip)
                 // instead of going past the panel.
                 let shown = tr(text);
@@ -413,19 +426,21 @@ mod tests {
     fn what_is_asked_of_steam() {
         let filter = Filter::default();
         // The starting point: popular over the year, the two unplayable types left out.
-        assert_eq!(filter.args("", 1, false), ["browse", "trend", "1", "days=365", "not=Web", "not=Application"]);
+        assert_eq!(filter.args("", 1, &[]), ["browse", "trend", "1", "days=365", "not=Web", "not=Application"]);
         // The library's "hide mature" setting wins over the rating boxes.
-        assert_eq!(filter.args("", 1, true), ["browse", "trend", "1", "days=365", "not=Web", "not=Application", "tag=Everyone"]);
+        assert_eq!(filter.args("", 1, &["Questionable", "Mature"]), ["browse", "trend", "1", "days=365", "not=Web", "not=Application", "tag=Everyone"]);
+        // Only mature left out: « Sensible » is still listed.
+        assert_eq!(filter.args("", 1, &["Mature"]), ["browse", "trend", "1", "days=365", "not=Web", "not=Application", "not=Mature"]);
         // Words are tidied; a page below 1 is the first one.
         let recent = Filter { sort: 4, ..Filter::default() };
-        assert_eq!(recent.args("  night   city ", 0, false), ["browse", "recent", "1", "text=night city", "not=Web", "not=Application"]);
+        assert_eq!(recent.args("  night   city ", 0, &[]), ["browse", "recent", "1", "text=night city", "not=Web", "not=Application"]);
         // "Show only" requires; an unticked box excludes; a single ticked box of a group asks for it.
         let picky = Filter { sort: 1, only: tags(&["HDR", "Approved"]), off: tags(&["Web", "Application", "Video", "Mature", "Questionable"]) };
-        assert_eq!(picky.args("", 3, false), ["browse", "trend", "3", "days=7", "tag=Approved", "tag=HDR", "tag=Scene", "tag=Everyone"]);
+        assert_eq!(picky.args("", 3, &[]), ["browse", "trend", "3", "days=7", "tag=Approved", "tag=HDR", "tag=Scene", "tag=Everyone"]);
         let no_anime = Filter { off: tags(&["Web", "Application", "Anime", "Girls"]), ..Filter::default() };
-        assert_eq!(no_anime.args("", 1, false), ["browse", "trend", "1", "days=365", "not=Web", "not=Application", "not=Anime", "not=Girls"]);
+        assert_eq!(no_anime.args("", 1, &[]), ["browse", "trend", "1", "days=365", "not=Web", "not=Application", "not=Anime", "not=Girls"]);
         // A sort index out of range does not panic.
-        assert_eq!(Filter { sort: 99, ..Filter::default() }.args("", 1, false)[1], "votes");
+        assert_eq!(Filter { sort: 99, ..Filter::default() }.args("", 1, &[])[1], "votes");
     }
 
     #[test]

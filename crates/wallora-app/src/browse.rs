@@ -50,6 +50,9 @@ pub type Changed = Rc<dyn Fn(&[String])>;
 /// to download at once (none: just open it).
 pub type Manage = Rc<dyn Fn(&gtk::Widget, Vec<String>)>;
 
+/// Something to do again later (rebuilding the filters panel).
+type Action = Rc<dyn Fn()>;
+
 /// What the page asks of the main window.
 #[derive(Clone)]
 pub struct Hooks {
@@ -63,8 +66,12 @@ struct State {
     items: Vec<(WorkshopItem, Option<String>)>,
     selected: Option<usize>,
     subscribed: HashSet<String>,
+    /// Subscribed to from this page while the app runs: kept when Steam's list is read again
+    /// before Steam has written them.
+    subscribed_here: HashSet<String>,
     /// Mature wallpapers are left out of the list, or listed with a blurred preview.
-    hide_mature: bool,
+    /// The age rating tags the settings leave out (`settings::Content::hidden_tags`).
+    hidden: Vec<&'static str>,
     blur_mature: bool,
     /// Counts the requests sent: an answer to an older one is dropped.
     request: u64,
@@ -393,8 +400,9 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         items: Vec::new(),
         selected: None,
         subscribed: workshop::subscriptions(),
-        hide_mature: !content.show_mature,
-        blur_mature: content.show_mature && content.blur_mature,
+        subscribed_here: HashSet::new(),
+        hidden: content.hidden_tags(),
+        blur_mature: content.blurs(),
         request: 0,
     }));
 
@@ -512,7 +520,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             let (args, id) = {
                 let mut s = state.borrow_mut();
                 s.request += 1;
-                (filter.borrow().args(&w.search.text(), s.page, s.hide_mature), s.request)
+                (filter.borrow().args(&w.search.text(), s.page, &s.hidden), s.request)
             };
             w.status.set_label(&tr("Question posée à Steam…"));
             w.previous.set_sensitive(false);
@@ -570,6 +578,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             restart();
         });
     }
+    let rebuild_filters: Rc<RefCell<Option<Action>>> = Rc::default();
     {
         // The filters panel. Several boxes ticked in a row make one question to Steam, not one each.
         let show_count = {
@@ -580,20 +589,29 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             }
         };
         show_count();
+        let show_count = Rc::new(show_count);
         let waiting = Rc::new(std::cell::Cell::new(0u64));
-        let restart = restart.clone();
-        let hide_mature = state.borrow().hide_mature;
-        filters_place.set_child(Some(&filters::panel(&filter, hide_mature, move || {
-            show_count();
-            let turn = waiting.get() + 1;
-            waiting.set(turn);
-            let (waiting, restart) = (waiting.clone(), restart.clone());
-            glib::timeout_add_local_once(std::time::Duration::from_millis(450), move || {
-                if waiting.get() == turn {
-                    restart();
-                }
-            });
-        })));
+        // Built again when the settings leave out other age ratings (see the page's `map`).
+        let build_filters: Action = {
+            let (state, filter, place, restart) = (state.clone(), filter.clone(), filters_place.clone(), restart.clone());
+            Rc::new(move || {
+                let hidden = state.borrow().hidden.clone();
+                let (show_count, waiting, restart) = (show_count.clone(), waiting.clone(), restart.clone());
+                place.set_child(Some(&filters::panel(&filter, hidden, move || {
+                    show_count();
+                    let turn = waiting.get() + 1;
+                    waiting.set(turn);
+                    let (waiting, restart) = (waiting.clone(), restart.clone());
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(450), move || {
+                        if waiting.get() == turn {
+                            restart();
+                        }
+                    });
+                })));
+            })
+        };
+        build_filters();
+        *rebuild_filters.borrow_mut() = Some(build_filters);
         w.filters.connect_toggled(move |button| {
             filters_place.set_reveal_child(button.is_active());
             let mut cfg = settings::load();
@@ -646,6 +664,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                     }
                 };
                 state.borrow_mut().subscribed.extend(done.iter().cloned());
+                state.borrow_mut().subscribed_here.extend(done.iter().cloned());
                 show_picked(&w3, &state.borrow());
                 w3.note.set_label(&note);
                 if !done.is_empty() {
@@ -724,10 +743,33 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         popover.connect_show(move |popover| fill_shelf(&w2, popover, &state, &hooks));
     }
     {
-        // Back on the page: what is on the disk may have changed (a wallpaper deleted from the
-        // library), the panel says it again.
-        let (w2, state) = (w.clone(), state.clone());
-        w.root.connect_map(move |_| show_picked(&w2, &state.borrow()));
+        // Back on the page, everything the page knows is read again: the subscriptions, what is
+        // on the disk (a wallpaper deleted from the library), and what the settings leave out
+        // (the page then asks Steam again, with its filters rebuilt).
+        let (w2, state, load, rebuild_filters) = (w.clone(), state.clone(), load.clone(), rebuild_filters.clone());
+        let seen = std::cell::Cell::new(false);
+        w.root.connect_map(move |_| {
+            let content = settings::Content::load();
+            let settings_changed = {
+                let mut s = state.borrow_mut();
+                let mut subscribed = workshop::subscriptions();
+                // Subscribed from this page: Steam writes its list a moment later.
+                subscribed.extend(s.subscribed_here.iter().cloned());
+                s.subscribed = subscribed;
+                let changed = s.hidden != content.hidden_tags() || s.blur_mature != content.blurs();
+                s.hidden = content.hidden_tags();
+                s.blur_mature = content.blurs();
+                changed
+            };
+            if settings_changed && seen.get() {
+                if let Some(rebuild) = rebuild_filters.borrow().clone() {
+                    rebuild();
+                }
+                load();
+            }
+            seen.set(true);
+            show_picked(&w2, &state.borrow());
+        });
     }
     {
         // The first page is asked for when the page is first shown, not when the application starts.
@@ -869,13 +911,16 @@ fn show_empty(w: &Widgets, title: &str, why: &str) {
 }
 
 /// What the status line says of a page.
-fn page_summary(total: u32, page: u32, pages: u32, hide_mature: bool) -> String {
+fn page_summary(total: u32, page: u32, pages: u32, hidden: &[&str]) -> String {
     if total == 0 {
         return tr("Aucun fond ne correspond.");
     }
     let mut text = trf("{0} {1} · page {2} sur {3}", &[&thousands(total), &tr(if total == 1 { "fond" } else { "fonds" }), &thousands(page), &thousands(pages)]);
-    if hide_mature {
-        text.push_str(&tr(" · contenu mature masqué (Réglages → Bibliothèque)"));
+    match hidden {
+        [] => {}
+        [one] if *one == "Mature" => text.push_str(&tr(" · contenu mature masqué (Réglages → Bibliothèque)")),
+        [_] => text.push_str(&tr(" · contenu sensible masqué (Réglages → Bibliothèque)")),
+        _ => text.push_str(&tr(" · contenu sensible et mature masqué (Réglages → Bibliothèque)")),
     }
     text
 }
@@ -888,7 +933,7 @@ fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
         s.pages = page.pages();
         s.page = s.page.min(s.pages);
         s.selected = None;
-        (s.blur_mature, page_summary(page.total, s.page, s.pages, s.hide_mature), s.page, s.pages)
+        (s.blur_mature, page_summary(page.total, s.page, s.pages, &s.hidden), s.page, s.pages)
     };
     w.flow.remove_all();
     BADGES.with(|b| b.borrow_mut().clear());
@@ -1037,9 +1082,10 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1000), "1\u{202f}000");
         assert_eq!(thousands(2713554), "2\u{202f}713\u{202f}554");
-        assert_eq!(page_summary(0, 1, 1, true), "Aucun fond ne correspond.");
-        assert_eq!(page_summary(1, 1, 1, false), "1 fond · page 1 sur 1");
-        assert_eq!(page_summary(12416, 2, 249, true), "12\u{202f}416 fonds · page 2 sur 249 · contenu mature masqué (Réglages → Bibliothèque)");
+        assert_eq!(page_summary(0, 1, 1, &["Mature"]), "Aucun fond ne correspond.");
+        assert_eq!(page_summary(1, 1, 1, &[]), "1 fond · page 1 sur 1");
+        assert_eq!(page_summary(12416, 2, 249, &["Questionable", "Mature"]), "12\u{202f}416 fonds · page 2 sur 249 · contenu sensible et mature masqué (Réglages → Bibliothèque)");
+        assert_eq!(page_summary(12416, 2, 249, &["Mature"]), "12\u{202f}416 fonds · page 2 sur 249 · contenu mature masqué (Réglages → Bibliothèque)");
     }
 
     #[test]

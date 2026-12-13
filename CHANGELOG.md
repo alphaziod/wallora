@@ -9,6 +9,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - « Télécharger et essayer » in the Workshop panel: once downloaded, the wallpaper is put on every screen and Wallora asks « Garder ? Oui / Non ». No brings back the wallpaper of before (and each screen's own one) and deletes the new one from the disk. Several asked at once download one after the other, and each one that has come waits until the question about the previous one is answered. No deletes every copy of it.
 
 ### Changed
+- « Sensible » and « Mature » have their own switch in Settings → Bibliothèque: either can be hidden (« Sensible » follows the old mature switch until it is changed). The library, the Workshop's search and filters, collections, rotation, shortcuts and automatic switching follow both.
+- The counts of the library menu (favourites, test base, « À signaler », collections) and of the Rotation page leave out the wallpapers hidden by those settings: 20 wallpapers, 5 of them hidden, read 15.
+- Back on the library tab, the library is read again and the wallpaper playing is selected, its settings in the details panel. Back on the Workshop tab, the subscriptions, what is on the disk and the hidden ratings are read again.
 - A wallpaper the Steam client downloads without a subscription is moved into Wallora's folder: Steam keeps no copy of it (it used to stay twice on the disk). Subscribed wallpapers stay in Steam's folder.
 
 ### Fixed

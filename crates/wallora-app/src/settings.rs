@@ -65,19 +65,50 @@ pub fn save(m: &Map<String, Value>) {
     }
 }
 
-/// What the library shows of the wallpapers rated questionable or mature.
+/// What the library shows of the wallpapers rated « Sensible » (questionable) or mature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Content {
-    /// Listed at all (off by default).
+    /// Wallpapers rated « Sensible » listed at all (key `showsensitive`; before it existed,
+    /// `showmature` said it for both).
+    pub show_sensitive: bool,
+    /// Mature wallpapers listed at all (off by default).
     pub show_mature: bool,
-    /// Listed with a blurred preview.
+    /// Those listed are shown with a blurred preview.
     pub blur_mature: bool,
 }
 
 impl Content {
     fn of(cfg: &Map<String, Value>) -> Self {
         let on = |k: &str| cfg.get(k).and_then(Value::as_bool).unwrap_or(false);
-        Content { show_mature: on("showmature"), blur_mature: on("blurmature") }
+        let show_mature = on("showmature");
+        let show_sensitive = cfg.get("showsensitive").and_then(Value::as_bool).unwrap_or(show_mature);
+        Content { show_sensitive, show_mature, blur_mature: on("blurmature") }
+    }
+
+    /// Whether a wallpaper of this rating is listed.
+    pub fn shows(&self, rating: wallora_library::Rating) -> bool {
+        match rating {
+            wallora_library::Rating::Everyone => true,
+            wallora_library::Rating::Questionable => self.show_sensitive,
+            wallora_library::Rating::Mature => self.show_mature,
+        }
+    }
+
+    /// The Workshop's age rating tags of the wallpapers left out.
+    pub fn hidden_tags(&self) -> Vec<&'static str> {
+        let mut tags = Vec::new();
+        if !self.show_sensitive {
+            tags.push("Questionable");
+        }
+        if !self.show_mature {
+            tags.push("Mature");
+        }
+        tags
+    }
+
+    /// Whether wallpapers not rated « Tout public » that are listed get a blurred preview.
+    pub fn blurs(&self) -> bool {
+        self.blur_mature && (self.show_sensitive || self.show_mature)
     }
 
     /// As saved in the settings file.
@@ -431,23 +462,38 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     interface.add(&language_row());
     library.add(&interface);
     let mature = adw::PreferencesGroup::builder()
-        .title(tr("Contenu mature"))
-        .description(tr("Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les deux interrupteurs éteints : ces fonds sont listés comme les autres."))
+        .title(tr("Contenu sensible et mature"))
+        .description(tr("Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les interrupteurs éteints : ces fonds sont listés comme les autres."))
         .build();
-    // The switch reads "hide" and is on by default, so that everything off means nothing is held
-    // back; the file keeps the opposite, `showmature`, off by default.
+    // The switches read "hide" and are on by default, so that everything off means nothing is
+    // held back; the file keeps the opposite, `showsensitive` / `showmature`, off by default.
+    let hide_sensitive = adw::SwitchRow::builder()
+        .title(tr("Masquer le contenu sensible"))
+        .subtitle(tr("Les fonds classés « Sensible » ne sont pas listés"))
+        .active(!content_before.show_sensitive)
+        .build();
     let hide = adw::SwitchRow::builder()
         .title(tr("Masquer le contenu mature"))
-        .subtitle(tr("Ces fonds ne sont pas listés dans la bibliothèque"))
+        .subtitle(tr("Les fonds classés « Mature » ne sont pas listés"))
         .active(!content_before.show_mature)
         .build();
     let blur = adw::SwitchRow::builder()
-        .title(tr("Flouter le contenu mature"))
-        .subtitle(tr("Ces fonds sont listés, avec un aperçu flou"))
+        .title(tr("Flouter le contenu sensible ou mature"))
+        .subtitle(tr("Ceux qui sont listés ont un aperçu flou"))
         .active(content_before.blur_mature)
         .build();
-    // Blurring only means something for wallpapers that are listed.
-    hide.bind_property("active", &blur, "sensitive").invert_boolean().sync_create().build();
+    // Blurring only means something when one of the two is listed.
+    let blur_sensitive = {
+        let (a, b, blur) = (hide_sensitive.clone(), hide.clone(), blur.clone());
+        move || blur.set_sensitive(!(a.is_active() && b.is_active()))
+    };
+    blur_sensitive();
+    let follow = std::rc::Rc::new(blur_sensitive);
+    for row in [&hide_sensitive, &hide] {
+        let follow = follow.clone();
+        row.connect_active_notify(move |_| follow());
+    }
+    mature.add(&hide_sensitive);
     mature.add(&hide);
     mature.add(&blur);
     library.add(&mature);
@@ -463,11 +509,12 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
 
     dialog.connect_closed(move |_| {
         // The two switches are read as they stand when the window closes: what is saved is what was on screen.
-        let content = Content { show_mature: !hide.is_active(), blur_mature: blur.is_active() };
+        let content = Content { show_sensitive: !hide_sensitive.is_active(), show_mature: !hide.is_active(), blur_mature: blur.is_active() };
         let what = Changed { playback: changed.get(), library: content != content_before };
         if what.library {
             let mut c = cfg.borrow_mut();
             c.insert("showmature".into(), content.show_mature.into());
+            c.insert("showsensitive".into(), content.show_sensitive.into());
             c.insert("blurmature".into(), content.blur_mature.into());
         }
         if what.playback || what.library {
@@ -577,9 +624,16 @@ mod tests {
     #[test]
     fn mature_content_is_hidden_by_default() {
         let cfg = |v: Value| Content::of(v.as_object().unwrap());
-        assert_eq!(cfg(serde_json::json!({})), Content { show_mature: false, blur_mature: false });
-        assert_eq!(cfg(serde_json::json!({"preset": "max", "showmature": true})), Content { show_mature: true, blur_mature: false });
-        assert_eq!(cfg(serde_json::json!({"showmature": true, "blurmature": true})), Content { show_mature: true, blur_mature: true });
+        assert_eq!(cfg(serde_json::json!({})), Content { show_sensitive: false, show_mature: false, blur_mature: false });
+        // Saved before « Sensible » had its own switch: `showmature` said it for both.
+        assert_eq!(cfg(serde_json::json!({"preset": "max", "showmature": true})), Content { show_sensitive: true, show_mature: true, blur_mature: false });
+        assert_eq!(cfg(serde_json::json!({"showmature": true, "blurmature": true})), Content { show_sensitive: true, show_mature: true, blur_mature: true });
+        let only_sensitive = cfg(serde_json::json!({"showmature": false, "showsensitive": true}));
+        assert_eq!(only_sensitive, Content { show_sensitive: true, show_mature: false, blur_mature: false });
+        use wallora_library::Rating;
+        assert!(only_sensitive.shows(Rating::Everyone) && only_sensitive.shows(Rating::Questionable) && !only_sensitive.shows(Rating::Mature));
+        assert_eq!(only_sensitive.hidden_tags(), ["Mature"]);
+        assert_eq!(cfg(serde_json::json!({})).hidden_tags(), ["Questionable", "Mature"]);
         // Anything that is not `true` keeps them hidden.
         assert!(!cfg(serde_json::json!({"showmature": "yes"})).show_mature);
     }
