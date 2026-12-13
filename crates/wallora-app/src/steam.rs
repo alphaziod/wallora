@@ -245,24 +245,61 @@ fn client_step(line: &str) -> Option<Step> {
 }
 
 /// Makes sure the wallpaper Steam installed in `folder` stays: subscribed, Steam keeps it (and
-/// the library reads Steam's folders); otherwise it is copied into Wallora's own folder.
+/// the library reads Steam's folders); otherwise it is moved into Wallora's own folder, and Steam
+/// keeps no copy of it (a second copy took the disk twice, and « Non » to a trial deleted only
+/// one of them).
 fn keep(id: &str, folder: &std::path::Path) -> Result<(), String> {
+    keep_in(id, folder, &wallora_library::wallora_workshop_dir(), &steam_workshop_dirs(), &wallora_library::steam::subscriptions())
+}
+
+/// `keep`, with Wallora's folder, Steam's workshop folders and the subscriptions given.
+fn keep_in(id: &str, folder: &std::path::Path, wallora_dir: &std::path::Path, steam_dirs: &[std::path::PathBuf], subscribed: &std::collections::HashSet<String>) -> Result<(), String> {
     if !id.bytes().all(|b| b.is_ascii_digit()) || id.is_empty() {
         return Err(tr("identifiant invalide"));
     }
-    if wallora_library::steam::subscriptions().contains(id) {
+    if subscribed.contains(id) {
         return Ok(());
     }
-    let to = wallora_library::wallora_workshop_dir().join(id);
-    if to.is_dir() {
-        return Ok(());
-    }
-    let part = to.with_extension("part");
-    let _ = std::fs::remove_dir_all(&part);
-    copy_tree(folder, &part).and_then(|_| std::fs::rename(&part, &to)).map_err(|e| {
+    let to = wallora_dir.join(id);
+    let at_steam = steam_copy(id, folder, steam_dirs);
+    if !to.is_dir() {
+        let part = to.with_extension("part");
         let _ = std::fs::remove_dir_all(&part);
-        e.to_string()
-    })
+        let _ = std::fs::create_dir_all(wallora_dir);
+        // Moved out of Steam's folder when it is on the same disk, else copied.
+        let moved = at_steam.is_some() && std::fs::rename(folder, &part).is_ok();
+        let made = if moved { Ok(()) } else { copy_tree(folder, &part) };
+        if let Err(e) = made.and_then(|_| std::fs::rename(&part, &to)) {
+            if moved {
+                let _ = std::fs::rename(&part, folder);
+            } else {
+                let _ = std::fs::remove_dir_all(&part);
+            }
+            return Err(e.to_string());
+        }
+    }
+    if let Some(copy) = at_steam.filter(|c| c.exists()) {
+        match std::fs::remove_dir_all(&copy) {
+            Ok(()) => crate::journal::info(format!("{id}: Steam's copy deleted, Wallora keeps its own")),
+            Err(e) => crate::journal::warn(format!("{id}: Steam's copy {} not deleted: {e}", copy.display())),
+        }
+    }
+    Ok(())
+}
+
+/// Steam's workshop folders of Wallpaper Engine, one per Steam library.
+fn steam_workshop_dirs() -> Vec<std::path::PathBuf> {
+    wallora_library::folders().into_iter().filter(|(_, s)| *s == wallora_library::Source::Steam).map(|(d, _)| d).collect()
+}
+
+/// `folder`, when it is a copy Steam keeps of the wallpaper `id`: a real folder (not a link)
+/// named by the number, directly in one of Steam's workshop folders.
+fn steam_copy(id: &str, folder: &std::path::Path, steam_dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let real = folder.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let named = folder.file_name().is_some_and(|n| n == id);
+    let parent = folder.parent()?.canonicalize().ok()?;
+    let in_steam = steam_dirs.iter().any(|d| d.canonicalize().is_ok_and(|d| d == parent));
+    (real && named && in_steam).then(|| folder.to_path_buf())
 }
 
 /// Copies a folder and everything in it; links are left out.
@@ -450,6 +487,45 @@ impl Drop for Download {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_wallpaper_kept_leaves_no_copy_at_steam() {
+        let root = std::env::temp_dir().join(format!("wallora-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (steam, wallora) = (root.join("steam/431960"), root.join("wallora/431960"));
+        let folder = steam.join("42");
+        std::fs::create_dir_all(folder.join("materials")).unwrap();
+        std::fs::write(folder.join("project.json"), "{}").unwrap();
+        std::fs::write(folder.join("materials/a.tex"), "x").unwrap();
+        let none = std::collections::HashSet::new();
+        keep_in("42", &folder, &wallora, std::slice::from_ref(&steam), &none).unwrap();
+        assert!(wallora.join("42/materials/a.tex").is_file());
+        assert!(!folder.exists(), "Steam keeps no copy");
+
+        // Already in Wallora's folder: Steam's new copy is deleted, Wallora's left as it is.
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.json"), "{}").unwrap();
+        keep_in("42", &folder, &wallora, std::slice::from_ref(&steam), &none).unwrap();
+        assert!(!folder.exists());
+        assert!(wallora.join("42/materials/a.tex").is_file());
+
+        // Subscribed: Steam's copy is the only one, it stays.
+        let other = steam.join("7");
+        std::fs::create_dir_all(&other).unwrap();
+        let subscribed = std::collections::HashSet::from(["7".to_owned()]);
+        keep_in("7", &other, &wallora, std::slice::from_ref(&steam), &subscribed).unwrap();
+        assert!(other.is_dir());
+        assert!(!wallora.join("7").exists());
+
+        // A folder outside Steam's workshop folders is never deleted.
+        let elsewhere = root.join("elsewhere/9");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        keep_in("9", &elsewhere, &wallora, std::slice::from_ref(&steam), &none).unwrap();
+        assert!(wallora.join("9").is_dir());
+        assert!(elsewhere.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
 
     #[test]

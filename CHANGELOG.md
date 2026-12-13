@@ -6,7 +6,10 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Added
 - The right-click menu of a card has « S'abonner » / « Se désabonner… » for Workshop wallpapers, and « Supprimer du disque… » for every wallpaper (Steam's folder, your own folders, the test base), not only those Wallora downloaded. A wallpaper subscribed in Steam's folder is unsubscribed first (Steam would download it again). Links and folders without a `project.json` are never deleted.
-- « Télécharger et essayer » in the Workshop panel: once downloaded, the wallpaper is put on every screen and Wallora asks « Garder ? Oui / Non ». No brings back the wallpaper of before (and each screen's own one) and deletes the new one from the disk. Several asked at once download one after the other, and each one that has come waits until the question about the previous one is answered. A wallpaper the Steam client downloaded has a copy in Steam's folder and one in Wallora's: the trial plays Wallora's, and No deletes both.
+- « Télécharger et essayer » in the Workshop panel: once downloaded, the wallpaper is put on every screen and Wallora asks « Garder ? Oui / Non ». No brings back the wallpaper of before (and each screen's own one) and deletes the new one from the disk. Several asked at once download one after the other, and each one that has come waits until the question about the previous one is answered. No deletes every copy of it.
+
+### Changed
+- A wallpaper the Steam client downloads without a subscription is moved into Wallora's folder: Steam keeps no copy of it (it used to stay twice on the disk). Subscribed wallpapers stay in Steam's folder.
 
 ### Fixed
 - Animated parts (puppets) drawn with opaque blending no longer show a black rectangle around them (an eye of 3764725758 had a black box over the face): they are placed with their transparency, as Wallpaper Engine draws only their mesh.

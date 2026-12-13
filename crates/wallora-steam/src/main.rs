@@ -283,7 +283,11 @@ fn download(client: &Client<ClientManager>, single: &SingleClient<ClientManager>
     let mut failed = 0;
     for &id in ids {
         let item = PublishedFileId(id);
-        let installed = |ugc: &steamworks::UGC<ClientManager>| ugc.item_install_info(item).filter(|_| ugc.item_state(item).contains(ItemState::INSTALLED) && !ugc.item_state(item).contains(ItemState::NEEDS_UPDATE));
+        // Installed for Steam, and its folder really there: Wallora moves the wallpapers it keeps
+        // out of Steam's folder, which Steam may still believe installed.
+        let installed = |ugc: &steamworks::UGC<ClientManager>| {
+            ugc.item_install_info(item).filter(|info| ugc.item_state(item).contains(ItemState::INSTALLED) && !ugc.item_state(item).contains(ItemState::NEEDS_UPDATE) && std::path::Path::new(&info.folder).join("project.json").is_file())
+        };
         if let Some(info) = installed(&ugc) {
             println!("installed {id} {}", one_line(&info.folder));
             continue;
