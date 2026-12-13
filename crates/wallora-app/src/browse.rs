@@ -113,6 +113,8 @@ struct Fetch {
     secret: gtk::PasswordEntry,
     text: gtk::Entry,
     ok: gtk::Button,
+    /// Said when the Steam client runs: steamcmd's login takes its session.
+    kicked: gtk::Label,
 }
 
 impl Fetch {
@@ -135,8 +137,10 @@ impl Fetch {
         // The question first: it is what waits for the user.
         root.append(&ask);
         root.append(&badge.root);
+        let kicked = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).label(tr("Pendant le téléchargement, Steam se déconnecte (steamcmd utilise ton compte). Ensuite, dans Steam : menu Steam → Passer en ligne.")).build();
+        root.append(&kicked);
         root.append(&cancel);
-        Fetch { root, badge, cancel, ask, question, secret, text, ok }
+        Fetch { root, badge, cancel, ask, question, secret, text, ok, kicked }
     }
 }
 
@@ -627,7 +631,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
                     Ok(output) | Err(Failure::Partial(output)) => {
                         let (done, failed) = workshop::parse_changes(output);
                         let note = match failed.first() {
-                            Some((_, why)) => trf("Steam a refusé : {0}", &[why]),
+                            Some((_, why)) => trf("Steam a refusé : {0}", &[&steam::reason(why)]),
                             None if done.is_empty() => tr("Steam n'a rien répondu."),
                             None => trf("Abonné à « {0} ». Pour l'avoir sur ce disque : « Télécharger ».", &[&item.title]),
                         };
@@ -958,6 +962,7 @@ fn show_fetch(w: &Widgets, s: &State) {
     }
     w.fetch.badge.show(progress.as_ref());
     w.fetch.cancel.set_visible(going);
+    w.fetch.kicked.set_visible(going && steam::client_running());
     // Steam's question concerns the run: shown on the wallpapers it holds.
     let question = downloads::question().filter(|_| progress.is_some());
     w.fetch.ask.set_visible(question.is_some());

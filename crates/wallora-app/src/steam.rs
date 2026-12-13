@@ -225,6 +225,22 @@ pub fn helper(args: &[String]) -> Result<String, Failure> {
     Failure::of(output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), &String::from_utf8_lossy(&output.stderr))
 }
 
+/// Steam's reason for refusing a change, said so the user can act on it.
+pub fn reason(why: &str) -> String {
+    if why.contains("network connection to steam") {
+        // Seen on 2026-12-13: steamcmd logged in with the same account, Steam answered
+        // « Session Replaced » to the client, which does not reconnect by itself.
+        return tr("Steam est hors ligne. Après un téléchargement, c'est normal : steamcmd utilise ton compte et Steam se déconnecte. Dans Steam : menu Steam → Passer en ligne (ou relance Steam).");
+    }
+    why.to_owned()
+}
+
+/// Whether the Steam client runs (`~/.steam/steam.pid` names a live process).
+pub fn client_running() -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    std::fs::read_to_string(home.join(".steam/steam.pid")).ok().and_then(|t| t.trim().parse::<u32>().ok()).is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+}
+
 // ---------- steamcmd ----------
 
 /// What a running download reports, in order.
