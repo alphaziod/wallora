@@ -10,7 +10,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Changed
 - « Sensible » and « Mature » have their own switch in Settings → Bibliothèque: either can be hidden (« Sensible » follows the old mature switch until it is changed). The library, the Workshop's search and filters, collections, rotation, shortcuts and automatic switching follow both.
-- The counts of the library menu (favourites, test base, « À signaler », collections) and of the Rotation page leave out the wallpapers hidden by those settings: 20 wallpapers, 5 of them hidden, read 15.
+- The counts of the library menu (favourites, test base, « À signaler », collections) and of the Rotation page leave out the wallpapers hidden by those settings: 20 wallpapers, 5 of them hidden, read 15. The library's own count no longer says how many are hidden.
 - Back on the library tab, the library is read again and the wallpaper playing is selected, its settings in the details panel. Back on the Workshop tab, the subscriptions, what is on the disk and the hidden ratings are read again.
 - A wallpaper the Steam client downloads without a subscription is moved into Wallora's folder: Steam keeps no copy of it (it used to stay twice on the disk). Subscribed wallpapers stay in Steam's folder.
 

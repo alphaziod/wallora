@@ -752,7 +752,7 @@ fn orientation(w: &Wallpaper) -> Option<Shape> {
 const EMPTY_TITLE: &str = "Aucun fond trouvé";
 const EMPTY_TEXT: &str = "Wallora lit les fonds Wallpaper Engine téléchargés par Steam et ceux qu'il télécharge lui-même. \
                           Abonne-toi à des fonds sur le Workshop, ou ajoute-les ici bientôt.";
-const HIDDEN_HINT: &str = "Contenu mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu mature ».";
+const HIDDEN_HINT: &str = "Contenu sensible ou mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu sensible » ou « Masquer le contenu mature ».";
 
 #[derive(Clone)]
 struct Inspector {
@@ -1021,7 +1021,7 @@ fn build(app: &adw::Application) {
     }
 
     // --- behaviour ---
-    // "12 fonds", "3 / 12 fonds" while searching, then how many mature wallpapers are left out.
+    // "12 fonds", "3 / 12 fonds" while searching: the wallpapers listed only.
     let update_count = {
         let ui = ui.clone();
         let count = count.clone();
@@ -1030,14 +1030,9 @@ fn build(app: &adw::Application) {
             let total = ui.library.len();
             let shown = ui.library.iter().filter(|w| ui.orientation.accepts(w, &ui.search)).count();
             let fonds = tr(if total == 1 { "fond" } else { "fonds" });
-            let mut text = if shown == total { trf("{0} {1}", &[&total.to_string(), &fonds]) } else { trf("{0} / {1} {2}", &[&shown.to_string(), &total.to_string(), &fonds]) };
-            if ui.hidden > 0 {
-                let hidden = ui.hidden.to_string();
-                text.push_str(&if ui.hidden > 1 { trf(" · {0} masqués", &[&hidden]) } else { trf(" · {0} masqué", &[&hidden]) });
-            }
+            let text = if shown == total { trf("{0} {1}", &[&total.to_string(), &fonds]) } else { trf("{0} / {1} {2}", &[&shown.to_string(), &total.to_string(), &fonds]) };
+            // Only the wallpapers listed: those the settings hide are not counted, nor named.
             count.set_label(&text);
-            let hint = (ui.hidden > 0).then(|| tr(HIDDEN_HINT));
-            count.set_tooltip_text(hint.as_deref());
         }
     };
 

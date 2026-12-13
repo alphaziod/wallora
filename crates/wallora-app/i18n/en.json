@@ -6,8 +6,6 @@
   " · montre « {0} »": " · shows “{0}”",
   " · {0} au contenu mature laissé de côté (masqué dans les Réglages)": " · {0} with mature content left out (hidden in Settings)",
   " · {0} au contenu mature laissés de côté (masqué dans les Réglages)": " · {0} with mature content left out (hidden in Settings)",
-  " · {0} masqué": " · {0} hidden",
-  " · {0} masqués": " · {0} hidden",
   " · échelle {0} %": " · scale {0} %",
   ", {0} refusé": ", {0} refused",
   ", {0} refusés": ", {0} refused",
@@ -129,7 +127,6 @@
   "Connexion à Steam": "Log in to Steam",
   "Connexion à Steam…": "Logging in to Steam…",
   "Connexion à Steam… (la première fois, steamcmd se met d'abord à jour : une minute ou deux)": "Logging in to Steam… (the first time, steamcmd updates itself first: a minute or two)",
-  "Contenu mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu mature ».": "Mature content hidden. To see it: Settings → Library, turn off “Hide mature content”.",
   "Continuer": "Continue",
   "Copie impossible : {0}": "Copy failed: {0}",
   "Copier": "Copy",
@@ -817,5 +814,6 @@
   "Les fonds classés « Sensible » ne sont pas listés": "Wallpapers rated “Questionable” are not listed",
   "Les fonds que leur auteur a classés « Sensible » ou « Mature » sur le Workshop. Les interrupteurs éteints : ces fonds sont listés comme les autres.": "Wallpapers their author rated “Questionable” or “Mature” on the Workshop. With the switches off, they are listed like the others.",
   "Masquer le contenu sensible": "Hide questionable content",
-  "Tout public seulement : le contenu sensible et mature est masqué (Réglages → Bibliothèque).": "Everyone only: questionable and mature content is hidden (Settings → Library)."
+  "Tout public seulement : le contenu sensible et mature est masqué (Réglages → Bibliothèque).": "Everyone only: questionable and mature content is hidden (Settings → Library).",
+  "Contenu sensible ou mature masqué. Pour le voir : Réglages → Bibliothèque, éteindre « Masquer le contenu sensible » ou « Masquer le contenu mature ».": "Questionable or mature content hidden. To see it: Settings → Library, turn off “Hide questionable content” or “Hide mature content”."
 }
