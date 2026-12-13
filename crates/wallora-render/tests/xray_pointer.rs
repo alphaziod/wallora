@@ -158,3 +158,19 @@ fn the_xray_follows_the_pointer_on_a_wide_layer() {
         assert!(sw.abs_diff(sh) <= 2, "pointer {pointer:?}: a {sw}×{sh} spot is not round");
     }
 }
+
+#[test]
+fn a_pointer_over_another_screen_shows_no_xray() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let Some(shared) = shared() else { return };
+    let root = scratch("outside");
+    let (w, h) = (64, 64);
+    let scene = wallpaper(&root.0, &shared, w, h, 0.25);
+    let assets = Assets::open(root.0.clone(), Some(shared)).unwrap();
+    // A screen showing the same wallpaper, the pointer on the screen to its left or right: it
+    // sees the pointer outside its picture, and its X-ray must not show anywhere.
+    for pointer in [[-0.6f32, 0.5], [1.6, 0.3], [0.5, -0.7]] {
+        let f = frame(&gpu, &assets, &scene, w, h, pointer);
+        assert_eq!(red_spot(&f, w, h), None, "pointer {pointer:?} is off this screen");
+    }
+}

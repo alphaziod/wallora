@@ -5,6 +5,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 ## [Unreleased]
 
 ### Fixed
+- With two screens showing the same wallpaper, the screen without the cursor no longer draws the cursor effects (X-ray, ripples) at the other screen's position: each screen sees the cursor where it is relative to itself.
 - The cursor is given to shaders the right way up (0 at the top, as Wallpaper Engine gives it): the X-ray effect now shows under the cursor instead of mirrored vertically, and so do cursor ripples and eyes that follow the cursor.
 
 ### Changed

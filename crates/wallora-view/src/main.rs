@@ -321,6 +321,19 @@ fn cover_point(scene: (u32, u32), window: (u32, u32), frame: Frame, mode: wallor
     point.iter().all(|v| (0.0..=1.0).contains(v)).then_some(point)
 }
 
+/// A global GNOME position (logical pixels) in the true pixels of `screen`, from its top left:
+/// outside the screen too.
+fn screen_pixels(screen: &wallora_desktop::gnome::Screen, [x, y]: [f64; 2]) -> [f32; 2] {
+    let [sx, sy, sw, sh] = screen.logical;
+    [((x - sx) * screen.native.0 as f64 / sw) as f32, ((y - sy) * screen.native.1 as f64 / sh) as f32]
+}
+
+/// Like `cover_point`, for a point outside the window too (the pointer over another screen):
+/// where it lies relative to this screen's picture, beyond 0..1.
+fn outside_point(scene: (u32, u32), window: (u32, u32), frame: Frame, mode: wallora_scene::framing::Mode, p: [f32; 2]) -> [f32; 2] {
+    Cover::placed(scene, window, frame, mode).unproject(p)
+}
+
 /// The connector each monitor's window is named after, in the monitors' order. The extension
 /// places a window by its connector, so an output winit cannot name takes the screen no named
 /// monitor claimed: without a connector it had no window at all, and that screen kept GNOME's
@@ -856,6 +869,30 @@ impl App {
             let seen = seen_size(gnome_ext, (w.config.width, w.config.height), w.gnome.as_ref().map(|s| s.native));
             *point = cover_point(l.playing[w.playing].wallpaper(wp).size, seen, w.frame, w.renderer.layout().mode, p);
         }
+        // What each screen's shaders see: the screen the pointer is over sees it as above; the
+        // others see it where it is relative to them, outside their picture, as Wallpaper
+        // Engine gives it to each screen. Given the other screen's point, a screen showing the
+        // same wallpaper drew the cursor effects (X-ray, ripples) under a cursor that was not
+        // there.
+        let shader_pointers: Vec<Option<[f32; 2]>> = l
+            .wins
+            .iter()
+            .map(|w| {
+                if l.cursor.is_some_and(|(id, _)| id == w.window.id()) {
+                    return pointers[w.playing];
+                }
+                l.cursor?;
+                let local = if gnome_ext {
+                    screen_pixels(w.gnome.as_ref()?, l.pointer_last.position?)
+                } else {
+                    let at = w.window.inner_position().ok()?;
+                    let [x, y] = l.x11_last.position;
+                    [(x - at.x) as f32, (y - at.y) as f32]
+                };
+                let seen = seen_size(gnome_ext, (w.config.width, w.config.height), w.gnome.as_ref().map(|s| s.native));
+                Some(outside_point(l.playing[w.playing].wallpaper(wp).size, seen, w.frame, w.renderer.layout().mode, local))
+            })
+            .collect();
         // The scene and the layers of every wallpaper shown: one set for the screens that
         // show it.
         let mut shown: Vec<usize> = l.wins.iter().map(|w| w.playing).collect();
@@ -907,7 +944,7 @@ impl App {
             if let Some(b) = &spectrum {
                 w.renderer.set_audio(b.uniforms());
             }
-            w.renderer.set_pointer(pointers[w.playing]);
+            w.renderer.set_pointer(shader_pointers[i]);
             // Render at a size that covers the screen with the scene's proportions, in the
             // screen's true pixels; `present` stretches it to the window.
             let true_pixels = w.gnome.as_ref().map(|s| s.native).or(w.native).unwrap_or((w.config.width, w.config.height));
@@ -1789,6 +1826,32 @@ fn profiling() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_screen_sees_the_pointer_of_another_screen_outside_its_picture() {
+        use wallora_desktop::gnome::Screen;
+        let screen = |logical, native, scale, connector: &str| Screen { logical, native, scale, refresh_hz: None, transform: 0, primary: false, connector: connector.into() };
+        // Saya's layout: a 2560×1440 screen at 125 % on the left, a 1080×1920 one on its right.
+        let left = screen([0.0, 360.0, 2048.0, 1152.0], (2560, 1440), 1.25, "DP-1");
+        let right = screen([2048.0, 0.0, 1080.0, 1920.0], (1080, 1920), 1.0, "DP-2");
+        let scene = (8002, 5658);
+        let cursor = [1476.0, 896.0];
+        // The screen the pointer is over: inside its picture.
+        let on = screen_pixels(&left, cursor);
+        assert_eq!(on, [1845.0, 670.0]);
+        let p = cover_point(scene, left.native, Frame::CENTRED, wallora_scene::framing::Mode::Fill, on).unwrap();
+        assert!((p[0] - 0.7207).abs() < 1e-3 && (p[1] - 0.4724).abs() < 1e-3, "{p:?}");
+        // The other one, framed on the right of the picture: left of its picture.
+        let frame = Frame { x: 0.8588, ..Frame::CENTRED };
+        let off = screen_pixels(&right, cursor);
+        assert!(off[0] < 0.0, "{off:?}");
+        let q = outside_point(scene, right.native, frame, wallora_scene::framing::Mode::Fill, off);
+        // Left of what that screen shows of the picture (it shows the part from `edge` on).
+        let edge = outside_point(scene, right.native, frame, wallora_scene::framing::Mode::Fill, [0.0, 0.0])[0];
+        assert!(q[0] < edge - 0.1, "the other screen must see the pointer left of its part of the picture ({edge}), not at {q:?}");
+        // It used to be given the first screen's point, inside its own part: a second cursor.
+        assert!(p[0] > edge, "{p:?}");
+    }
+
     #[test]
     fn a_gnome_player_stops_for_good_once_its_session_has_ended() {
         let stop = wallora_desktop::failure::EXIT;
