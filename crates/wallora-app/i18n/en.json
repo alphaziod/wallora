@@ -796,5 +796,7 @@
   "identifiant invalide": "invalid id",
   "wallora-steam sans sortie": "wallora-steam without output",
   "Rayon de l'X-ray": "X-ray radius",
-  "La taille du cercle qui montre l'autre image sous la souris (1 = celle choisie par l'auteur)": "The size of the circle that shows the other picture under the cursor (1 = the author's own)"
+  "La taille du cercle qui montre l'autre image sous la souris (1 = celle choisie par l'auteur)": "The size of the circle that shows the other picture under the cursor (1 = the author's own)",
+  "Se désabonner…": "Unsubscribe…",
+  " Tu y es abonné sur Steam : Wallora te désabonne d'abord, sinon Steam le remettrait.": " You are subscribed to it on Steam: Wallora unsubscribes you first, or Steam would put it back."
 }

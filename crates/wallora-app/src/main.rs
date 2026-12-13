@@ -292,6 +292,8 @@ struct Shelf {
     /// Rebuilds the library menu (names and counts).
     update_menu: Rc<dyn Fn()>,
     reload: Rc<dyn Fn()>,
+    /// The details panel (its Steam line follows a change made from a card's menu).
+    inspector: Inspector,
 }
 
 /// Creates a collection holding `ids` and saves it; gives back the name it is kept under.
@@ -340,6 +342,22 @@ fn deletable_in(root: &Path, w: &Wallpaper) -> Option<PathBuf> {
     (w.source == Source::Wallora && named_by_number && inside && real_folder).then(|| w.dir.clone())
 }
 
+/// The folder of `w` that « Supprimer du disque » may delete, whatever library it is in: a real
+/// folder (not a link: deleting would follow it elsewhere) holding the wallpaper's
+/// `project.json`, never a library's own folder nor the home folder. In Wallora's download
+/// folder, only one named by its Workshop number (see `deletable_in`).
+fn deletable(w: &Wallpaper) -> Option<PathBuf> {
+    if w.source == Source::Wallora {
+        return deletable_in(&wallora_library::wallora_workshop_dir(), w);
+    }
+    let real_folder = w.dir.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let a_wallpaper = w.dir.join("project.json").is_file();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let deep = w.dir.components().count() >= 4 && home.as_deref().is_none_or(|h| !same_dir(&w.dir, h));
+    let steam_named = w.source != Source::Steam || (!w.id.is_empty() && w.id.bytes().all(|b| b.is_ascii_digit()) && w.dir.file_name().is_some_and(|n| n == w.id.as_str()));
+    (real_folder && a_wallpaper && deep && steam_named).then(|| w.dir.clone())
+}
+
 /// Asks, then deletes the folder of `w` from the disk.
 fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
     if launch::playing().is_some_and(|p| same_dir(&p, &dir)) {
@@ -349,7 +367,12 @@ fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
     let home = std::env::var("HOME").unwrap_or_default();
     let shown = dir.display().to_string().replacen(&home, "~", 1);
     let mut body = trf("Le dossier {0} sera effacé du disque.", &[&shown]);
-    if shelf.ui.borrow().subscribed.contains(&w.id) {
+    // Subscribed in Steam's own folder: Steam would download it again at once, so Wallora
+    // unsubscribes first (Steam then deletes it itself).
+    let unsubscribe = w.source == Source::Steam && shelf.ui.borrow().subscribed.contains(&w.id);
+    if unsubscribe {
+        body.push_str(&tr(" Tu y es abonné sur Steam : Wallora te désabonne d'abord, sinon Steam le remettrait."));
+    } else if shelf.ui.borrow().subscribed.contains(&w.id) {
         body.push_str(&tr(" Tu y es encore abonné sur Steam : il reviendra au prochain téléchargement de tes abonnements."));
     }
     let dialog = adw::AlertDialog::new(Some(&trf("Supprimer « {0} » ?", &[&w.title])), Some(&body));
@@ -358,16 +381,34 @@ fn delete_from_disk(w: &Wallpaper, dir: PathBuf, shelf: &Shelf) {
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
-    let (title, shelf2) = (w.title.clone(), shelf.clone());
+    let (title, id, shelf2) = (w.title.clone(), w.id.clone(), shelf.clone());
     dialog.connect_response(None, move |_, response| {
         if response != "delete" {
             return;
         }
-        match std::fs::remove_dir_all(&dir) {
-            Ok(()) => shelf2.bar.label.set_label(&trf("« {0} » supprimé du disque.", &[&title])),
-            Err(e) => shelf2.bar.label.set_label(&trf("« {0} » n'a pas pu être supprimé : {1}", &[&title, &e.to_string()])),
-        }
-        (shelf2.reload)();
+        let (title, id, dir, shelf) = (title.clone(), id.clone(), dir.clone(), shelf2.clone());
+        glib::spawn_future_local(async move {
+            if unsubscribe {
+                shelf.bar.label.set_label(&tr("Désabonnement sur Steam…"));
+                let args = vec!["unsubscribe".to_owned(), id.clone()];
+                let result = gio::spawn_blocking(move || steam::helper(&args)).await.unwrap_or_else(|_| Err(steam::Failure::Other(tr("arrêt inattendu"))));
+                let (changed, text) = subscription_outcome(&title, false, &result);
+                if !changed {
+                    // Still subscribed: deleting would only make Steam download it again.
+                    shelf.bar.label.set_label(&text);
+                    return;
+                }
+                let mut ui = shelf.ui.borrow_mut();
+                ui.changes.insert(id.clone(), false);
+                ui.subscribed.remove(&id);
+            }
+            // Steam may have deleted it already.
+            match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => shelf.bar.label.set_label(&trf("« {0} » n'a pas pu être supprimé : {1}", &[&title, &e.to_string()])),
+                _ => shelf.bar.label.set_label(&trf("« {0} » supprimé du disque.", &[&title])),
+            }
+            (shelf.reload)();
+        });
     });
     dialog.present(Some(&shelf.window));
 }
@@ -420,7 +461,22 @@ fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf
         });
         boxed.append(&line);
     }
-    if let Some(dir) = deletable_in(&wallora_library::wallora_workshop_dir(), w) {
+    let subscribed = subscription(&shelf.ui.borrow(), w);
+    if let Some(subscribed) = subscribed {
+        let line = menu_line(&if subscribed { tr("Se désabonner…") } else { tr("S'abonner") });
+        let (w, shelf, popover) = (w.clone(), shelf.clone(), popover.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            let (ui, bar, inspector) = (shelf.ui.clone(), shelf.bar.clone(), shelf.inspector.clone());
+            if subscribed {
+                ask_unsubscribe(ui, bar, inspector, w.clone(), &shelf.window);
+            } else {
+                change_subscription(ui, bar, inspector, w.clone(), true);
+            }
+        });
+        boxed.append(&line);
+    }
+    if let Some(dir) = deletable(w) {
         let line = menu_line(&tr("Supprimer du disque…"));
         line.add_css_class("destructive-action");
         let (w, shelf, popover) = (w.clone(), shelf.clone(), popover.clone());
@@ -1073,7 +1129,7 @@ fn build(app: &adw::Application) {
             scan_shapes();
         })
     };
-    let shelf = Shelf { ui: ui.clone(), bar: bar.clone(), window: window.clone(), update_menu: update_menu.clone(), reload: reload.clone() };
+    let shelf = Shelf { ui: ui.clone(), bar: bar.clone(), window: window.clone(), update_menu: update_menu.clone(), reload: reload.clone(), inspector: inspector.clone() };
     {
         let ui = ui.clone();
         let bar = bar.clone();
@@ -1389,23 +1445,7 @@ fn build(app: &adw::Application) {
                 change_subscription(ui, bar, inspector, w, true);
                 return;
             }
-            let body = if w.source == Source::Steam {
-                tr("Steam supprimera ce fond de ton disque.")
-            } else {
-                tr("Le fond reste sur ton disque : il n'est pas dans le dossier de Steam.")
-            };
-            let dialog = adw::AlertDialog::new(Some(&trf("Se désabonner de « {0} » ?", &[&w.title])), Some(&body));
-            let (cancel, leave) = (tr("Annuler"), tr("Se désabonner"));
-            dialog.add_responses(&[("cancel", cancel.as_str()), ("leave", leave.as_str())]);
-            dialog.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
-            dialog.set_default_response(Some("cancel"));
-            dialog.set_close_response("cancel");
-            dialog.connect_response(None, move |_, response| {
-                if response == "leave" {
-                    change_subscription(ui.clone(), bar.clone(), inspector.clone(), w.clone(), false);
-                }
-            });
-            dialog.present(Some(button));
+            ask_unsubscribe(ui, bar, inspector, w, button);
         });
     }
     {
@@ -1568,6 +1608,27 @@ fn subscription_outcome(title: &str, subscribe: bool, result: &Result<String, st
         (true, Some((_, why)), _) => (false, trf("Steam a refusé pour « {0} » : {1}", &[title, why])),
         (true, None, _) => (false, trf("Steam n'a rien répondu pour « {0} ».", &[title])),
     }
+}
+
+/// Asks, then unsubscribes from `w` on Steam.
+fn ask_unsubscribe(ui: Rc<RefCell<Ui>>, bar: Bar, inspector: Inspector, w: Wallpaper, parent: &impl IsA<gtk::Widget>) {
+    let body = if w.source == Source::Steam {
+        tr("Steam supprimera ce fond de ton disque.")
+    } else {
+        tr("Le fond reste sur ton disque : il n'est pas dans le dossier de Steam.")
+    };
+    let dialog = adw::AlertDialog::new(Some(&trf("Se désabonner de « {0} » ?", &[&w.title])), Some(&body));
+    let (cancel, leave) = (tr("Annuler"), tr("Se désabonner"));
+    dialog.add_responses(&[("cancel", cancel.as_str()), ("leave", leave.as_str())]);
+    dialog.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "leave" {
+            change_subscription(ui.clone(), bar.clone(), inspector.clone(), w.clone(), false);
+        }
+    });
+    dialog.present(Some(parent));
 }
 
 /// Asks Steam to subscribe to (or unsubscribe from) `w`, then shows the outcome.
@@ -1966,6 +2027,36 @@ mod tests {
         assert_eq!(deletable_in(&downloads, &at("downloads/999", "999", Source::Wallora)), None);
         assert_eq!(deletable_in(&downloads, &at("downloads/123", "124", Source::Wallora)), None);
         assert_eq!(deletable_in(&downloads, &at("downloads", "downloads", Source::Wallora)), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn every_library_folder_of_a_wallpaper_can_be_deleted() {
+        let root = std::env::temp_dir().join(format!("wallora-delete-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["steam/431960/123", "mine/Mon fond", "mine/empty", "elsewhere/real"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for d in ["steam/431960/123", "mine/Mon fond", "elsewhere/real"] {
+            std::fs::write(root.join(d).join("project.json"), "{}").unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("elsewhere/real"), root.join("mine/link")).unwrap();
+        let at = |dir: &str, id: &str, source: Source| {
+            let mut w = wallpaper(id, Rating::Everyone);
+            w.dir = root.join(dir);
+            w.source = source;
+            w
+        };
+        // Steam's own folder (named by its number), a folder of the user's own, the test base.
+        assert_eq!(deletable(&at("steam/431960/123", "123", Source::Steam)), Some(root.join("steam/431960/123")));
+        assert_eq!(deletable(&at("mine/Mon fond", "Mon fond", Source::Local)), Some(root.join("mine/Mon fond")));
+        assert_eq!(deletable(&at("mine/Mon fond", "Mon fond", Source::Test)), Some(root.join("mine/Mon fond")));
+        // Not a wallpaper's folder, a link (deleting would reach elsewhere), a Steam folder not
+        // named by its number, a missing one.
+        assert_eq!(deletable(&at("mine/empty", "empty", Source::Local)), None);
+        assert_eq!(deletable(&at("mine/link", "link", Source::Local)), None);
+        assert_eq!(deletable(&at("steam/431960/123", "124", Source::Steam)), None);
+        assert_eq!(deletable(&at("mine/gone", "gone", Source::Local)), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
