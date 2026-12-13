@@ -184,8 +184,8 @@ fn the_shaders_see_the_injected_pointer() {
     fs::create_dir(&root).unwrap();
     let _keep = Scratch(root.clone());
     // A layer that paints the pointer instead of its texture: red where the cursor is right of
-    // the middle, green where it is above it (`g_PointerPosition` is 0..1, y up), like the
-    // cursor effects of the engine read it.
+    // the middle, green where it is below it (`g_PointerPosition` is 0..1 from the top left, as
+    // the engine's own pointertrack shader reads it).
     let scene = wallpaper(
         &root,
         "",
@@ -203,12 +203,12 @@ void main() {
     // No cursor: the middle, neither right nor above.
     assert_eq!(px(&frame(&gpu, &assets, &scene, None), 8, 8), BLACK, "no cursor is the middle");
     assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.5, 0.5])), 8, 8), BLACK);
-    // Top right quarter of the window.
-    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.75, 0.25])), 8, 8), yellow, "cursor top right");
-    // Bottom left quarter.
-    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.25, 0.75])), 8, 8), BLACK, "cursor bottom left");
-    // Top left: above the middle only.
-    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.25, 0.25])), 8, 8), [0, 255, 0, 255], "cursor top left");
-    // Bottom right: right of the middle only.
-    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.75, 0.75])), 8, 8), RED, "cursor bottom right");
+    // Bottom right quarter of the window: right of and below the middle.
+    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.75, 0.75])), 8, 8), yellow, "cursor bottom right");
+    // Top left quarter.
+    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.25, 0.25])), 8, 8), BLACK, "cursor top left");
+    // Bottom left: below the middle only.
+    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.25, 0.75])), 8, 8), [0, 255, 0, 255], "cursor bottom left");
+    // Top right: right of the middle only.
+    assert_eq!(px(&frame(&gpu, &assets, &scene, Some([0.75, 0.25])), 8, 8), RED, "cursor top right");
 }

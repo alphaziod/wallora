@@ -898,13 +898,15 @@ impl<'a> Frame<'a> {
         e.insert("g_Time".into(), vec![self.time]);
         e.insert("g_Frametime".into(), vec![1.0 / 60.0]);
         e.insert("g_Screen".into(), vec![sw, sh, sw / sh]);
-        // Screen space, y up (shaders flip it themselves to texture space).
+        // 0..1 from the top left (see `set_pointer`).
         e.insert("g_PointerPosition".into(), self.pointer.to_vec());
         e.insert("g_PointerPositionLast".into(), self.pointer_last.to_vec());
         // Depth parallax: where the view leans (0..1, centre 0.5), and the effect's texture
         // projection (identity for an unrotated layer). Left at 0 they made depthparallax divide
         // by zero and paint the whole layer one colour.
-        e.insert("g_ParallaxPosition".into(), self.pointer.to_vec());
+        // Kept y up, as it was before the pointer was turned the right way: depthparallax has not
+        // been checked against the engine for the sense of its vertical lean.
+        e.insert("g_ParallaxPosition".into(), vec![self.pointer[0], 1.0 - self.pointer[1]]);
         let identity = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         for m in ["g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse", "g_EffectModelViewProjectionMatrixInverse"] {
             e.insert(m.into(), identity.clone());
@@ -2054,8 +2056,11 @@ impl<'a> Renderer<'a> {
     /// Pointer for the next frame, 0..1 from the top left (None: centre).
     pub fn set_pointer(&mut self, p: Option<[f32; 2]>) {
         self.frame.pointer_last = self.frame.pointer;
-        let [x, y] = p.unwrap_or([0.5, 0.5]);
-        self.frame.pointer = [x, 1.0 - y];
+        // As Wallpaper Engine gives it: 0..1 from the top left. The engine's own shaders turn it
+        // into clip space with `g_PointerPosition * vec2(2, -2) - vec2(1, -1)` (pointertrack, in
+        // BMO 1339930969): y grows downwards. It used to be given y up, which put the X-ray
+        // spot, the cursor ripples and the eyes that follow the cursor upside down.
+        self.frame.pointer = p.unwrap_or([0.5, 0.5]);
     }
 
     /// Audio spectrum for the next frames: `(uniform name, values)` pairs.

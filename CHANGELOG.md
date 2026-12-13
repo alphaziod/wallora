@@ -4,6 +4,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Fixed
+- The cursor is given to shaders the right way up (0 at the top, as Wallpaper Engine gives it): the X-ray effect now shows under the cursor instead of mirrored vertically, and so do cursor ripples and eyes that follow the cursor.
+
 ### Changed
 
 - « Télécharger » works as in Wallpaper Engine: no window any more. The wallpaper is in the library from the click on, its card filling up (percentage, megabytes done and in all), and the Workshop card and details panel show the same progress. Steam's password or Steam Guard code is asked in the details panel. A download goes on when the tab changes or the subscriptions window closes (closing that window used to stop it), can be cancelled or tried again from its card, and is written in the journal. « S'abonner » is unchanged.
