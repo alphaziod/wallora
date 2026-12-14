@@ -558,6 +558,8 @@ pub struct Run {
     /// Seconds simulated, `starttime` included.
     t: f32,
     started: bool,
+    #[cfg(test)]
+    full_spawn_checks: usize,
 }
 
 // How many particles an emitter's instantaneous count may spawn at once: the system's own cap,
@@ -576,7 +578,16 @@ fn capped_acc(acc: f32, maxcount: usize) -> f32 {
 
 impl Run {
     pub fn new(system: &System, seed: u64) -> Self {
-        Self { rng: Rng::new(seed), seed, alive: Vec::new(), acc: vec![0.0; system.emitters.len()], t: 0.0, started: false }
+        Self {
+            rng: Rng::new(seed),
+            seed,
+            alive: Vec::new(),
+            acc: vec![0.0; system.emitters.len()],
+            t: 0.0,
+            started: false,
+            #[cfg(test)]
+            full_spawn_checks: 0,
+        }
     }
 
     /// Simulates up to `total` seconds (`starttime` included) in steps of 1/`fps`.
@@ -620,6 +631,10 @@ impl Run {
                     // emitter and per step. The accumulator is emptied, as the loop that ran it
                     // to the end did.
                     if self.alive.len() >= system.maxcount {
+                        #[cfg(test)]
+                        {
+                            self.full_spawn_checks += 1;
+                        }
                         self.acc[ei] = 0.0;
                         break;
                     }
@@ -674,7 +689,6 @@ fn curl(x: f32, y: f32, t: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn a_number_that_is_not_a_number_falls_back() {
@@ -744,11 +758,10 @@ mod tests {
         assert!(s.emitters.len() <= MAX_EMITTERS, "{} emitters", s.emitters.len());
     }
 
-    /// A hostile system (an absurd rate and an absurd start delay) must not spend its first
-    /// frame spinning through the cap: the emitters are capped and the spawn loop stops as soon
-    /// as the system is full. Before the cap and the early exit, this first frame took 590 ms.
+    /// An emitter stops its spawn loop after the first check at capacity in each warm-up step.
     #[test]
-    fn a_hostile_system_warms_up_in_no_time() {
+    fn a_hostile_system_stops_spawning_at_capacity_during_warmup() {
+        const FPS: usize = 30;
         let mut em = Vec::new();
         for i in 0..100 {
             em.push(json!({"name": "sphererandom", "rate": 1e9, "instantaneous": 0, "distancemax": 100, "id": i}));
@@ -758,9 +771,15 @@ mod tests {
             "operator": [{"name": "alphafade"}], "renderer": [{"name": "sprite"}]});
         let s = System::new(def, None);
         let mut run = Run::new(&s, 7);
-        let start = Instant::now();
-        run.advance(&s, s.starttime, 30.0);
-        let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_millis(100), "the first frame took {elapsed:?}");
+        run.advance(&s, s.starttime, FPS as f32);
+        assert_eq!(s.emitters.len(), MAX_EMITTERS);
+        assert_eq!(run.t, s.starttime);
+        assert!(run.full_spawn_checks > 0, "the system must reach capacity");
+        let max_checks = 600 * FPS * MAX_EMITTERS;
+        assert!(
+            run.full_spawn_checks <= max_checks,
+            "{} attempts to spawn at capacity with a budget of {max_checks}",
+            run.full_spawn_checks
+        );
     }
 }
