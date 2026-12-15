@@ -1,10 +1,19 @@
-//! GNOME's own view of the screens, read from mutter on the session bus (`busctl`).
+//! GNOME's own view of the screens, read from mutter on the session bus.
 //!
 //! Under GNOME with fractional scaling, Xwayland shows X11 programs the screens at a whole
 //! scale (a 2560×1440 screen at 125 % appears 4096×2304). Mutter gives the real pixels, so the
 //! wallpaper is drawn at the screen's true size and only stretched at the very end.
 
+use crate::dbus;
+use gio::glib::{Variant, prelude::*};
 use serde_json::Value;
+use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+
+const MUTTER_NAME: &str = "org.gnome.Mutter.DisplayConfig";
+const MUTTER_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+const EXTENSION_PATH: &str = "/org/wallora/Shell";
+const DBUS: &str = "org.freedesktop.DBus";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -34,16 +43,14 @@ fn shell_pid_on_bus(bus: Option<&str>) -> Option<u32> {
 
 /// The unique bus name of the connection that owns `name` on `bus`.
 fn name_owner(bus: &str, name: &str) -> Option<String> {
-    let v = busctl(bus, &["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", name])?;
-    Some(v["data"].get(0)?.as_str()?.to_string())
+    dbus::call(bus, DBUS, DBUS_PATH, DBUS, "GetNameOwner", Some((name,).to_variant()))?.get::<(String,)>().map(|v| v.0)
 }
 
 /// The process that owns `name` on `bus`, as the bus itself reports it: a well-known name
 /// and a unique one are both taken, and the pid is the one of the bus's own namespace, so
 /// the owners of two names of the same bus can be compared.
 fn owner_pid(bus: &str, name: &str) -> Option<u32> {
-    let answer = busctl(bus, &["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", name])?;
-    answer["data"].get(0)?.as_u64().and_then(|p| u32::try_from(p).ok())
+    dbus::call(bus, DBUS, DBUS_PATH, DBUS, "GetConnectionUnixProcessID", Some((name,).to_variant()))?.get::<(u32,)>().map(|v| v.0)
 }
 
 /// Whether the extension's name is held by the shell: both names must belong to the same
@@ -63,14 +70,15 @@ fn answer_is_trusted(before: (Option<u32>, Option<u32>), after: (Option<u32>, Op
 /// its name. The extension lives inside GNOME Shell, so the shell's process must hold the
 /// name before and after the answer comes: an answer read while the name changed hands (the
 /// shell gave it up, another process took it) would be forged, and is thrown away.
-fn trusted_state(bus: &str) -> Option<Value> {
-    let holders = || (owner_pid(bus, SHELL_NAME), owner_pid(bus, EXTENSION_NAME));
+fn trusted_state(bus: &str) -> Option<(String, Value)> {
+    let owner = name_owner(bus, EXTENSION_NAME)?;
+    let holders = || (owner_pid(bus, SHELL_NAME), owner_pid(bus, &owner));
     let before = holders();
-    if !answer_is_trusted(before, before) {
-        return None;
-    }
-    let v = busctl(bus, &["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "GetState"])?;
-    answer_is_trusted(before, holders()).then_some(v)
+    if !held_by_shell(before.0, before.1) { return None; }
+    let reply = dbus::call(bus, &owner, EXTENSION_PATH, EXTENSION_NAME, "GetState", None)?;
+    if !answer_is_trusted(before, holders()) || name_owner(bus, EXTENSION_NAME)? != owner { return None; }
+    let (json,) = reply.get::<(String,)>()?;
+    Some((owner, serde_json::from_str(&json).ok()?))
 }
 
 /// Paints the shell's interface with `color` (`#rrggbb`; empty gives GNOME's own accent back)
@@ -78,20 +86,14 @@ fn trusted_state(bus: &str) -> Option<Value> {
 /// extension that says it can (an older one, kept until the next login, cannot).
 pub fn set_shell_accent(bus: &str, color: &str) -> bool {
     let valid = color.is_empty() || (color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit()));
-    if !valid || !shell_state(bus).is_some_and(|s| s["accent"] == Value::Bool(true)) {
-        return false;
-    }
-    Command::new("busctl")
-        .arg(format!("--address={bus}"))
-        .args(["call", "org.wallora.Shell", "/org/wallora/Shell", "org.wallora.Shell", "SetAccent", "s", color])
-        .status()
-        .is_ok_and(|s| s.success())
+    if !valid { return false; }
+    let Some((owner, state)) = trusted_state(bus) else { return false };
+    state["accent"] == Value::Bool(true)
+        && dbus::call(bus, &owner, EXTENSION_PATH, EXTENSION_NAME, "SetAccent", Some((color,).to_variant())).is_some()
 }
 
-/// The extension's state, as the shell's own: none when it is not the shell's.
 fn shell_state(bus: &str) -> Option<Value> {
-    let v = trusted_state(bus)?;
-    serde_json::from_str(v["data"].get(0)?.as_str()?).ok()
+    trusted_state(bus).map(|(_, state)| state)
 }
 
 /// Whether the extension's name on `bus` is held by another process than the shell: it took
@@ -153,15 +155,33 @@ pub fn bus() -> Option<String> {
     let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     let addr = env.split(|&b| b == 0).find_map(|v| v.strip_prefix(b"DBUS_SESSION_BUS_ADDRESS="))?;
     let addr = String::from_utf8_lossy(addr);
-    let path = addr.split(',').find_map(|p| p.strip_prefix("unix:path="))?;
-    let inside = format!("/proc/{pid}/root{path}");
-    let path = if Path::new(&inside).exists() { inside } else { path.to_string() };
-    Some(format!("unix:path={path}"))
+    Some(shell_address(pid, &addr))
+}
+
+fn shell_address(pid: u32, address: &str) -> String {
+    // Preserve GUIDs, fallback transports and abstract sockets verbatim.
+    address.split(';').map(|entry| {
+        let Some(options) = entry.strip_prefix("unix:") else { return entry.to_owned() };
+        let fields = options.split(',').map(|field| {
+            if let Some(path) = field.strip_prefix("path=")
+                && path.starts_with('/')
+            {
+                let inside = format!("/proc/{pid}/root{path}");
+                if Path::new(&inside).exists() { return format!("path={inside}"); }
+            }
+            field.to_owned()
+        }).collect::<Vec<_>>();
+        format!("unix:{}", fields.join(","))
+    }).collect::<Vec<_>>().join(";")
 }
 
 /// One variable of GNOME Shell's environment.
 pub fn shell_env(name: &str) -> Option<String> {
     let env = std::fs::read(format!("/proc/{}/environ", shell_pid()?)).ok()?;
+    env_value(&env, name)
+}
+
+fn env_value(env: &[u8], name: &str) -> Option<String> {
     let key = format!("{name}=");
     env.split(|&b| b == 0)
         .find_map(|v| v.strip_prefix(key.as_bytes()))
@@ -215,25 +235,105 @@ pub struct Background {
     pub options: String,
 }
 
-fn gsettings(root: &Path, bus: Option<&str>) -> Command {
-    let mut c = Command::new("gsettings");
-    c.env("GSETTINGS_SCHEMA_DIR", root.join("usr/share/glib-2.0/schemas")).env("GSETTINGS_BACKEND", "dconf");
-    if let Some(home) = std::env::var_os("HOME") {
-        // Reading goes through GNOME's own settings file, writing through its bus.
-        c.env("XDG_CONFIG_HOME", root.join(Path::new(&home).strip_prefix("/").unwrap_or(Path::new(&home))).join(".config"));
+// GIO caches its schema source, bus and dconf profile process-wide. Run the
+// operation in a fresh copy of this executable so a nested shell can have
+// its own settings without mutating the environment of GTK or the player.
+fn settings_command(root: &Path, bus: Option<&str>) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new("/proc/self/exe");
+    // The packaged engine dispatches to the viewer by argv[0].
+    c.arg0("wallora-view").arg("--wallora-settings").env("GSETTINGS_BACKEND", "dconf").env("GIO_USE_VFS", "local");
+    let inside = |p: &str| root.join(p.trim_start_matches('/'));
+    let environment = shell_pid().and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok()).unwrap_or_default();
+    let env = |key: &str| env_value(&environment, key);
+    let shell_path = |key| env(key).filter(|p| p.starts_with('/')).map(|p| inside(&p));
+    if let Some(config) = shell_path("XDG_CONFIG_HOME").or_else(|| shell_path("HOME").map(|p| p.join(".config"))) {
+        c.env("XDG_CONFIG_HOME", config);
     }
-    // The shell's own settings database: a session may keep its settings apart
-    // (`DCONF_PROFILE`), and a program started outside it would read another one.
-    if let Some(profile) = shell_env("DCONF_PROFILE").filter(|p| p.starts_with('/')) {
-        let inside = root.join(profile.trim_start_matches('/'));
-        if inside.is_file() {
-            c.env("DCONF_PROFILE", inside);
-        }
+    if let Some(profile) = env("DCONF_PROFILE") {
+        if profile.starts_with('/') { c.env("DCONF_PROFILE", inside(&profile)); }
+        else { c.env("DCONF_PROFILE", profile); }
     }
-    if let Some(b) = bus {
-        c.env("DBUS_SESSION_BUS_ADDRESS", b);
+    if let Some(dir) = shell_path("GSETTINGS_SCHEMA_DIR") {
+        c.env("GSETTINGS_SCHEMA_DIR", dir);
     }
+    if let Some(dirs) = env("XDG_DATA_DIRS").or_else(|| (root != Path::new("/")).then(|| "/usr/local/share:/usr/share".into())) {
+        let paths = dirs.split(':').filter(|p| p.starts_with('/')).map(inside);
+        if let Ok(value) = std::env::join_paths(paths) { c.env("XDG_DATA_DIRS", value); }
+    }
+    if let Some(b) = bus { c.env("DBUS_SESSION_BUS_ADDRESS", b); }
     c
+}
+
+/// Called before GTK and engine initialization, only for an internal settings operation.
+pub fn settings_worker() {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--wallora-settings")) { return; }
+    // A broken dconf profile can leave sync waiting forever. Only this
+    // short-lived settings process is subject to the deadline.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::process::exit(1);
+    });
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if let Some(value) = setting(&args, gio::SettingsBackend::NONE) {
+        print!("{value}");
+        std::process::exit(0);
+    }
+    std::process::exit(1);
+}
+
+fn setting(args: &[&str], backend: Option<&gio::SettingsBackend>) -> Option<String> {
+    use gio::prelude::*;
+    let [op, target, rest @ ..] = args else { return None };
+    let (id, path) = match target.split_once(':') {
+        Some((CUSTOM_KEY, path)) => {
+            let slug = path.strip_prefix(CUSTOM_DIR)?.strip_suffix('/')?;
+            if !valid_slug(slug) { return None; }
+            (CUSTOM_KEY, Some(path))
+        }
+        None if matches!(*target, INTERFACE | BACKGROUND | MEDIA_KEYS | "org.gnome.shell") => (*target, None),
+        _ => return None,
+    };
+    let schema = gio::SettingsSchemaSource::default()?.lookup(id, true)?;
+    if schema.path().is_none() != path.is_some() { return None; }
+    let settings = gio::Settings::new_full(&schema, backend, path);
+    if *op == "reset" && id == CUSTOM_KEY && rest.is_empty() {
+        for key in schema.list_keys() { settings.reset(&key); }
+        gio::Settings::sync();
+        return Some(String::new());
+    }
+    let key = *rest.first()?;
+    if !schema.has_key(key) { return None; }
+    match (*op, rest) {
+        ("get", [_]) => {
+            let value = settings.value(key);
+            Some(value.str().map(str::to_owned).unwrap_or_else(|| value.print(true).to_string()))
+        }
+        ("set", [_, text]) if settings.is_writable(key) => {
+            let k = schema.key(key);
+            let ty = k.value_type();
+            let value = if ty.as_ref() == gio::glib::VariantTy::STRING {
+                text.to_variant()
+            } else {
+                Variant::parse(Some(&ty), text).ok()?
+            };
+            if !k.range_check(&value) { return None; }
+            settings.set_value(key, &value).ok()?;
+            gio::Settings::sync();
+            (settings.value(key) == value).then(String::new)
+        }
+        _ => None,
+    }
+}
+
+fn read_setting(root: &Path, schema: &str, key: &str) -> Option<String> {
+    let output = settings_command(root, None).args(["get", schema, key]).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn write_setting(root: &Path, bus: &str, schema: &str, key: &str, value: &str) -> bool {
+    settings_command(root, Some(bus)).args(["set", schema, key, value]).status().is_ok_and(|s| s.success())
 }
 
 const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
@@ -252,41 +352,12 @@ pub struct CustomShortcut {
     pub binding: String,
 }
 
-/// A GVariant string array as `gsettings get` prints it (`['/a/', '/b/']`, `@as []`).
-fn parse_string_array(text: &str) -> Option<Vec<String>> {
-    let text = text.trim().trim_start_matches("@as").trim();
-    let inner = text.strip_prefix('[')?.strip_suffix(']')?;
-    let mut out = Vec::new();
-    let mut chars = inner.chars().peekable();
-    loop {
-        while chars.next_if(|c| c.is_whitespace() || *c == ',').is_some() {}
-        let Some(quote) = chars.next() else { return Some(out) };
-        if quote != '\'' && quote != '"' {
-            return None;
-        }
-        let mut item = String::new();
-        loop {
-            match chars.next()? {
-                '\\' => item.push(chars.next()?),
-                c if c == quote => break,
-                c => item.push(c),
-            }
-        }
-        out.push(item);
-    }
+fn valid_slug(slug: &str) -> bool {
+    slug.starts_with(OWN_PREFIX) && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// A text as a GVariant string.
-fn gvariant_string(text: &str) -> String {
-    let mut out = String::from("'");
-    for c in text.chars() {
-        if c == '\'' || c == '\\' {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('\'');
-    out
+fn parse_string_array(text: &str) -> Option<Vec<String>> {
+    Variant::parse(Some(gio::glib::VariantTy::STRING_ARRAY), text).ok()?.get()
 }
 
 /// The list of GNOME's custom shortcuts as it will be: the user's own kept as they are and
@@ -300,32 +371,25 @@ fn custom_list(now: &[String], slugs: &[String]) -> Vec<String> {
 /// former ones that are not there any more are taken out, and the user's own are left alone.
 /// GNOME uses them at once. Says what went wrong.
 pub fn set_custom_shortcuts(root: &Path, bus: &str, shortcuts: &[CustomShortcut]) -> Result<(), String> {
-    let out = gsettings(root, None).args(["get", MEDIA_KEYS, "custom-keybindings"]).output().map_err(|e| format!("gsettings: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-    }
-    let now = parse_string_array(&String::from_utf8_lossy(&out.stdout)).ok_or("custom-keybindings not read")?;
-    let set = |args: &[&str]| -> Result<(), String> {
-        let status = gsettings(root, Some(bus)).args(args).status().map_err(|e| format!("gsettings: {e}"))?;
-        if status.success() { Ok(()) } else { Err(format!("gsettings {}", args.join(" "))) }
+    let now = read_setting(root, MEDIA_KEYS, "custom-keybindings")
+        .and_then(|v| parse_string_array(&v)).ok_or("org.gnome.settings-daemon.plugins.media-keys/custom-keybindings")?;
+    let set = |schema: &str, key: &str, value: &str| {
+        write_setting(root, bus, schema, key, value).then_some(()).ok_or_else(|| format!("{schema}/{key}"))
     };
     for s in shortcuts {
-        if s.slug.is_empty() || !s.slug.starts_with(OWN_PREFIX) || !s.slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err(format!("invalid shortcut name {:?}", s.slug));
-        }
+        if !valid_slug(&s.slug) { return Err(format!("invalid shortcut name {:?}", s.slug)); }
         let schema = format!("{CUSTOM_KEY}:{CUSTOM_DIR}{}/", s.slug);
-        set(&["set", &schema, "name", &gvariant_string(&s.name)])?;
-        set(&["set", &schema, "command", &gvariant_string(&s.command)])?;
-        set(&["set", &schema, "binding", &gvariant_string(&s.binding)])?;
+        set(&schema, "name", &s.name)?;
+        set(&schema, "command", &s.command)?;
+        set(&schema, "binding", &s.binding)?;
     }
     let slugs: Vec<String> = shortcuts.iter().map(|s| s.slug.clone()).collect();
     let list = custom_list(&now, &slugs);
-    let text = format!("[{}]", list.iter().map(|p| gvariant_string(p)).collect::<Vec<_>>().join(", "));
-    set(&["set", MEDIA_KEYS, "custom-keybindings", &text])?;
-    // Wallora's former shortcuts: their keys are emptied (a custom shortcut out of the list
-    // does nothing, but its keys would come back if it ever were in it again).
+    set(MEDIA_KEYS, "custom-keybindings", &list.to_variant().print(true))?;
     for old in now.iter().filter(|p| !list.contains(p)) {
-        set(&["reset-recursively", &format!("{CUSTOM_KEY}:{old}")])?;
+        if !settings_command(root, Some(bus)).args(["reset", &format!("{CUSTOM_KEY}:{old}")]).status().is_ok_and(|s| s.success()) {
+            return Err(old.clone());
+        }
     }
     Ok(())
 }
@@ -347,35 +411,32 @@ pub const ACCENTS: [(&str, [u8; 3]); 9] = [
 
 /// A string setting of GNOME's interface (`org.gnome.desktop.interface`), as the shell reads it.
 pub fn interface_string(root: &Path, key: &str) -> Option<String> {
-    let out = gsettings(root, None).args(["get", INTERFACE, key]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string())
+    read_setting(root, INTERFACE, key)
 }
 
 /// Sets a string setting of GNOME's interface, through the shell's settings service.
 pub fn set_interface_string(root: &Path, bus: &str, key: &str, value: &str) -> bool {
-    gsettings(root, Some(bus)).args(["set", INTERFACE, key, value]).status().is_ok_and(|s| s.success())
+    write_setting(root, bus, INTERFACE, key, value)
 }
 
-/// A setting of the shell itself (`org.gnome.shell`), as `gsettings get` prints it.
+/// A setting of the shell itself (`org.gnome.shell`), in GVariant text form.
 pub fn shell_setting(root: &Path, key: &str) -> Option<String> {
-    let out = gsettings(root, None).args(["get", "org.gnome.shell", key]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    read_setting(root, "org.gnome.shell", key)
 }
 
 /// Sets a setting of the shell itself, `value` in GVariant text form.
 pub fn set_shell_setting(root: &Path, bus: &str, key: &str, value: &str) -> bool {
-    gsettings(root, Some(bus)).args(["set", "org.gnome.shell", key, value]).status().is_ok_and(|s| s.success())
+    write_setting(root, bus, "org.gnome.shell", key, value)
 }
 
 /// The accent colour GNOME uses now.
 pub fn accent(root: &Path) -> Option<String> {
-    let out = gsettings(root, None).args(["get", INTERFACE, "accent-color"]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string()).filter(|a| ACCENTS.iter().any(|(n, _)| n == a))
+    interface_string(root, "accent-color").filter(|a| ACCENTS.iter().any(|(n, _)| n == a))
 }
 
 /// Sets GNOME's accent colour (one of `ACCENTS`).
 pub fn set_accent(root: &Path, bus: &str, name: &str) -> bool {
-    ACCENTS.iter().any(|(n, _)| *n == name) && gsettings(root, Some(bus)).args(["set", INTERFACE, "accent-color", name]).status().is_ok_and(|s| s.success())
+    ACCENTS.iter().any(|(n, _)| *n == name) && set_interface_string(root, bus, "accent-color", name)
 }
 
 /// The accent colour closest to `rgb` (0 to 1): by hue, and slate for a grey, a near-black
@@ -413,11 +474,7 @@ pub fn nearest_accent([r, g, b]: [f32; 3]) -> &'static str {
 
 /// The desktop picture GNOME shows now.
 pub fn background(root: &Path) -> Option<Background> {
-    let get = |key: &str| -> Option<String> {
-        let out = gsettings(root, None).args(["get", BACKGROUND, key]).output().ok()?;
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        out.status.success().then(|| v.trim_matches('\'').to_string())
-    };
+    let get = |key| read_setting(root, BACKGROUND, key);
     Some(Background { uri: get("picture-uri")?, uri_dark: get("picture-uri-dark")?, options: get("picture-options")? })
 }
 
@@ -551,10 +608,7 @@ fn parse_shell_state_with(state: &Value, known: &mut Vec<Screen>, fresh: impl Fn
 
 /// GNOME's pointer theme and size (`org.gnome.desktop.interface`).
 pub fn cursor(root: &Path) -> Option<(String, u32)> {
-    let get = |key: &str| -> Option<String> {
-        let out = gsettings(root, None).args(["get", "org.gnome.desktop.interface", key]).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string())
-    };
+    let get = |key| interface_string(root, key);
     let size = get("cursor-size")?.trim_start_matches("uint32 ").parse().ok()?;
     Some((get("cursor-theme")?, size))
 }
@@ -576,7 +630,7 @@ pub fn xwayland_scale(screens: &[Screen], pos: (i32, i32), size: (u32, u32)) -> 
 pub fn set_background(root: &Path, bus: &str, b: &Background) -> bool {
     [("picture-uri", &b.uri), ("picture-uri-dark", &b.uri_dark), ("picture-options", &b.options)]
         .iter()
-        .all(|(k, v)| gsettings(root, Some(bus)).args(["set", BACKGROUND, k, v]).status().is_ok_and(|s| s.success()))
+        .all(|(k, v)| write_setting(root, bus, BACKGROUND, k, v))
 }
 
 /// Sets only the keys of `b` that differ from `before`: every key GNOME sees change makes it
@@ -584,7 +638,7 @@ pub fn set_background(root: &Path, bus: &str, b: &Background) -> bool {
 pub fn set_background_from(root: &Path, bus: &str, before: &Background, b: &Background) -> bool {
     changed_keys(before, b)
         .iter()
-        .all(|(k, v)| gsettings(root, Some(bus)).args(["set", BACKGROUND, k, v]).status().is_ok_and(|s| s.success()))
+        .all(|(k, v)| write_setting(root, bus, BACKGROUND, k, v))
 }
 
 fn changed_keys<'a>(before: &Background, b: &'a Background) -> Vec<(&'static str, &'a str)> {
@@ -593,14 +647,6 @@ fn changed_keys<'a>(before: &Background, b: &'a Background) -> Vec<(&'static str
         .filter(|(_, old, new)| old != new)
         .map(|(k, _, new)| (k, new.as_str()))
         .collect()
-}
-
-fn busctl(bus: &str, args: &[&str]) -> Option<Value> {
-    let out = Command::new("busctl").arg(format!("--address={bus}")).arg("--json=short").args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
 }
 
 /// A screen as GNOME lays it out.
@@ -620,25 +666,28 @@ pub struct Screen {
 }
 
 pub fn screens(bus: &str) -> Option<Vec<Screen>> {
-    let v = busctl(bus, &["call", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "GetCurrentState"])?;
-    parse_state(&v["data"])
+    let reply = dbus::call(bus, MUTTER_NAME, MUTTER_PATH, MUTTER_NAME, "GetCurrentState", None)?;
+    parse_state(reply.get::<DisplayState>()?)
 }
 
-fn parse_state(data: &Value) -> Option<Vec<Screen>> {
-    let monitors = data.get(1)?.as_array()?;
-    let logical = data.get(2)?.as_array()?;
-    // Physical layout (mode 2) puts logical sizes in true pixels.
-    let physical = data.get(3).and_then(|p| p["layout-mode"]["data"].as_u64()) == Some(2);
-    let mode_of = |connector: &str| -> Option<(u32, u32, Option<f64>)> {
-        let m = monitors.iter().find(|m| m[0][0].as_str() == Some(connector))?;
-        let cur = m[1].as_array()?.iter().find(|md| md[6]["is-current"]["data"].as_bool() == Some(true))?;
-        Some((cur[1].as_u64()? as u32, cur[2].as_u64()? as u32, cur[3].as_f64().filter(|hz| *hz > 0.0)))
-    };
+// Mutter's GetCurrentState signature. The dictionaries carry optional properties.
+type Properties = std::collections::HashMap<String, Variant>;
+type Spec = (String, String, String, String);
+type Mode = (String, i32, i32, f64, f64, Vec<f64>, Properties);
+type Monitor = (Spec, Vec<Mode>, Properties);
+type Logical = (i32, i32, f64, u32, bool, Vec<Spec>, Properties);
+type DisplayState = (u32, Vec<Monitor>, Vec<Logical>, Properties);
+
+fn parse_state((_, monitors, logical, properties): DisplayState) -> Option<Vec<Screen>> {
+    let physical = properties.get("layout-mode").and_then(Variant::get::<u32>) == Some(2);
     let mut out = Vec::new();
-    for lm in logical {
-        let (x, y, scale, transform, primary) = (lm[0].as_f64()?, lm[1].as_f64()?, lm[2].as_f64()?, lm[3].as_u64()?, lm[4].as_bool().unwrap_or(false));
-        let connector = lm[5][0][0].as_str()?.to_string();
-        let (w, h, refresh_hz) = mode_of(&connector)?;
+    for (x, y, scale, transform, primary, specs, _) in logical {
+        let connector = specs.first()?.0.clone();
+        let (_, modes, _) = monitors.iter().find(|(spec, _, _)| spec.0 == connector)?;
+        let (_, w, h, hz, _, _, _) = modes.iter().find(|m| m.6.get("is-current").and_then(Variant::get::<bool>) == Some(true))?;
+        let (w, h) = (u32::try_from(*w).ok()?, u32::try_from(*h).ok()?);
+        let refresh_hz = (hz.is_finite() && *hz > 0.0).then_some(*hz);
+        let (x, y, transform) = (f64::from(x), f64::from(y), u64::from(transform));
         let native = if transform % 2 == 1 { (h, w) } else { (w, h) };
         let s = if physical { 1.0 } else { scale };
         // A scale that is not a positive number makes the logical size infinite (or
@@ -654,8 +703,7 @@ fn parse_state(data: &Value) -> Option<Vec<Screen>> {
 
 /// True while mutter has the screens asleep (power saving), None when it cannot be read.
 pub fn screens_asleep(bus: &str) -> Option<bool> {
-    let v = busctl(bus, &["get-property", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "PowerSaveMode"])?;
-    Some(v["data"].as_i64()? != 0)
+    Some(dbus::property(bus, MUTTER_NAME, MUTTER_PATH, "PowerSaveMode")? != 0)
 }
 
 /// The pointer, as the GNOME extension reports it on `org.wallora.Shell`.
@@ -709,301 +757,52 @@ fn reports_pointer(state: &Value) -> bool {
     state["pointer"].as_bool() == Some(true)
 }
 
-/// Reads the extension's `Pointer` signals, with a long-lived `dbus-monitor` child (a spawned
-/// `busctl` per frame would not keep up with a moving cursor). The latest state stays
-/// available to the player, which reads it once per frame. An extension before the relay
-/// sends no signals at all: the state then stays `None`, exactly as before.
+/// The latest pointer signal from the extension running inside GNOME Shell.
 pub struct PointerSource {
-    state: std::sync::Arc<std::sync::Mutex<PointerState>>,
-    seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The `dbus-monitor` child, replaced when its stream dies.
-    child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
-    /// Set when the source is dropped: the thread stops starting monitors.
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// A `dbus-monitor` on `bus`, watching the signals that match `rule`.
-fn spawn_monitor_for(bus: &str, rule: &str) -> Option<(std::process::Child, std::process::ChildStdout)> {
-    let mut child = std::process::Command::new("dbus-monitor")
-        .arg("--address")
-        .arg(bus)
-        .arg(rule)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    Some((child, stdout))
-}
-
-/// A `dbus-monitor` on `bus`, watching the extension's `Pointer` signals.
-fn spawn_monitor(bus: &str) -> Option<(std::process::Child, std::process::ChildStdout)> {
-    spawn_monitor_for(bus, POINTER_RULE)
-}
-
-/// The extension's owner on the bus: its signals are read only when it is GNOME Shell
-/// itself, for another process of the session can send the same ones and move the pointer
-/// of the wallpaper.
-struct Owner {
-    /// The unique bus name of the owner.
-    name: Option<String>,
-    /// When the owner was looked up last: a signal from another connection looks it up
-    /// again, at most once a second, so that forged signals do not turn the watcher into a
-    /// spawner of `busctl`.
-    looked_up: Option<std::time::Instant>,
-}
-
-impl Owner {
-    fn new() -> Self {
-        Self { name: None, looked_up: None }
-    }
-
-    /// Whether the signal sent by `sender` comes from the extension itself.
-    fn accepts(&mut self, bus: &str, sender: Option<&str>) -> bool {
-        if let (Some(name), Some(sender)) = (&self.name, sender)
-            && name == sender
-        {
-            return true;
-        }
-        // Another connection sends it: the shell may have restarted and taken a new name.
-        if self.looked_up.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
-            return false;
-        }
-        self.looked_up = Some(std::time::Instant::now());
-        self.name = trusted_owner(bus);
-        matches!((&self.name, sender), (Some(name), Some(sender)) if name == sender)
-    }
-}
-
-/// The sender of a signal, as `dbus-monitor` prints it (`sender=:1.42`).
-fn sender_of(line: &str) -> Option<&str> {
-    let (_, tail) = line.split_once(" sender=")?;
-    let end = tail.find(char::is_whitespace)?;
-    Some(&tail[..end])
+    state: Arc<Mutex<Option<PointerState>>>,
+    _watch: dbus::Watch,
 }
 
 impl PointerSource {
-    /// Starts watching; None when `dbus-monitor` is missing, the bus unreachable, or the
-    /// extension's name is held by another process than the shell.
     pub fn start(bus: &str) -> Option<Self> {
-        // The name held by another process of the session: that one would forge the pointer,
-        // so the extension counts as absent and nothing is watched.
-        if impostor_holds(bus) {
-            return None;
-        }
-        let (child, stdout) = spawn_monitor(bus)?;
-        let state = std::sync::Arc::new(std::sync::Mutex::new(PointerState::default()));
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let child_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (thread_state, thread_seen) = (state.clone(), seen.clone());
-        let (thread_child, thread_stop) = (child_slot.clone(), stop.clone());
-        let mut addr = bus.to_owned();
-        std::thread::spawn(move || {
-            use std::io::{BufRead, BufReader};
-            let mut stdout = Some(stdout);
-            // The extension's owner: only the signals it sends are its own.
-            let mut owner = Owner::new();
-            loop {
-                let Some(out) = stdout.take() else { break };
-            // The header line names the member; the payload is the next line, one quoted
-            // string argument (`   string "{\"x\":…}"` — quotes inside stay literal).
-                let mut wanted = false;
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if wanted && line.starts_with("   string \"") && line.ends_with('"') {
-                        wanted = false;
-                        let json = &line["   string \"".len()..line.len() - 1];
-                        if let Some(p) = parse_pointer(json) {
-                            *thread_state.lock().unwrap() = p;
-                            thread_seen.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    } else {
-                        wanted = line.starts_with("signal ")
-                            && line.contains("interface=org.wallora.Shell; member=Pointer")
-                            && owner.accepts(&addr, sender_of(&line));
-                    }
-                }
-                // The stream ended: a shell restart took the bus down, or the monitor stopped.
-                // Start another one, or the cursor stays dead until the next wallpaper is applied.
-                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                // The bus is looked up again first: after a restart of a shell that runs in a
-                // container, the old address goes through the old shell's /proc entry, where
-                // a monitor starts fine and dies at once, every two seconds, for ever.
-                if let Some(now) = crate::gnome::bus() {
-                    addr = now;
-                }
-                let next = spawn_monitor(&addr);
-                // Drop takes the child under the same lock, after setting `stop`: whoever holds
-                // the lock last sees it and kills the monitor, so none is ever left behind.
-                stdout = next.and_then(|(mut child, out)| {
-                    let mut slot = thread_child.lock().unwrap();
-                    if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        drop(slot);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return None;
-                    }
-                    *slot = Some(child);
-                    Some(out)
-                });
+        if impostor_holds(bus) { return None; }
+        let state = Arc::new(Mutex::new(None));
+        let latest = state.clone();
+        let watch = dbus::Watch::start(bus, EXTENSION_NAME, EXTENSION_PATH, "Pointer", trusted_owner, move |args| {
+            if let Some((json,)) = args.get::<(String,)>() && let Some(pointer) = parse_pointer(&json) {
+                *latest.lock().unwrap() = Some(pointer);
             }
-        });
-        Some(Self { state, seen, child: child_slot, stop })
+        })?;
+        Some(Self { state, _watch: watch })
     }
 
-    /// The latest reported state.
     pub fn state(&self) -> PointerState {
-        *self.state.lock().unwrap()
+        self.state.lock().unwrap().unwrap_or_default()
     }
 
-    /// Whether any signal arrived (an old extension sends none: then the cursor stays dead,
-    /// as before the relay existed).
     pub fn received(&self) -> bool {
-        self.seen.load(std::sync::atomic::Ordering::Relaxed)
+        self.state.lock().unwrap().is_some()
     }
 }
 
-impl Drop for PointerSource {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(mut child) = self.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-/// The name mutter owns for its display configuration.
-const MUTTER_NAME: &str = "org.gnome.Mutter.DisplayConfig";
-
-/// The rule that watches mutter's `MonitorsChanged` signals.
-const MUTTER_RULE: &str = "type='signal',interface='org.gnome.Mutter.DisplayConfig',member='MonitorsChanged'";
-
-/// The rule that watches the extension's `Pointer` signals.
-const POINTER_RULE: &str = "type='signal',interface='org.wallora.Shell',member='Pointer'";
-
-/// The connection that owns mutter's name on the bus: only its signals are mutter's.
-struct Mutter {
-    /// The unique bus name of the owner.
-    name: Option<String>,
-    /// When the owner was looked up last: a signal from another connection looks it up
-    /// again, at most once every ten seconds, so that forged signals do not turn the
-    /// watcher into a spawner of `busctl`.
-    looked_up: Option<std::time::Instant>,
-}
-
-impl Mutter {
-    fn new() -> Self {
-        Self { name: None, looked_up: None }
-    }
-
-    /// Whether the signal sent by `sender` comes from mutter itself.
-    fn accepts(&mut self, bus: &str, sender: Option<&str>) -> bool {
-        if let (Some(name), Some(sender)) = (&self.name, sender)
-            && name == sender
-        {
-            return true;
-        }
-        // Another connection sends it: mutter may have restarted and taken a new name.
-        if self.looked_up.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
-            return false;
-        }
-        self.looked_up = Some(std::time::Instant::now());
-        self.name = name_owner(bus, MUTTER_NAME);
-        matches!((&self.name, sender), (Some(name), Some(sender)) if name == sender)
-    }
-}
-
-/// Watches mutter's `MonitorsChanged` signal: mutter sends it when the screens change (one
-/// plugged in or out, a resolution, a scale or a turn). The screens are read again then,
-/// and not while nothing changes: nothing is polled, and the cost of the watcher is a
-/// blocked read on the signal's stream.
+/// A counter lets each player coalesce changes until its next screen poll.
 pub struct MonitorSource {
-    /// How many signals were seen.
-    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// The `dbus-monitor` child, replaced when its stream dies.
-    child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
-    /// Set when the source is dropped: the thread stops starting monitors.
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    version: Arc<AtomicU64>,
+    _watch: dbus::Watch,
 }
 
 impl MonitorSource {
-    /// Starts watching; None when `dbus-monitor` is missing or the bus is unreachable.
     pub fn start(bus: &str) -> Option<Self> {
-        let (child, stdout) = spawn_monitor_for(bus, MUTTER_RULE)?;
-        let version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let child_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (thread_version, thread_child, thread_stop) = (version.clone(), child_slot.clone(), stop.clone());
-        let mut addr = bus.to_owned();
-        std::thread::spawn(move || {
-            use std::io::{BufRead, BufReader};
-            let mut stdout = Some(stdout);
-            // Mutter's owner: only the signals it sends are its own.
-            let mut mutter = Mutter::new();
-            loop {
-                let Some(out) = stdout.take() else { break };
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if line.starts_with("signal ")
-                        && line.contains("interface=org.gnome.Mutter.DisplayConfig; member=MonitorsChanged")
-                        && mutter.accepts(&addr, sender_of(&line))
-                    {
-                        thread_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-                // The stream ended: the shell (and mutter with it) restarted, or the monitor
-                // stopped. Start another one, or the screens are not followed any more.
-                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                // The bus is looked up again first: after a restart of a shell that runs in a
-                // container, the old address goes through the old shell's /proc entry, where
-                // a monitor starts fine and dies at once, every two seconds, for ever.
-                if let Some(now) = crate::gnome::bus() {
-                    addr = now;
-                }
-                let next = spawn_monitor_for(&addr, MUTTER_RULE);
-                // Drop takes the child under the same lock, after setting `stop`: whoever holds
-                // the lock last sees it and kills the monitor, so none is ever left behind.
-                stdout = next.and_then(|(mut child, out)| {
-                    let mut slot = thread_child.lock().unwrap();
-                    if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        drop(slot);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return None;
-                    }
-                    *slot = Some(child);
-                    Some(out)
-                });
-            }
-        });
-        Some(Self { version, child: child_slot, stop })
+        let version = Arc::new(AtomicU64::new(0));
+        let count = version.clone();
+        let watch = dbus::Watch::start(bus, MUTTER_NAME, MUTTER_PATH, "MonitorsChanged", |bus| name_owner(bus, MUTTER_NAME), move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        })?;
+        Some(Self { version, _watch: watch })
     }
 
-    /// How many times mutter said the screens changed.
     pub fn version(&self) -> u64 {
-        self.version.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-impl Drop for MonitorSource {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(mut child) = self.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.version.load(Ordering::Relaxed)
     }
 }
 
@@ -1043,13 +842,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_picture_round_trip_uses_an_isolated_backend() {
+        let backend = gio::memory_settings_backend_new();
+        let run = |args: &[&str]| setting(args, Some(&backend));
+        assert!(run(&["get", BACKGROUND, "missing-key"]).is_none());
+        assert!(run(&["reset", &format!("{CUSTOM_KEY}:{CUSTOM_DIR}other/")]).is_none());
+        if gio::SettingsSchemaSource::default().and_then(|s| s.lookup(BACKGROUND, true)).is_none() {
+            eprintln!("no GNOME desktop schema for the picture round trip");
+            return;
+        }
+        let uri = "file:///tmp/test-été's.png";
+        assert!(run(&["set", BACKGROUND, "picture-uri", uri]).is_some());
+        assert_eq!(run(&["get", BACKGROUND, "picture-uri"]).as_deref(), Some(uri));
+        assert!(run(&["set", BACKGROUND, "picture-options", "invalid"]).is_none());
+    }
+
+    #[test]
     fn gnome_custom_shortcuts_keep_the_users_own() {
         let dir = |s: &str| format!("{CUSTOM_DIR}{s}/");
         assert_eq!(parse_string_array("@as []"), Some(vec![]));
         assert_eq!(parse_string_array("['/a/', '/b\\'c/']"), Some(vec!["/a/".into(), "/b'c/".into()]));
         assert_eq!(parse_string_array("nope"), None);
-        assert_eq!(gvariant_string("it's \\ ok"), "'it\\'s \\\\ ok'");
-        assert_eq!(parse_string_array(&format!("[{}]", gvariant_string("a'b\\c"))), Some(vec!["a'b\\c".into()]));
         let now = vec![dir("alacritty"), dir("wallora-pause"), dir("ecran-off"), dir("wallora-random-dp-1")];
         // The user's own first, in their order; Wallora's former ones replaced by the new ones.
         assert_eq!(custom_list(&now, &["wallora-random-all".into()]), vec![dir("alacritty"), dir("ecran-off"), dir("wallora-random-all")]);
@@ -1138,28 +951,32 @@ mod tests {
     }
 
     #[test]
-    fn the_sender_of_a_signal_is_read() {
-        // The header `dbus-monitor` prints for the extension's signal.
-        assert_eq!(sender_of("signal time=1.0 sender=:1.42 -> destination=(null destination) serial=4 path=/org/wallora/Shell; interface=org.wallora.Shell; member=Pointer"), Some(":1.42"));
-        // Another signal of the bus, sent by the bus itself.
-        assert_eq!(sender_of("signal time=1.0 sender=org.freedesktop.DBus -> destination=:1.1 serial=2 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired"), Some("org.freedesktop.DBus"));
-        // No sender at all: nothing can be told of it.
-        assert_eq!(sender_of("member=Pointer"), None);
-        assert_eq!(sender_of(""), None);
+    fn address_keeps_transports_and_options() {
+        let address = "unix:abstract=/tmp/bus,guid=abcd;tcp:host=localhost,port=9000";
+        assert_eq!(shell_address(1, address), address);
+        let pid = std::process::id();
+        assert_eq!(shell_address(pid, "unix:path=/tmp,guid=abc"), format!("unix:path=/proc/{pid}/root/tmp,guid=abc"));
+    }
+
+    fn desk(scale: f64, physical: bool, second: bool) -> Vec<Screen> {
+        let screen = |connector: &str, w, h, hz| {
+            let spec = (connector.to_string(), String::new(), String::new(), String::new());
+            let mode = (String::new(), w, h, hz, 1.0, vec![1.0], Properties::from([("is-current".into(), true.to_variant())]));
+            (spec, vec![mode], Properties::new())
+        };
+        let mut monitors = vec![screen("DP-1", 2560, 1440, 240.0)];
+        let mut logical = vec![(0, 360, scale, 0, true, vec![monitors[0].0.clone()], Properties::new())];
+        if second {
+            monitors.push(screen("DP-2", 1920, 1080, 165.0));
+            logical.push((if physical { 2560 } else { 2048 }, 0, 1.0, 1, false, vec![monitors[1].0.clone()], Properties::new()));
+        }
+        let properties = Properties::from([("layout-mode".into(), (if physical {2u32} else {1u32}).to_variant())]);
+        parse_state((1, monitors, logical, properties)).unwrap()
     }
 
     #[test]
     fn samsung_and_turned_predator() {
-        // Shape of `busctl --json=short call … GetCurrentState` on the author's desk.
-        let data: Value = serde_json::from_str(
-            r#"[1,
-            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
-             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
-            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2048,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
-            {"layout-mode":{"type":"u","data":1}}]"#,
-        )
-        .unwrap();
-        let s = parse_state(&data).unwrap();
+        let s = desk(1.25, false, true);
         assert_eq!(s[0], Screen { logical: [0.0, 360.0, 2048.0, 1152.0], native: (2560, 1440), scale: 1.25, transform: 0, refresh_hz: Some(240.0), primary: true, connector: "DP-1".into() });
         assert!(!s[1].primary);
         assert_eq!(s[1].native, (1080, 1920));
@@ -1196,13 +1013,7 @@ mod tests {
     fn a_screen_without_a_scale_is_left_out() {
         // A scale of 0 would make the logical size infinite: such a screen would hold every
         // pointer position and every window.
-        let s = parse_state(&serde_json::from_str(
-            r#"[1,
-            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
-             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
-            [[0,360,0.0,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2048,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
-            {"layout-mode":{"type":"u","data":1}}]"#,
-        ).unwrap()).unwrap();
+        let s = desk(0.0, false, true);
         assert_eq!(s.len(), 1, "the screen without a scale is left out");
         assert_eq!(s[0].connector, "DP-2");
         // Nothing infinite is left to hold the pointer.
@@ -1214,12 +1025,7 @@ mod tests {
         // The screens were read before a change (one plugged in, a resolution changed): the
         // extension then reports a monitor they do not know, and its windows would be taken for
         // windows of no screen at all — a fullscreen one would pause nothing.
-        let known = parse_state(&serde_json::from_str(
-            r#"[1,
-            [[["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
-            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}]],
-            {"layout-mode":{"type":"u","data":1}}]"#,
-        ).unwrap()).unwrap();
+        let known = desk(1.25, false, false);
         // One screen now, 3840×2160 at 100 %: nothing read at start-up matches it.
         let state: Value = serde_json::from_str(
             r#"{"monitors":[{"index":0,"x":0,"y":0,"width":3840,"height":2160,"scale":1}],
@@ -1261,13 +1067,7 @@ mod tests {
     #[test]
     fn the_pointer_falls_on_a_screen() {
         // The desk's two screens: 2560×1440 at 125 % and a turned 1080×1920 at 100 %.
-        let s = parse_state(&serde_json::from_str(
-            r#"[1,
-            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
-             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
-            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2048,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
-            {"layout-mode":{"type":"u","data":1}}]"#,
-        ).unwrap()).unwrap();
+        let s = desk(1.25, false, true);
         // On the scaled screen, in its true pixels.
         assert_eq!(pointer_on_screen(&s, 100.0, 400.0), Some((0, [125.0, 50.0])));
         // The screen's own top left corner is its (0, 0); one past the far edge is not on it.
@@ -1285,13 +1085,7 @@ mod tests {
     fn the_pointer_stays_true_in_a_physical_layout() {
         // The same screens with GNOME's layout in true pixels: the global coordinates already
         // are true pixels there, the 125 % scale must not be applied a second time.
-        let s = parse_state(&serde_json::from_str(
-            r#"[1,
-            [[["DP-2","ACR","XB253Q","x"],[["1920x1080@165",1920,1080,165.0,1.0,[1.0],{"is-current":{"type":"b","data":true}}]],{}],
-             [["DP-1","SAM","G61SH","y"],[["2560x1440@240",2560,1440,240.0,1.25,[1.0],{"is-current":{"type":"b","data":true}}]],{}]],
-            [[0,360,1.25,0,true,[["DP-1","SAM","G61SH","y"]],{}],[2560,0,1.0,1,false,[["DP-2","ACR","XB253Q","x"]],{}]],
-            {"layout-mode":{"type":"u","data":2}}]"#,
-        ).unwrap()).unwrap();
+        let s = desk(1.25, true, true);
         assert_eq!(s[0].logical, [0.0, 360.0, 2560.0, 1440.0]);
         assert_eq!(pointer_on_screen(&s, 1280.0, 1080.0), Some((0, [1280.0, 720.0])));
         assert_eq!(pointer_on_screen(&s, 3000.0, 500.0), Some((1, [440.0, 500.0])));

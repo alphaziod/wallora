@@ -23,15 +23,12 @@ pub struct Program {
 
 /// Every program Wallora runs: its name, whether Wallora cannot start without it, what is lost
 /// without it, and the package that holds it. `sh` is not here: only the tests run it.
-const PROGRAMS: [(&str, bool, &str, &str); 10] = [
+const PROGRAMS: [(&str, bool, &str, &str); 7] = [
     ("systemd-run", false, "le suivi du lecteur par le service utilisateur", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
     ("systemctl", false, "le suivi du lecteur par le service utilisateur", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
     ("ffmpeg", false, "les fonds vidéo et l'aperçu de la fenêtre de cadrage", "Arch : ffmpeg · Fedora : ffmpeg-free · Ubuntu : ffmpeg"),
     ("ffprobe", false, "les fonds vidéo (durée et taille de l'image)", "Arch : ffmpeg · Fedora : ffmpeg-free · Ubuntu : ffmpeg"),
     ("parec", false, "les fonds réactifs au son", "Arch : libpulse · Fedora : pulseaudio-utils · Ubuntu : pulseaudio-utils"),
-    ("busctl", false, "l'extension GNOME, le curseur et la couleur d'accent", "Arch : systemd · Fedora : systemd · Ubuntu : systemd"),
-    ("dbus-monitor", false, "le curseur et le suivi des écrans sous GNOME", "Arch : dbus · Fedora : dbus · Ubuntu : dbus"),
-    ("gsettings", false, "la couleur d'accent et l'image de fond de GNOME", "Arch : glib2 · Fedora : glib2 · Ubuntu : libglib2.0-bin"),
     ("fc-match", false, "les polices système des fonds", "Arch : fontconfig · Fedora : fontconfig · Ubuntu : fontconfig"),
     ("steamcmd", false, "les téléchargements du Workshop", "Ubuntu : steamcmd"),
 ];
@@ -168,7 +165,7 @@ mod tests {
         let names: Vec<&str> = all.iter().map(|p| p.name).collect();
         assert_eq!(
             names,
-            ["systemd-run", "systemctl", "ffmpeg", "ffprobe", "parec", "busctl", "dbus-monitor", "gsettings", "fc-match", "steamcmd"],
+            ["systemd-run", "systemctl", "ffmpeg", "ffprobe", "parec", "fc-match", "steamcmd"],
             "{names:?}"
         );
         // A detached launch needs no external service manager.

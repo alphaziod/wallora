@@ -1,5 +1,5 @@
 //! Mutter's `MonitorsChanged` signal, against a real D-Bus: the watcher and an emitter the
-//! size of mutter run on a private session bus (`dbus-run-session`), so the test never
+//! size of mutter run on a private session bus (`dbus-daemon`), so the test never
 //! touches the user's own bus and needs no session. The emitter is a fake shell
 //! (PyGObject): it owns mutter's name, as mutter does in a session, and answers mutter's
 //! `GetCurrentState` with the screens the test gave it, so the re-reading of the screens
@@ -32,7 +32,7 @@ fn python_speaks_dbus() -> bool {
 
 #[test]
 fn the_monitors_changed_signal_is_seen() {
-    for tool in ["dbus-run-session", "dbus-monitor", "busctl", "python3"] {
+    for tool in ["dbus-daemon", "python3"] {
         if !command_v(tool) {
             println!("skipped: {tool} is missing, the signal cannot be exercised");
             return;
@@ -43,17 +43,26 @@ fn the_monitors_changed_signal_is_seen() {
         return;
     }
     let exe = std::env::current_exe().unwrap();
-    let status = Command::new("dbus-run-session")
-        .arg("--")
-        .arg(exe)
+    let address = format!("--address=unix:abstract=wallora-test-{}", std::process::id());
+    let mut daemon = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1", &address])
+        .stdout(Stdio::piped()).spawn().expect("private session bus");
+    use std::io::{BufRead, BufReader};
+    let mut bus = String::new();
+    BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut bus).unwrap();
+    let status = Command::new(exe)
         .arg("--exact").arg("inner_monitors_changed")
         .env("WALLORA_MONITORS_INNER", "1")
-        .status()
-        .expect("dbus-run-session");
+        .env_remove("WALLORA_GNOME_BUS")
+        .env("DBUS_SESSION_BUS_ADDRESS", bus.trim())
+        .status();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let status = status.expect("private session test");
     assert!(status.success(), "the monitors test failed on the private bus");
 }
 
-/// Only ever entered through `dbus-run-session` (the marker): emitting mutter's signals
+/// Only ever entered through `dbus-daemon` (the marker): emitting mutter's signals
 /// must not happen on a user's own session bus.
 #[test]
 fn inner_monitors_changed() {
@@ -68,7 +77,18 @@ fn inner_monitors_changed() {
     let state: PathBuf = dir.join("state.json");
     std::fs::write(&state, ONE_SCREEN).expect("the state");
     // The fake owns mutter's name, as mutter does in a session.
-    let mut mutter = Fake::start_with(&["org.gnome.Mutter.DisplayConfig"], "{}", Some(&state));
+    use wallora_desktop::gnome;
+    assert!(bus.starts_with("unix:abstract="));
+    let names = ["org.gnome.Mutter.DisplayConfig", "org.gnome.Shell", "org.wallora.Shell", "com.feralinteractive.GameMode"];
+    let mut mutter = Fake::start_with(&names, r#"{"accent":true,"relay":true}"#, Some(&state));
+    assert_eq!(gnome::bus().as_deref(), Some(bus.as_str()));
+    assert_eq!(wallora_desktop::gamemode_clients(), Some(2));
+    assert_eq!(gnome::screens_asleep(&bus), Some(false));
+    assert!(gnome::extension_relays(&bus));
+    assert!(gnome::set_shell_accent(&bus, "#aabbcc"));
+    assert!(gnome::set_shell_accent(&bus, ""));
+    assert!(!gnome::set_shell_accent(&bus, "invalid"));
+    assert!(!gnome::set_shell_accent(&bus, "#000000"));
 
     let source = MonitorSource::start(&bus).expect("the watcher starts on the private bus");
     // Nothing changed yet.

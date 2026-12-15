@@ -583,7 +583,7 @@ impl App {
         let pointer = if self.gnome_ext {
             let bus = wallora_desktop::gnome::bus();
             let source = bus.as_deref().and_then(wallora_desktop::gnome::PointerSource::start);
-            println!("{}", if source.is_some() { "cursor: watching the GNOME extension's pointer relay" } else { "cursor: no pointer relay (dbus-monitor missing or the bus unreachable)" });
+            println!("{}", if source.is_some() { "cursor: watching the GNOME extension's pointer relay" } else { "cursor: no pointer relay" });
             // The shell keeps the extension it loaded at login: one from before the relay never
             // sends anything, and the cursor then stays dead until the next login.
             if bus.as_deref().is_some_and(|b| !wallora_desktop::gnome::extension_feeds_pointer(b)) {
@@ -1733,6 +1733,7 @@ fn audio_source(args: &[String]) -> Option<Option<PathBuf>> {
 }
 
 pub fn main() {
+    wallora_desktop::gnome::settings_worker();
     T0.get_or_init(Instant::now);
     // For launchers: exit status 0 when the Wallora GNOME extension answers.
     if std::env::args().any(|a| a == "--has-gnome-extension") {

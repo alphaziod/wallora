@@ -122,7 +122,7 @@ button.wallora-update-ready:hover { background-color: #4a94ec; }
 ";
 
 /// The desktop and Wallora take the theme colour of the wallpaper just applied (off the main
-/// thread: it runs `gsettings` and `busctl`), and the bottom bar says so.
+/// thread: it contacts GNOME), and the bottom bar says so.
 fn follow_accent(bar: &Bar, w: &Wallpaper) {
     let (dir, id, bar) = (w.dir.clone(), w.id.clone(), bar.clone());
     glib::spawn_future_local(async move {
@@ -144,6 +144,7 @@ fn apply_label(target: Option<&str>) -> String {
 }
 
 fn main() -> glib::ExitCode {
+    wallora_desktop::gnome::settings_worker();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervise")) {
         return match launch::detached::supervise(std::env::args_os().skip(2)) {
             Ok(()) => glib::ExitCode::SUCCESS,

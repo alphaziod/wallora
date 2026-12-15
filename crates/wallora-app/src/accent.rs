@@ -221,7 +221,7 @@ fn set_gtk_in(path: &Path, color: Option<(&str, &str)>) {
 /// Gives the desktop the wallpaper's colour: the exact one to GNOME Shell's interface (through
 /// the extension), to the GTK 4 programs (their style file: seen when they start again) and to
 /// Wallora's own window; and GNOME's closest accent of its nine to everything else. Blocking
-/// (it runs `gsettings` and `busctl`): call it off the main thread. Says what it did, for the
+/// (it contacts GNOME): call it off the main thread. Says what it did, for the
 /// bottom bar.
 pub fn follow(dir: &Path, id: &str) -> Option<String> {
     if !enabled() {

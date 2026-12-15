@@ -26,7 +26,7 @@ fn python_speaks_dbus() -> bool {
 
 #[test]
 fn pointer_signals_reach_the_watcher() {
-    for tool in ["dbus-run-session", "dbus-monitor", "python3"] {
+    for tool in ["dbus-run-session", "python3"] {
         if !command_v(tool) {
             println!("skipped: {tool} is missing, the relay cannot be exercised");
             return;
@@ -78,9 +78,7 @@ fn inner_pointer_relay() {
     }
     assert_eq!(source.state(), want, "the last pointer signal never reached the watcher");
     assert!(source.received());
-    // Stopping the watcher kills its dbus-monitor: starting another one must work at once. The
-    // new watcher subscribes in its own time (it is a process of its own), so the signal is
-    // repeated until it shows — as the extension repeats the pointer's position.
+    // A replacement watcher starts with no stale pointer state.
     drop(source);
     let again = PointerSource::start(&bus).expect("the watcher starts again");
     assert!(!again.received());
@@ -99,15 +97,14 @@ fn inner_pointer_relay() {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(again.state(), want_again, "{json} must be refused");
     }
-    // The monitor dies (a shell restart takes its bus down, or it stops on its own): the watcher
-    // must start another one, or the cursor stays dead until the next wallpaper is applied.
-    let killed = Command::new("pkill").arg("-f").arg(format!("dbus-monitor --address {bus}")).status();
-    assert!(killed.map(|s| s.success()).unwrap_or(false), "the watcher's dbus-monitor could not be killed");
+    // A new shell owns the names on a different connection.
+    drop(shell);
+    let mut shell = Fake::start(&["org.gnome.Shell", "org.wallora.Shell"], STATE);
     let want_back = PointerState { position: Some([70.0, 80.0]), left: false, right: false };
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline && again.state() != want_back {
         shell.send(r#"{"x":70,"y":80}"#);
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(again.state(), want_back, "the watcher did not come back after its monitor died");
+    assert_eq!(again.state(), want_back, "the watcher did not come back after the shell restarted");
 }

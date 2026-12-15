@@ -18,6 +18,7 @@
 //! desktop tells: GNOME with the Wallora extension, and niri through its IPC socket.
 
 pub mod assign;
+mod dbus;
 pub mod failure;
 pub mod gnome;
 pub mod marker;
@@ -32,7 +33,6 @@ pub mod x11_input;
 
 pub use settings::{Action, AppRule, Condition, PostProcessing, Settings};
 
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,18 +48,9 @@ pub fn applied_wallpaper() -> Option<String> {
 
 /// Number of programs GameMode is serving now (None: GameMode not reachable).
 pub fn gamemode_clients() -> Option<u32> {
-    let out = Command::new("busctl")
-        .args(["--user", "get-property", "com.feralinteractive.GameMode", "/com/feralinteractive/GameMode", "com.feralinteractive.GameMode", "ClientCount"])
-        .output()
-        .ok()?;
-    parse_client_count(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// `busctl` prints `i 2`.
-fn parse_client_count(s: &str) -> Option<u32> {
-    let mut it = s.split_whitespace();
-    (it.next()? == "i").then_some(())?;
-    it.next()?.parse::<i64>().ok().map(|n| n.max(0) as u32)
+    let bus = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    let count = dbus::property(&bus, "com.feralinteractive.GameMode", "/com/feralinteractive/GameMode", "ClientCount")?;
+    Some(count.max(0) as u32)
 }
 
 /// True when the computer has a battery and no mains power. Batteries of devices (wireless
@@ -711,13 +702,6 @@ mod tests {
         assert!(app_matches("averyveryverylongname", &n(&["averyveryverylo"])));
         assert!(!app_matches("osu", &n(&["osu!"])));
         assert!(process_names(std::process::id()).iter().any(|s| !s.is_empty()));
-    }
-
-    #[test]
-    fn reads_busctl_output() {
-        assert_eq!(parse_client_count("i 0\n"), Some(0));
-        assert_eq!(parse_client_count("i 2"), Some(2));
-        assert_eq!(parse_client_count("Failed to get property"), None);
     }
 }
 

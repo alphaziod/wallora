@@ -139,7 +139,7 @@ fn build(dir: &Path, base: &str, target: [f32; 3]) -> std::io::Result<usize> {
     Ok(made)
 }
 
-/// Gives GNOME folders in `target`. Blocking (it runs `gsettings`): off the main thread.
+/// Gives GNOME folders in `target`. Blocking (it contacts GNOME): off the main thread.
 pub fn follow(target: [f32; 3]) -> bool {
     let (Some(icons), Some(bus)) = (icons_dir(), gnome::bus()) else { return false };
     let root = gnome::shell_root();

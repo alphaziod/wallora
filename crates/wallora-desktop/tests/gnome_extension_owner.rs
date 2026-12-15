@@ -38,7 +38,7 @@ fn inner() -> bool {
 
 #[test]
 fn only_the_shell_state_and_pointer_are_read() {
-    for tool in ["dbus-run-session", "busctl", "python3"] {
+    for tool in ["dbus-run-session", "python3"] {
         if !command_v(tool) {
             println!("skipped: {tool} is missing, the owner of the name cannot be exercised");
             return;

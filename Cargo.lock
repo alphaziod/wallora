@@ -3364,6 +3364,7 @@ dependencies = [
 name = "wallora-desktop"
 version = "0.1.0"
 dependencies = [
+ "gio",
  "libc",
  "serde_json",
  "wallora-scene",

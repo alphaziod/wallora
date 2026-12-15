@@ -27,6 +27,7 @@ XML = """
     <method name="GetState">
       <arg type="s" name="state" direction="out"/>
     </method>
+    <method name="SetAccent"><arg type="s" name="color" direction="in"/></method>
     <signal name="Pointer">
       <arg type="s" name="pointer"/>
     </signal>
@@ -38,7 +39,11 @@ XML = """
       <arg type="a(iiduba(ssss)a{sv})" name="logical_monitors" direction="out"/>
       <arg type="a{sv}" name="properties" direction="out"/>
     </method>
+    <property name="PowerSaveMode" type="i" access="read"/>
     <signal name="MonitorsChanged"/>
+  </interface>
+  <interface name="com.feralinteractive.GameMode">
+    <property name="ClientCount" type="i" access="read"/>
   </interface>
 </node>
 """
@@ -134,6 +139,11 @@ def on_call(connection, sender, path, interface, method, parameters, invocation)
             GLib.timeout_add(20, answer_when_taken)
             return
         invocation.return_value(GLib.Variant("(s)", (STATE,)))
+    elif method == "SetAccent":
+        if parameters.unpack()[0] in ("#aabbcc", ""):
+            invocation.return_value(None)
+        else:
+            invocation.return_dbus_error("org.wallora.InvalidColor", "unexpected color")
     elif method == "GetCurrentState":
         invocation.return_value(build_state(current_state()))
     else:
@@ -171,7 +181,12 @@ def send(bus):
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 node = Gio.DBusNodeInfo.new_for_xml(XML)
 bus.register_object("/org/wallora/Shell", node.interfaces[0], on_call, None, None)
-bus.register_object("/org/gnome/Mutter/DisplayConfig", node.interfaces[1], on_call, None, None)
+def prop(connection, sender, path, interface, name):
+    return GLib.Variant("i", {"ClientCount": 2, "PowerSaveMode": 0}[name])
+
+
+bus.register_object("/org/gnome/Mutter/DisplayConfig", node.interfaces[1], on_call, prop, None)
+bus.register_object("/com/feralinteractive/GameMode", node.interfaces[2], on_call, prop, None)
 
 names = [n for n in os.environ.get("WALLORA_FAKE_NAMES", "").split(",") if n]
 left = len(names)

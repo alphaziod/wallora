@@ -110,7 +110,7 @@ fn write_into(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `list` (a GVariant string array, as `gsettings get` prints it) with `uuid` added, or None
+/// `list` (a GVariant string array, in GVariant text form) with `uuid` added, or None
 /// when it is there already.
 fn with_uuid(list: &str, uuid: &str) -> Option<String> {
     let items: Vec<String> = list
@@ -138,7 +138,7 @@ fn install_files(dir: &Path, backup: &Path) -> std::io::Result<()> {
 }
 
 /// Installs or updates the extension and turns it on (GNOME's `enabled-extensions`).
-/// Blocking (it runs `gsettings`): off the main thread. Err: what went wrong, for the user.
+/// Blocking (it contacts GNOME): off the main thread. Err: what went wrong, for the user.
 pub fn install() -> Result<(), String> {
     let result = install_logged();
     match &result {
