@@ -5,6 +5,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 ## [Unreleased]
 
 ### Added
+- On desktops without a systemd user manager, Wallora restarts a crashed wallpaper after three seconds, up to ten starts in four minutes. Playback and rotation also work when the session has no runtime directory.
 - Safe mode in Settings → Library limits browsing, search, collections, rotation, shortcuts and trials to wallpapers for everyone. While it is on, right-click a library card to exclude a wallpaper yourself or undo the last exclusion in the library. Safe mode keeps the current wallpaper playing and remembers your previous preferences.
 
 ### Changed

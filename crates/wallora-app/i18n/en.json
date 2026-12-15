@@ -42,7 +42,6 @@
   "Arch : fontconfig · Fedora : fontconfig · Ubuntu : fontconfig": "Arch: fontconfig · Fedora: fontconfig · Ubuntu: fontconfig",
   "Arch : glib2 · Fedora : glib2 · Ubuntu : libglib2.0-bin": "Arch: glib2 · Fedora: glib2 · Ubuntu: libglib2.0-bin",
   "Arch : libpulse · Fedora : pulseaudio-utils · Ubuntu : pulseaudio-utils": "Arch: libpulse · Fedora: pulseaudio-utils · Ubuntu: pulseaudio-utils",
-  "Arch : procps-ng · Fedora : procps-ng · Ubuntu : procps": "Arch: procps-ng · Fedora: procps-ng · Ubuntu: procps",
   "Arch : systemd · Fedora : systemd · Ubuntu : systemd": "Arch: systemd · Fedora: systemd · Ubuntu: systemd",
   "Arch Linux, EndeavourOS, CachyOS, Manjaro": "Arch Linux, EndeavourOS, CachyOS, Manjaro",
   "Arrêter": "Stop",
@@ -253,7 +252,6 @@
   "Le paquet est dans le dépôt « multiverse ». L'installation affiche la licence de Steam à accepter.": "The package is in the “multiverse” repository. The installation shows Steam's licence to accept.",
   "Le rapport de diagnostic de ce fond, à relire puis copier dans ton signalement": "The diagnostic report of this wallpaper, to read again then copy into your report",
   "Le rapport n'a pas pu être fait : {0}. « Copier le nom et le numéro » reste possible.": "The report could not be made: {0}. “Copy the name and the number” is still possible.",
-  "Le service {0} n'a pas pu démarrer.": "The service {0} could not start.",
   "Le son que certains fonds jouent eux-mêmes (musique, bruitages). Pour un seul fond : « Son du fond » dans ses réglages.": "The sound some wallpapers play themselves (music, sound effects). For a single wallpaper: “Wallpaper sound” in its settings.",
   "Le verrou de lancement est indisponible : aucun fond ne peut être lancé.": "The launch lock is unavailable: no wallpaper can be started.",
   "Lecteur multimédia": "Media player",
@@ -513,7 +511,6 @@
   "fonds": "wallpapers",
   "fonds choisis dans le Workshop": "wallpapers picked in the Workshop",
   "fréquence": "refresh rate",
-  "l'arrêt des fonds restés en arrière-plan": "stopping wallpapers left in the background",
   "l'extension GNOME, le curseur et la couleur d'accent": "the GNOME extension, the cursor and the accent colour",
   "l'extension est copiée, mais GNOME n'a pas accepté de l'activer.": "the extension is copied, but GNOME did not accept to turn it on.",
   "la copie s'est arrêtée": "the copy stopped",
@@ -669,7 +666,6 @@
   "{0} (installée)": "{0} (installed)",
   "Fond suivant": "Next wallpaper",
   "Pas de fond suivant pour {0}.": "No next wallpaper for {0}.",
-  "Le service de rotation n’a pas démarré.": "The rotation service could not start.",
   "{0} · {1} · toutes les {2} min": "{0} · {1} · every {2} min",
   "{0} · rotation arrêtée": "{0} · rotation stopped",
   "Liste de lecture": "Playlist",
@@ -706,7 +702,6 @@
   "Ajuster": "Fit",
   "Étirer": "Stretch",
   "Centrer": "Center",
-  "le redémarrage automatique du lecteur après une panne": "automatic player restart after a crash",
   "le suivi du lecteur par le service utilisateur": "player management by the user service",
   "{0} manque : Wallora en a besoin pour lancer un fond.": "{0} is missing. Wallora needs it to start a wallpaper.",
   "Indique le nom de l’application.": "Enter the application name.",
@@ -826,5 +821,7 @@
   "— Fin du journal de Wallora ({0} lignes) —": "— End of Wallora’s journal ({0} lines) —",
   "Écarter du mode safe": "Exclude from safe mode",
   "Impossible d’enregistrer ce choix.": "Could not save this choice.",
-  "Annuler l’exclusion": "Undo exclusion"
+  "Annuler l’exclusion": "Undo exclusion",
+  "Impossible de lancer {0} en arrière-plan ({1}).": "Could not start {0} in the background ({1}).",
+  "Trop de redémarrages en quatre minutes. Relance le fond pour réessayer.": "Too many restarts in four minutes. Apply the wallpaper again to retry."
 }

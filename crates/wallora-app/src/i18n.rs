@@ -312,7 +312,9 @@ fn sources(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).expect("readable src") {
         let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|e| e == "rs") {
+        if path.is_dir() && !path.is_symlink() {
+            out.extend(sources(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
             out.push(without_tests(&std::fs::read_to_string(&path).expect("readable source")));
         }
     }

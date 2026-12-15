@@ -113,23 +113,47 @@ fn stable_copy(from: &Path, dir: &Path) -> Option<PathBuf> {
     Some(to)
 }
 
-fn systemctl(args: &[&str]) -> Command {
-    let mut c = Command::new("systemctl");
-    // "Unit … not loaded" when stopping a service already gone is expected: kept out of the output.
-    c.arg("--user").args(args).stderr(std::process::Stdio::null());
-    c
+fn forced() -> bool {
+    std::env::var_os("WALLORA_NO_SYSTEMD").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+/// A session may have the tools installed but no answering user bus. All queries here
+/// return a single property or no output. Never wait indefinitely for the manager.
+fn bounded(cmd: &mut Command, limit: Duration) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        if child.try_wait().ok()?.is_some() { return child.wait_with_output().ok(); }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn systemctl(args: &[&str]) -> Option<String> {
+    if forced() { return None; }
+    let out = bounded(Command::new("systemctl").arg("--user").args(args), Duration::from_secs(2))?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 pub(crate) fn has_manager() -> bool {
-    wallora_desktop::programs::in_path(std::env::var_os("PATH").as_deref(), "systemd-run")
-        && systemctl(&["show", "--property=Version", "--value"]).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    !forced() && wallora_desktop::programs::in_path(std::env::var_os("PATH").as_deref(), "systemd-run")
+        && systemctl(&["show", "--property=Version", "--value"]).is_some()
 }
 
 pub(crate) fn active(unit: &str) -> bool {
-    if detached::pid(unit).is_some() {
-        return true;
-    }
-    systemctl(&["is-active", "--quiet", &format!("{unit}.service")]).status().is_ok_and(|s| s.success())
+    detached::active(unit) || systemctl(&["is-active", "--quiet", &format!("{unit}.service")]).is_some()
+}
+
+/// An interrupted client may already have submitted its job. Do not start a second
+/// player if the manager accepted it before the timeout.
+pub(crate) fn managed_start(cmd: &mut Command, unit: &str) -> bool {
+    bounded(cmd, Duration::from_secs(4)).is_some_and(|out| out.status.success())
+        || unit_state(unit, true) == UnitState::Running
 }
 
 /// What the systemd manager knows of a wallpaper unit.
@@ -145,14 +169,13 @@ enum UnitState {
 
 /// The state of `unit` as the manager sees it. A unit it still knows cannot be started again
 /// by `systemd-run` ("A unit with this name already exists"), whether it runs or not.
-fn unit_state(unit: &str) -> UnitState {
-    if detached::pid(unit).is_some() {
+fn unit_state(unit: &str, managed: bool) -> UnitState {
+    if detached::active(unit) {
         return UnitState::Running;
     }
+    if !managed { return UnitState::Free; }
     let name = format!("{unit}.service");
-    let show = |property: &str| {
-        systemctl(&["show", "-p", property, "--value", &name]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
+    let show = |property: &str| systemctl(&["show", "-p", property, "--value", &name]);
     if show("LoadState").as_deref() != Some("loaded") {
         return UnitState::Free;
     }
@@ -179,11 +202,11 @@ fn pick_unit(states: [UnitState; 2]) -> (usize, Option<usize>) {
 /// Frees the unit's name: the manager must not know it any more for `systemd-run` to take it
 /// ("A unit with this name already exists"). The unit that plays is never the one freed.
 fn free_unit(unit: &str) {
-    if unit_state(unit) == UnitState::Free {
+    if unit_state(unit, true) == UnitState::Free {
         return;
     }
-    let _ = systemctl(&["stop", &format!("{unit}.service")]).status();
-    let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
+    let _ = systemctl(&["stop", &format!("{unit}.service")]);
+    let _ = systemctl(&["reset-failed", &format!("{unit}.service")]);
 }
 
 /// The wallpaper playing now, if any.
@@ -301,28 +324,28 @@ const LOCK_UNAVAILABLE: &str = "Le verrou de lancement est indisponible : aucun 
 /// temporary folder is not used: another account could hold the file there and make every
 /// launch wait.
 fn lock_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir()).or_else(|| {
-        let d = cache_base().join("wallora");
-        std::fs::create_dir_all(&d).ok()?;
-        d.is_absolute().then_some(d)
-    })
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let private = |p: &Path| p.is_absolute() && std::fs::symlink_metadata(p).is_ok_and(|m| {
+        // SAFETY: geteuid has no preconditions.
+        m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0
+    });
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| private(p)) {
+        return Some(dir);
+    }
+    let dir = cache_base().join("wallora/runtime");
+    if !dir.is_absolute() { return None; }
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    private(&dir).then_some(dir)
 }
 
-/// The launch lock of `dir`. In a shared `/tmp` the file could be a link to anything: it is
-/// created exclusively (which never follows a link and never truncates), and one that is already
-/// there is opened as it is, unless it is a link.
+pub(crate) fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+}
+
 fn lock_in(dir: &Path) -> Option<std::fs::File> {
-    let path = dir.join("wallora-launch.lock");
-    let f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-                return None;
-            }
-            std::fs::OpenOptions::new().write(true).open(&path).ok()?
-        }
-        Err(_) => return None,
-    };
+    let f = open_lock(&dir.join("wallora-launch.lock")).ok()?;
     // A launch takes up to half a minute (first image, still, copies): the next one waits
     // for it, else it was refused and the wallpaper chosen last was lost, and « Arrêter »
     // went on without the lock and the launch then brought the wallpaper back. The wait is
@@ -404,16 +427,24 @@ fn players_to_kill(found: &[(u32, Option<String>)], unit: &str, main: Option<u32
     found.iter().filter(|(pid, cgroup)| !is_unit_player(*pid, unit, main, cgroup.as_deref())).map(|(pid, _)| *pid).collect()
 }
 
+fn terminate_player(pid: u32) {
+    // SAFETY: only positive process IDs from /proc are accepted, never process groups.
+    if pid > 1 && pid <= i32::MAX as u32 && unsafe { libc::kill(pid as i32, libc::SIGTERM) } < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::ESRCH) { problem!("stop player {pid}: {e}"); }
+    }
+}
+
 fn kill_players_except(unit: &str, main: Option<u32>) {
     let found: Vec<(u32, Option<String>)> = players().into_iter().map(|pid| (pid, std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok())).collect();
     for pid in players_to_kill(&found, unit, main) {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+        terminate_player(pid);
     }
 }
 
 fn kill_players() {
     for pid in players() {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+        terminate_player(pid);
     }
 }
 
@@ -421,13 +452,14 @@ fn main_pid(unit: &str) -> Option<u32> {
     if let Some(pid) = detached::pid(unit) {
         return Some(pid);
     }
-    let out = systemctl(&["show", "-p", "MainPID", "--value", &format!("{unit}.service")]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|p| *p != 0)
+    systemctl(&["show", "-p", "MainPID", "--value", &format!("{unit}.service")])?.parse().ok().filter(|p| *p != 0)
 }
 
 fn stop_unit(unit: &str) -> Result<(), String> {
-    detached::stop(unit).map_err(|e| e.to_string())?;
-    let _ = systemctl(&["stop", &format!("{unit}.service")]).status();
+    if detached::active(unit) {
+        return detached::stop(unit).map_err(|e| e.to_string());
+    }
+    let _ = systemctl(&["stop", &format!("{unit}.service")]);
     Ok(())
 }
 
@@ -440,7 +472,7 @@ fn stop_units() {
     if !has_manager() {
         return;
     }
-    let _ = systemctl(&["stop", "wallora.service", "wallora-b.service"]).status();
+    let _ = systemctl(&["stop", "wallora.service", "wallora-b.service"]);
     kill_players();
 }
 
@@ -600,12 +632,12 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
 }
 
 fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (PathBuf, Option<&str>, Vec<String>)) -> Result<String, String> {
-    let managed = has_manager();
+    let mut managed = has_manager();
     // The wallpaper applied before: given back as « the last one » if this one cannot start.
     let before = last();
     write_last(&last_file(), &dir);
 
-    let states = [unit_state(UNITS[0]), unit_state(UNITS[1])];
+    let states = [unit_state(UNITS[0], managed), unit_state(UNITS[1], managed)];
     let (target, playing) = pick_unit(states);
     let unit = UNITS[target];
     let mut old = playing.map(|i| UNITS[i]);
@@ -619,8 +651,8 @@ fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (P
 
     let (player, mode, env) = command;
     // Starts `unit` on `dir` and waits until its first frame is on screen (10 s at most).
-    let start = |unit: &str, dir: &Path, ulog: &Path| -> Result<Marker, String> {
-        let _ = systemctl(&["reset-failed", &format!("{unit}.service")]).status();
+    let start = |unit: &str, dir: &Path, ulog: &Path, managed: &mut bool| -> Result<Marker, String> {
+        if *managed { let _ = systemctl(&["reset-failed", &format!("{unit}.service")]); }
         let _ = std::fs::write(ulog, b"");
         // The marker of this launch: the token the player prints when its first frame is on
         // screen. Only the player knows it, so a script error is never taken for a frame.
@@ -629,7 +661,12 @@ fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (P
         vars.push(marker.env());
         // The renderer chosen in Settings (OpenGL instead of Vulkan).
         vars.extend(crate::settings::renderer_env().map(|(k, v)| format!("{k}={v}")));
-        let mut c = if managed {
+        let configure = |c: &mut Command| {
+            c.arg(dir);
+            if let Some(a) = &assets { c.arg("--assets").arg(a); }
+            c.args(mode);
+        };
+        if *managed {
             let mut c = Command::new("systemd-run");
             c.args(["--user", "--quiet", "--collect", &format!("--unit={unit}")])
                 // Both streams go to the same log, in append mode: two modes on one file would
@@ -652,23 +689,14 @@ fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (P
                 .arg("--property=StartLimitBurst=10");
             c.args(unit_env(&vars));
             c.arg(&player);
-            c
-        } else {
+            configure(&mut c);
+            *managed = managed_start(&mut c, unit);
+        }
+        if !*managed {
             let mut c = Command::new(&player);
             c.envs(vars.iter().filter_map(|v| v.split_once('=')));
-            c
-        };
-        c.arg(dir);
-        if let Some(a) = &assets {
-            c.arg("--assets").arg(a);
-        }
-        c.args(mode);
-        if managed {
-            if !c.status().map_err(|e| e.to_string())?.success() {
-                return Err(trf("Le service {0} n'a pas pu démarrer.", &[unit]));
-            }
-        } else {
-            detached::spawn(unit, &mut c, ulog)?;
+            configure(&mut c);
+            detached::spawn(unit, &c, ulog)?;
         }
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
@@ -687,7 +715,7 @@ fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (P
     // The unit must be free: `systemd-run` refuses a name the manager still knows.
     detached::stop(unit).map_err(|e| e.to_string())?;
     if managed { free_unit(unit); }
-    let marker = match start(unit, &dir, &ulog) {
+    let marker = match start(unit, &dir, &ulog, &mut managed) {
         Ok(marker) => marker,
         Err(e) => {
             // Left running, the unit that showed nothing would start again and again
@@ -727,7 +755,7 @@ fn start_on(dir: PathBuf, desktop: Desktop, assets: Option<PathBuf>, command: (P
     {
         if let (Some(o), Some(dir)) = (old, previous.as_deref()) {
             let olog = log_path().with_file_name(format!("{o}.log"));
-            start(o, dir, &olog)?;
+            start(o, dir, &olog, &mut managed)?;
         }
         return Err(tr("Le fond tourne mais l'extension Wallora ne l'affiche pas sur tous les écrans : celui qui n'a pas suivi garde l'ancien fond. Recharger l'extension (ou se déconnecter puis se reconnecter) corrige."));
     }
@@ -799,6 +827,18 @@ exec /bin/sleep 30
             fs::create_dir_all(&dir).unwrap();
             start_on(dir, Desktop::X11(":test".into()), None, (program.to_owned(), Some("--desktop"), vec!["DISPLAY=:test".into()]))
         };
+        if std::env::var_os("WALLORA_TEST_FORCED").is_some() {
+            assert!(!has_manager() && !active("wallora"));
+            let runtime = lock_dir().unwrap();
+            assert_eq!(runtime, root.join("cache/wallora/runtime"));
+            assert_eq!(fs::metadata(&runtime).unwrap().permissions().mode() & 0o077, 0);
+            launch("fallback", &player).unwrap();
+            assert_eq!(playing(), Some(root.join("fallback")));
+            assert!(runtime.join("wallora.pid").is_file());
+            stop_units();
+            assert!(playing().is_none());
+            return;
+        }
         assert!(!has_manager());
         if std::env::var_os("WALLORA_TEST_LAUNCHER").is_some() {
             launch("first", &player).unwrap();
@@ -810,11 +850,24 @@ exec /bin/sleep 30
         assert!(status.success());
         let first = detached::pid(UNITS[0]).unwrap();
         // SAFETY: getsid only inspects the isolated test child.
-        assert_eq!(unsafe { libc::getsid(first as i32) }, first as i32);
+        let session = unsafe { libc::getsid(first as i32) };
+        assert!(session > 1 && session != first as i32);
+        assert_eq!(fs::read_to_string(root.join("wallora.pid")).unwrap().split_whitespace().last().unwrap(), session.to_string());
         assert_eq!(playing(), Some(root.join("first")));
-        assert!(launch("broken", Path::new("/bin/false")).is_err());
+        let broken = root.join("unsupported");
+        fs::write(&broken, format!("#!/bin/sh\nexit {}\n", wallora_desktop::failure::EXIT)).unwrap();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(launch("broken", &broken).is_err());
         assert_eq!(playing(), Some(root.join("first")));
         assert_eq!(detached::pid(UNITS[0]), Some(first));
+        // SAFETY: only the fake player in this test's private directory.
+        assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+        let start = Instant::now();
+        while detached::pid(UNITS[0]).is_none_or(|pid| pid == first) {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            assert_eq!(playing(), Some(root.join("first")));
+            std::thread::sleep(Duration::from_millis(50));
+        }
         launch("second", &player).unwrap();
         assert_eq!(playing(), Some(root.join("second")));
         assert_eq!(detached::pid(UNITS[0]), None);
@@ -822,7 +875,7 @@ exec /bin/sleep 30
         assert_ne!(first, second);
         stop_units();
         assert!(playing().is_none());
-        let stale = detached::record(UNITS[0]);
+        let stale = lock_dir().unwrap().join("wallora.pid");
         fs::write(stale, format!("{} invalid", std::process::id())).unwrap();
         assert_eq!(detached::pid(UNITS[0]), None);
         stop_units();
@@ -839,6 +892,18 @@ exit 1
 exit 0
 ").unwrap();
         assert!(has_manager());
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "launch::tests::detached_players_handover_and_stop_with_no_service_manager"])
+            .env("WALLORA_TEST_FORCED", "1").env("WALLORA_NO_SYSTEMD", "1").env_remove("XDG_RUNTIME_DIR")
+            .status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn unresponsive_service_commands_are_bounded() {
+        let start = Instant::now();
+        assert!(bounded(Command::new("/bin/sleep").arg("30"), Duration::from_millis(100)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

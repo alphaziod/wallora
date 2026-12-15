@@ -127,7 +127,9 @@ Select a screen in the library, then open its display mode and click **Apply**. 
 
 ## Starting without systemd
 
-Wallora uses the systemd user manager when available. Otherwise the player and rotation run as detached processes. The usual **Stop** button and `wallora-app --stop` still work. Detached mode needs Linux with pidfd support for safe shutdown and does not automatically restart a crashed player.
+Wallora uses the systemd user manager when available. Otherwise the player and rotation run as detached processes. The usual **Stop** button and `wallora-app --stop` still work. Detached mode needs Linux with pidfd support for safe shutdown. If the player crashes, Wallora retries after three seconds, with a limit of ten starts in four minutes. Login starts the last wallpaper through XDG autostart.
+
+To test detached mode, set `WALLORA_NO_SYSTEMD=1` for both launch and stop. Wallora keeps its PID files and locks in `$XDG_RUNTIME_DIR`, or in a private `wallora/runtime` directory under your cache when necessary.
 
 ## Time and foreground application
 

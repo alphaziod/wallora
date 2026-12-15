@@ -144,6 +144,15 @@ fn apply_label(target: Option<&str>) -> String {
 }
 
 fn main() -> glib::ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervise")) {
+        return match launch::detached::supervise(std::env::args_os().skip(2)) {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(e) => {
+                problem!("supervisor: {e}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     // A GTK_THEME from the desktop (e.g. a gruvbox theme) replaces libadwaita's stylesheet and its
     // colour variables, which Wallora's own palette is built on: the app then looks grey and washed out.
     if std::env::var_os("GTK_THEME").is_some() {

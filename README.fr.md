@@ -131,7 +131,9 @@ Sélectionne un écran dans la bibliothèque, ouvre son mode d’affichage puis 
 
 ## Démarrage sans systemd
 
-Wallora utilise le gestionnaire systemd de l’utilisateur quand il répond. Sinon, le lecteur et la rotation tournent en processus détachés. Le bouton **Arrêter** et `wallora-app --stop` restent disponibles. L’arrêt sécurisé nécessite la prise en charge de pidfd par Linux. Ce mode ne relance pas le lecteur après un plantage.
+Wallora utilise le gestionnaire systemd de l’utilisateur quand il répond. Sinon, le lecteur et la rotation tournent en processus détachés. Le bouton **Arrêter** et `wallora-app --stop` restent disponibles. L’arrêt sécurisé nécessite la prise en charge de pidfd par Linux. En cas de plantage, Wallora relance le lecteur après trois secondes, dans la limite de dix démarrages en quatre minutes. Au démarrage de la session, l’entrée XDG autostart lance le dernier fond.
+
+Pour tester le mode détaché, définis `WALLORA_NO_SYSTEMD=1` au lancement et à l’arrêt. Wallora place les fichiers PID et les verrous dans `$XDG_RUNTIME_DIR` ou, à défaut, dans un dossier privé `wallora/runtime` du cache.
 
 ## Heure et application au premier plan
 
