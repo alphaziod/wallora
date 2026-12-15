@@ -1,11 +1,10 @@
 //! Updates from Wallora's GitHub releases.
 //!
 //! The releases are read from GitHub's public API (no account, nothing about the user sent).
-//! When one is newer than this version and carries the AppImage, it can be downloaded next to
-//! the AppImage that runs, checked (its size, and its SHA-256 when GitHub gives one), then put
-//! in its place in one rename. The version replaced is kept beside it (`….previous`): one click
-//! goes back to it. Only an AppImage updates itself; elsewhere the release page is given.
+//! Every installation uses a verified AppImage in Wallora's data folder.
 
+use crate::i18n::{tr, trf};
+use crate::update_install::{Install, destination};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,8 +13,6 @@ use std::time::Duration;
 
 /// This version of Wallora, as its release is tagged (`v0.13a`).
 pub const VERSION: &str = "0.16a";
-/// The page where every release can be downloaded by hand.
-pub const RELEASES_PAGE: &str = "https://github.com/alphaziod/wallora/releases";
 /// The five latest releases: enough to find a newer one, and a small answer.
 const API: &str = "https://api.github.com/repos/alphaziod/wallora/releases?per_page=5";
 /// The file a release must carry.
@@ -201,48 +198,29 @@ pub fn appimage() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
 }
 
-/// Where the version replaced is kept: beside the AppImage.
+/// Where the version replaced is kept.
 pub fn previous_of(appimage: &Path) -> PathBuf {
     let mut name = appimage.file_name().unwrap_or_default().to_os_string();
     name.push(".previous");
     appimage.with_file_name(name)
 }
 
-fn download_of(appimage: &Path) -> PathBuf {
-    let mut name = appimage.file_name().unwrap_or_default().to_os_string();
-    name.push(".download");
-    appimage.with_file_name(name)
-}
-
-/// Downloads `release` next to `appimage` (`….download`), counting the bytes in `done`, and
-/// checks it; gives the file, ready to be installed. A download that fails leaves nothing.
-pub fn download(release: &Release, appimage: &Path, done: &AtomicU64) -> Result<PathBuf, String> {
+pub fn install(release: &Release, done: &AtomicU64) -> Result<PathBuf, String> {
+    let path = destination();
+    let install = Install::new(path.clone()).map_err(|e| e.to_string())?;
     crate::journal::info(format!("update: downloading {}", release.version));
-    let result = download_logged(release, appimage, done);
-    match &result {
-        Ok(_) => crate::journal::info(format!("update: {} downloaded, checksum good", release.version)),
-        Err(e) => crate::journal::error(format!("update: {} not downloaded: {e}", release.version)),
-    }
-    result
+    let digest = release.sha256.as_deref().ok_or_else(|| tr("GitHub ne fournit pas de somme SHA-256 valide."))?;
+    let mut answer = get(&agent(), &release.url).map_err(|e| trf("Échec du téléchargement : {0}", &[&e]))?;
+    let reader = answer.body_mut().with_config().limit(MAX_ASSET).reader();
+    verified(reader, &install.download(), release.size, digest, done)?;
+    install.finish(appimage(), false).map_err(|e| e.to_string())?;
+    crate::journal::info(format!("update: installed {}, previous version kept", release.version));
+    Ok(path)
 }
 
-fn download_logged(release: &Release, appimage: &Path, done: &AtomicU64) -> Result<PathBuf, String> {
-    let path = download_of(appimage);
-    let result = download_to(release, &path, done);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&path);
-    }
-    result.map(|()| path)
-}
-
-fn download_to(release: &Release, path: &Path, done: &AtomicU64) -> Result<(), String> {
+fn verified(mut reader: impl Read, path: &Path, size: u64, digest: &str, done: &AtomicU64) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let mut answer = get(&agent(), &release.url)?;
-    if !answer.status().is_success() {
-        return Err(format!("GitHub answered {}", answer.status()));
-    }
-    let mut reader = answer.body_mut().with_config().limit(MAX_ASSET).reader();
-    let mut file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
     loop {
@@ -250,20 +228,18 @@ fn download_to(release: &Release, path: &Path, done: &AtomicU64) -> Result<(), S
         if n == 0 {
             break;
         }
+        if total + n as u64 > size { return Err(tr("Taille du fichier téléchargé incorrecte.")); }
         file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         total += n as u64;
         done.store(total, Ordering::Relaxed);
     }
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    if total != release.size {
-        return Err(format!("incomplete download ({total} of {} bytes)", release.size));
+    if total != size {
+        return Err(tr("Taille du fichier téléchargé incorrecte."));
     }
-    if let Some(want) = &release.sha256 {
-        let got = sha256_of(path)?;
-        if &got != want {
-            return Err("the file does not match GitHub's checksum".into());
-        }
+    if sha256_of(path)? != digest {
+        return Err(tr("La somme SHA-256 du fichier diffère de celle de GitHub."));
     }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     Ok(())
@@ -276,59 +252,39 @@ pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
     text.split_whitespace().next().filter(|h| h.len() == 64).map(str::to_ascii_lowercase).ok_or_else(|| "sha256sum gave no checksum".into())
 }
 
-/// Puts `downloaded` in the place of `appimage`; the AppImage it replaces is kept as the
-/// previous version (one previous version: an older one is dropped). Two renames in the same
-/// folder: the running Wallora keeps its own file open and goes on.
-pub fn install(appimage: &Path, downloaded: &Path) -> std::io::Result<()> {
-    let result = install_logged(appimage, downloaded);
-    match &result {
-        Ok(()) => crate::journal::info(format!("update: installed into {}, previous version kept", appimage.display())),
-        Err(e) => crate::journal::error(format!("update: not installed: {e}")),
-    }
-    result
+pub fn rollback_target() -> Option<PathBuf> {
+    let app = appimage().unwrap_or_else(destination);
+    previous_of(&app).is_file().then_some(app)
 }
 
-fn install_logged(appimage: &Path, downloaded: &Path) -> std::io::Result<()> {
-    std::fs::rename(appimage, previous_of(appimage))?;
-    if let Err(e) = std::fs::rename(downloaded, appimage) {
-        // Never left without an AppImage.
-        let _ = std::fs::rename(previous_of(appimage), appimage);
-        return Err(e);
-    }
-    Ok(())
+pub fn roll_back(app: PathBuf) -> Result<PathBuf, String> {
+    let install = Install::new(app.clone()).map_err(|e| e.to_string())?;
+    install.finish(appimage(), true).map_err(|e| e.to_string())?;
+    crate::journal::info("update: went back to the previous version");
+    Ok(app)
 }
 
-/// Goes back to the previous version: it and the current one change places, so a second click
-/// comes back again.
-pub fn roll_back(appimage: &Path) -> std::io::Result<()> {
-    let result = roll_back_logged(appimage);
-    match &result {
-        Ok(()) => crate::journal::info("update: went back to the previous version"),
-        Err(e) => crate::journal::error(format!("update: could not go back: {e}")),
-    }
-    result
-}
-
-fn roll_back_logged(appimage: &Path) -> std::io::Result<()> {
-    let previous = previous_of(appimage);
-    if !previous.is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no previous version"));
-    }
-    let mut name = appimage.file_name().unwrap_or_default().to_os_string();
-    name.push(".swap");
-    let swap = appimage.with_file_name(name);
-    std::fs::rename(appimage, &swap)?;
-    std::fs::rename(&previous, appimage)?;
-    std::fs::rename(&swap, &previous)
-}
-
-/// Starts the AppImage again, on its own: the caller then quits.
-pub fn restart(appimage: &Path) -> std::io::Result<()> {
+/// Replace this process, releasing the GApplication bus name before the new GTK instance
+/// registers. Do not pass an old AppImage's mount or libraries to the next version.
+pub fn restart(app: &Path) -> String {
     use std::os::unix::process::CommandExt;
-    let mut command = std::process::Command::new(appimage);
-    // Its own session: it does not die with this one.
-    command.process_group(0).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    command.spawn().map(|_| ())
+    let mut command = std::process::Command::new(app);
+    if let Some(root) = std::env::var_os("APPDIR").filter(|p| !p.is_empty()) {
+        for (key, value) in std::env::vars_os() {
+            if std::env::split_paths(&value).any(|p| p.starts_with(&root)) {
+                let paths: Vec<_> = std::env::split_paths(&value).filter(|p| !p.starts_with(&root)).collect();
+                command.env_remove(&key);
+                if !paths.is_empty() && let Ok(clean) = std::env::join_paths(paths) {
+                    command.env(key, clean);
+                }
+            }
+        }
+    }
+    for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "WALLORA_UPDATE_AS"] {
+        command.env_remove(key);
+    }
+    let error = command.exec();
+    trf("Redémarrage impossible : {0}", &[&error.to_string()])
 }
 
 #[cfg(test)]
@@ -389,26 +345,15 @@ mod tests {
     }
 
     #[test]
-    fn install_keeps_the_previous_version_and_roll_back_swaps_them() {
-        let dir = std::env::temp_dir().join(format!("wallora-update-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn download_requires_the_exact_size_and_digest() {
+        let dir = std::env::temp_dir().join(format!("wallora-verify-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let app = dir.join(ASSET);
-        std::fs::write(&app, b"old").unwrap();
-        let new = download_of(&app);
-        std::fs::write(&new, b"new").unwrap();
-        install(&app, &new).unwrap();
-        assert_eq!(std::fs::read(&app).unwrap(), b"new");
-        assert_eq!(std::fs::read(previous_of(&app)).unwrap(), b"old");
-        assert!(!new.exists());
-        roll_back(&app).unwrap();
-        assert_eq!((std::fs::read(&app).unwrap(), std::fs::read(previous_of(&app)).unwrap()), (b"old".to_vec(), b"new".to_vec()));
-        roll_back(&app).unwrap();
-        assert_eq!(std::fs::read(&app).unwrap(), b"new");
-        // A download that is not there leaves the AppImage as it was.
-        assert!(install(&app, &dir.join("missing")).is_err());
-        assert_eq!(std::fs::read(&app).unwrap(), b"new");
-        let _ = std::fs::remove_dir_all(&dir);
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for (i, (size, want, ok)) in [(3, digest, true), (3, "bad", false), (2, digest, false), (4, digest, false)].into_iter().enumerate() {
+            let path = dir.join(i.to_string());
+            assert_eq!(verified(&b"abc"[..], &path, size, want, &AtomicU64::new(0)).is_ok(), ok);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

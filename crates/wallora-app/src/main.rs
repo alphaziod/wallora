@@ -20,6 +20,7 @@ mod journal_page;
 mod account;
 mod thumbs;
 mod update;
+mod update_install;
 mod update_ui;
 mod atomic;
 mod autostart;

@@ -4,6 +4,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Changed
+- One click on Update downloads the AppImage, checks its size and GitHub SHA-256, updates the desktop and any enabled login entries, then restarts Wallora. This also works for builds from source. Settings → Library → Updates lets you return to the previous version.
+
 ## [0.16a] - 2026-12-14
 
 ### Added

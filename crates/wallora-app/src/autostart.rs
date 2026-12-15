@@ -9,7 +9,8 @@ use crate::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 /// The entry's file name.
-const FILE: &str = "io.github.wallora.Wallora-autostart.desktop";
+pub(crate) const SHORTCUTS: &str = "io.github.wallora.Wallora-shortcuts.desktop";
+pub(crate) const FILE: &str = "io.github.wallora.Wallora-autostart.desktop";
 
 /// The desktop's own configuration folder: under GNOME, the shell's `XDG_CONFIG_HOME` (a
 /// session may keep its settings apart from the app's), else the app's. The desktop's
@@ -52,7 +53,7 @@ pub(crate) fn app_folders() -> [(&'static str, PathBuf); 3] {
 }
 
 /// The entry's text: `program --apply` with the app's `folders`.
-fn entry(program: &Path, folders: &[(&str, PathBuf)]) -> String {
+pub(crate) fn entry(program: &Path, folders: &[(&str, PathBuf)]) -> String {
     let mut exec = String::from("env");
     for (var, dir) in folders {
         exec.push(' ');
@@ -67,7 +68,7 @@ fn entry(program: &Path, folders: &[(&str, PathBuf)]) -> String {
 
 /// A text as one argument of an `Exec` key: in double quotes, with `"`, `` ` ``, `$` and `\`
 /// escaped, and `%` doubled (the desktop entry specification).
-fn exec_quoted(text: &str) -> String {
+pub(crate) fn exec_quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -87,7 +88,7 @@ fn exec_quoted(text: &str) -> String {
 /// X11 shortcuts have their own entry even when the wallpaper does not start at login.
 pub fn shortcuts(on: bool) -> Result<(), String> {
     let dir = dir().ok_or_else(|| tr("Dossier de démarrage automatique introuvable."))?;
-    let path = dir.join("io.github.wallora.Wallora-shortcuts.desktop");
+    let path = dir.join(SHORTCUTS);
     if !on {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),

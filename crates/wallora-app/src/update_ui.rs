@@ -26,8 +26,6 @@ enum Face {
     Checking,
     Available(update::Release),
     Downloading(u64),
-    /// Installed: a click restarts Wallora.
-    Installed(String),
 }
 
 /// Whether GitHub is asked every hour (on unless turned off).
@@ -47,12 +45,8 @@ impl Button {
         let (ready, label, tip, sensitive) = match &face {
             Face::Idle(why) => (false, String::new(), why.clone(), true),
             Face::Checking => (false, String::new(), tr("Recherche d'une mise à jour…"), false),
-            Face::Available(r) if update::appimage().is_some() => (true, trf("Mettre à jour {0}", &[&r.version]), trf("Wallora {0} est disponible ({1}). Les nouveautés : Réglages › Mises à jour.", &[&r.version, &glib::format_size(r.size)]), true),
-            // Not started from the AppImage (built from the sources, a package): there is no file
-            // Wallora could replace, the button says it opens the releases page.
-            Face::Available(r) => (true, trf("Wallora {0} sur GitHub", &[&r.version]), trf("Wallora {0} est disponible. Cette copie de Wallora n'est pas l'AppImage : elle ne peut pas se mettre à jour toute seule. Clic : ouvrir la page de téléchargement.", &[&r.version]), true),
+            Face::Available(r) => (true, trf("Mettre à jour {0}", &[&r.version]), trf("Wallora {0} est disponible ({1}). Les nouveautés : Réglages › Mises à jour.", &[&r.version, &glib::format_size(r.size)]), true),
             Face::Downloading(pct) => (true, trf("Téléchargement {0} %", &[&pct.to_string()]), tr("Téléchargement de la nouvelle version…"), false),
-            Face::Installed(v) => (true, tr("Redémarrer"), trf("{0} est installée : redémarrer Wallora pour l'utiliser.", &[v]), true),
         };
         self.content.set_label(&label);
         b.set_tooltip_text(Some(&tip));
@@ -79,7 +73,10 @@ impl Button {
             me.show(match answer {
                 Ok(Some(r)) => Face::Available(r),
                 Ok(None) => Face::Idle(trf("Wallora {0} est à jour. Clic : vérifier maintenant.", &[update::VERSION])),
-                Err(e) => Face::Idle(trf("GitHub ne répond pas ({0}). Clic : réessayer.", &[&e])),
+                Err(e) => {
+                    problem!("update check: {e}");
+                    Face::Idle(trf("GitHub ne répond pas ({0}). Clic : réessayer.", &[&e]))
+                }
             });
         });
     }
@@ -88,24 +85,12 @@ impl Button {
         let face = self.face.borrow().clone();
         match face {
             Face::Idle(_) => self.check(),
-            Face::Available(release) => match update::appimage() {
-                Some(app) => self.install(release, app),
-                // Not an AppImage: the new version is downloaded from the releases page.
-                None => gtk::UriLauncher::new(update::RELEASES_PAGE).launch(self.button.root().and_downcast_ref::<gtk::Window>(), gtk::gio::Cancellable::NONE, |_| {}),
-            },
-            Face::Installed(_) => {
-                if let Some(app) = update::appimage()
-                    && update::restart(&app).is_ok()
-                    && let Some(gapp) = gtk::gio::Application::default()
-                {
-                    gapp.quit();
-                }
-            }
+            Face::Available(release) => self.install(release),
             Face::Checking | Face::Downloading(_) => {}
         }
     }
 
-    fn install(self: &Rc<Self>, release: update::Release, app: std::path::PathBuf) {
+    fn install(self: &Rc<Self>, release: update::Release) {
         let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         self.show(Face::Downloading(0));
         let (me, d, size) = (self.clone(), done.clone(), release.size.max(1));
@@ -116,20 +101,17 @@ impl Button {
         let me = self.clone();
         glib::spawn_future_local(async move {
             let r = release.clone();
-            let result = gtk::gio::spawn_blocking(move || {
-                let file = update::download(&r, &app, &done)?;
-                update::install(&app, &file).map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap_or_else(|_| Err(tr("le téléchargement s'est arrêté")));
+            let result = gtk::gio::spawn_blocking(move || update::install(&r, &done))
+                .await.unwrap_or_else(|_| Err(tr("le téléchargement s'est arrêté")));
             tick.remove();
-            match result {
-                Ok(()) => me.show(Face::Installed(release.version)),
-                Err(e) => {
-                    me.show(Face::Available(release));
-                    me.button.set_tooltip_text(Some(&trf("Mise à jour impossible : {0}. Clic : réessayer.", &[&e])));
-                }
-            }
+            let error = match result {
+                Ok(path) => update::restart(&path),
+                Err(e) => e,
+            };
+            problem!("update: {error}");
+            me.show(Face::Available(release));
+            me.content.set_label(&tr("Échec de la mise à jour"));
+            me.button.set_tooltip_text(Some(&trf("Mise à jour impossible : {0}. Clic : réessayer.", &[&error])));
         });
     }
 }
@@ -209,15 +191,25 @@ pub fn settings_group(dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup 
     });
     group.add(&hourly_row);
 
-    if let Some(app) = update::appimage()
-        && update::previous_of(&app).is_file()
+    if let Some(app) = update::rollback_target()
     {
         let back = adw::ActionRow::builder().title(tr("Version précédente")).subtitle(tr("Revenir à celle que la dernière mise à jour a remplacée")).build();
         let button = gtk::Button::builder().label(tr("Revenir")).valign(gtk::Align::Center).build();
         let row = back.clone();
-        button.connect_clicked(move |_| match update::roll_back(&app) {
-            Ok(()) => row.set_subtitle(&tr("Version précédente remise : redémarre Wallora pour l'utiliser. Un nouveau clic sur « Revenir » remet l'autre.")),
-            Err(e) => row.set_subtitle(&glib::markup_escape_text(&trf("Retour impossible : {0}", &[&e.to_string()]))),
+        button.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let (app, row, b) = (app.clone(), row.clone(), b.clone());
+            glib::spawn_future_local(async move {
+                let result = gtk::gio::spawn_blocking(move || update::roll_back(app)).await;
+                let error = match result {
+                    Ok(Ok(path)) => update::restart(&path),
+                    Ok(Err(e)) => e,
+                    Err(_) => tr("Retour interrompu."),
+                };
+                problem!("update rollback: {error}");
+                row.set_subtitle(&glib::markup_escape_text(&trf("Retour impossible : {0}", &[&error])));
+                b.set_sensitive(true);
+            });
         });
         back.add_suffix(&button);
         group.add(&back);
