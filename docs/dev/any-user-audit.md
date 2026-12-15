@@ -7,6 +7,19 @@ machine it was written on and could behave differently for **another user on ano
 Nothing here was changed in the code. Part B of the same task (the "Required programs" group in
 Settings) is separate.
 
+## Follow-up for 0.17a — 0fbd747
+
+The findings below describe the original snapshot. A1, A2, A3 and A13 are resolved in the launcher.
+
+| Finding | Current behaviour and evidence |
+| --- | --- |
+| A1 | `crates/wallora-app/src/launch.rs` bounds service commands and falls back to a supervisor. A private Xvfb run with a stalled `systemd-run` reached the first frame and stopped. |
+| A2 | `launch/detached.rs` tracks the session leader and current player by PID and launch token. The player can restart without losing the running state. The isolated launcher test uses an empty tool directory and a simulated service manager. |
+| A3 | `launch.rs::lock_dir` chooses an owned runtime directory or creates a private directory under the cache. An Xvfb run without `XDG_RUNTIME_DIR` covered playback, rotation, a crash and stopping during the restart delay. This also qualifies the original observation in A40. |
+| A13 | `launch.rs::terminate_player` signals leftover players directly. Detached shutdown uses a verified pidfd and no external `kill` program. |
+
+The existing XDG login entry runs `--apply` in both modes. Actual login on a non-systemd distribution remains to be verified.
+
 ## How sure each finding is
 
 | Mark | Meaning |
