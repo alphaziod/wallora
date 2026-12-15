@@ -48,6 +48,7 @@ pub enum Question {
 pub struct Item {
     pub id: String,
     pub title: String,
+    pub rating: wallora_library::Rating,
     /// Its Workshop preview, when it was fetched.
     pub preview: Option<PathBuf>,
     pub progress: Progress,
@@ -102,6 +103,23 @@ fn changed() {
     }
 }
 
+/// Re-evaluate pending trials even if Steam was already downloading when safe mode started.
+/// Leave running transfers alone, since a single Steam process may serve several cards.
+pub fn content_changed() {
+    let content = settings::Content::load();
+    if content.safe {
+        with(|i| {
+            for item in &i.items {
+                if !content.allows(&item.id, &item.title, item.rating) {
+                    i.trials.remove(&item.id);
+                }
+            }
+        });
+    }
+    next();
+    changed();
+}
+
 /// Runs `f` after each change.
 pub fn watch(f: impl Fn() + 'static) {
     with(|i| i.watchers.push(Rc::new(f)));
@@ -114,7 +132,8 @@ pub fn on_arrival(f: impl Fn(&str) + 'static) {
 
 /// The wallpapers asked for that are not on the disk yet, in the order asked.
 pub fn items() -> Vec<Item> {
-    with(|i| i.items.clone())
+    let content = settings::Content::load();
+    with(|i| i.items.iter().filter(|it| !content.safe || content.allows(&it.id, &it.title, it.rating)).cloned().collect())
 }
 
 pub fn progress(id: &str) -> Option<Progress> {
@@ -131,29 +150,33 @@ pub fn question() -> Option<Question> {
 }
 
 /// Downloads a wallpaper of the Workshop: it is listed at once (see `items`), then fetched.
-pub fn get(id: &str, title: &str, preview: Option<PathBuf>) {
+pub fn get(id: &str, title: &str, preview: Option<PathBuf>, rating: wallora_library::Rating) {
+    enqueue(id, title, preview, rating, false);
+}
+
+fn enqueue(id: &str, title: &str, preview: Option<PathBuf>, rating: wallora_library::Rating, trial: bool) {
+    if !settings::Content::load().allows(id, title, rating) { return; }
     let fresh = with(|i| {
+        if trial { i.trials.insert(id.to_owned()); }
         match i.items.iter_mut().find(|it| it.id == id) {
             // Failed before: asked again.
             Some(it) if matches!(it.progress, Progress::Failed(_)) => it.progress = Progress::Queued,
             Some(_) => return false,
-            None => i.items.push(Item { id: id.to_owned(), title: title.to_owned(), preview, progress: Progress::Queued }),
+            None => i.items.push(Item { id: id.to_owned(), title: title.to_owned(), preview, rating, progress: Progress::Queued }),
         }
         true
     });
     if fresh {
         crate::journal::info(format!("download asked: {title} ({id})"));
         next();
-        changed();
     }
+    if fresh || trial { changed(); }
 }
 
 /// Downloads like `get`, then the wallpaper is tried on the desktop once it has come: the app
 /// asks whether to keep it (see `take_trial`).
-pub fn get_and_try(id: &str, title: &str, preview: Option<PathBuf>) {
-    with(|i| i.trials.insert(id.to_owned()));
-    get(id, title, preview);
-    changed();
+pub fn get_and_try(id: &str, title: &str, preview: Option<PathBuf>, rating: wallora_library::Rating) {
+    enqueue(id, title, preview, rating, true);
 }
 
 /// Whether `id` was asked with « Télécharger et essayer »; asked once: the mark is taken off.
@@ -311,7 +334,8 @@ fn partial_dir(id: &str) -> PathBuf {
 
 /// Starts a run for the wallpapers waiting, when none is going.
 fn next() {
-    let ids: Vec<String> = with(|i| if i.run.is_some() || i.question.is_some() { Vec::new() } else { i.items.iter().filter(|it| it.progress == Progress::Queued).map(|it| it.id.clone()).collect() });
+    if with(|i| i.run.is_some() || i.question.is_some()) { return; }
+    let ids: Vec<String> = items().into_iter().filter(|it| it.progress == Progress::Queued).map(|it| it.id).collect();
     if ids.is_empty() {
         return;
     }

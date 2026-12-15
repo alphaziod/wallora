@@ -631,7 +631,6 @@
   "Il faut au moins une touche Super, Ctrl ou Alt (ou une touche F1 à F12) : une touche seule gênerait la frappe partout.": "At least one Super, Ctrl or Alt key is needed (or a key from F1 to F12): a lone key would get in the way of typing everywhere.",
   "La collection « {0} » n'existe plus.": "The collection “{0}” no longer exists.",
   "Le bus de GNOME est introuvable.": "GNOME's bus was not found.",
-  "Les fonds mature sont toujours écartés": "Mature wallpapers are always left out",
   "Mode présentable : fonds tout public sur tous les écrans.": "Presentable mode: wallpapers for everyone on every screen.",
   "Mode présentable arrêté : les fonds d'avant sont revenus.": "Presentable mode off: the wallpapers from before are back.",
   "Pas de fond précédent pour {0}.": "No previous wallpaper for {0}.",
@@ -761,7 +760,6 @@
   "Mets une étoile sur des fonds, ou crée une collection dans la bibliothèque, pour commencer.": "Star some wallpapers, or make a collection in the library, to begin.",
   "Favoris": "Favourites",
   "Ce rapport dit où chaque calque est posé sur tes écrans et ce que le moteur a vu (shaders refusés, fichiers manquants, erreurs de scripts). Copie-le dans ton signalement avec ce qui s'affiche mal. La fin du journal de Wallora est ajoutée en bas. Il ne contient ni ton nom, ni celui de la machine, ni ton compte Steam, ni la liste de tes fonds ou de tes collections. Relis-le quand même : les noms des fonds et des calques viennent de leurs auteurs.": "This report says where each layer sits on your screens and what the engine saw (refused shaders, missing files, script errors). Copy it into your report with what shows badly. The end of Wallora's journal is added at the bottom. It holds neither your name, nor the machine's, nor your Steam account, nor the list of your wallpapers or collections. Read it again anyway: the names of the wallpapers and layers come from their authors.",
-  "— Fin du journal de Wallora ({0} lignes ; les autres fonds et les collections sont masqués) —": "— End of Wallora's journal ({0} lines; the other wallpapers and the collections are hidden) —",
   "[autre fond]": "[other wallpaper]",
   "[collection]": "[collection]",
   "Les fonds sont en pause (raccourci Pause).": "Wallpapers are paused (Pause shortcut).",
@@ -819,5 +817,14 @@
   "La somme SHA-256 du fichier diffère de celle de GitHub.": "The file’s SHA-256 checksum differs from GitHub’s.",
   "Redémarrage impossible : {0}": "Could not restart: {0}",
   "Échec de la mise à jour": "Update failed",
-  "Retour interrompu.": "Rollback interrupted."
+  "Retour interrompu.": "Rollback interrupted.",
+  "Mode safe": "Safe mode",
+  "Limiter les choix aux fonds tout public. Le fond en cours reste en place.": "Only offer wallpapers for everyone. Keep the current wallpaper in place.",
+  "Fond en cours": "Current wallpaper",
+  "Mode présentable arrêté. Le fond en cours reste en place.": "Presentable mode off. The current wallpaper stays in place.",
+  "Uniquement des fonds tout public": "Only wallpapers for everyone",
+  "— Fin du journal de Wallora ({0} lignes) —": "— End of Wallora’s journal ({0} lines) —",
+  "Écarter du mode safe": "Exclude from safe mode",
+  "Impossible d’enregistrer ce choix.": "Could not save this choice.",
+  "Annuler l’exclusion": "Undo exclusion"
 }

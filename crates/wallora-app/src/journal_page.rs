@@ -20,6 +20,13 @@ fn player_tail() -> Vec<String> {
 
 fn fill(view: &gtk::TextView, player: bool, problems: bool) {
     let lines = if player { player_tail() } else { journal::tail(LINES) };
+    let content = crate::settings::Content::load();
+    let mut lines = lines;
+    if content.safe {
+        let excluded: Vec<_> = wallora_library::scan().into_iter().chain(wallora_library::scan_test())
+            .filter(|w| !content.lists(w)).collect();
+        lines.retain(|l| crate::settings::neutral(l) && !excluded.iter().any(|w| l.contains(&w.title) || l.contains(&w.id)));
+    }
     let shown: Vec<&str> = lines
         .iter()
         .map(String::as_str)

@@ -45,7 +45,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
     let mut names = vec![tr("Fond unique")];
     // Counted as listed: the wallpapers the settings hide (sensible, mature) left out.
     let (content, on_disk) = (crate::settings::Content::load(), wallora_library::scan());
-    names.extend(all.iter().map(|c| format!("{} ({})", collections::display_name(&c.name), collections::members(c, on_disk.clone()).iter().filter(|w| content.shows(w.rating)).count())));
+    names.extend(all.iter().map(|c| format!("{} ({})", collections::display_name(&c.name), collections::members(c, on_disk.clone()).iter().filter(|w| content.lists(w)).count())));
     let choices = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let order = gtk::DropDown::from_strings(&[&tr("Aléatoire"), &tr("Liste · de haut en bas"), &tr("Liste · de bas en haut")]);
     let minutes = gtk::SpinButton::with_range(1.0, 1440.0, 1.0);
@@ -80,7 +80,7 @@ pub fn build(root: &gtk::Box, say: crate::hotkeys_page::Say) {
             minutes.set_value(c.rotation.minutes.into());
             order.set_selected(match c.rotation.order { Order::Random => 0, Order::Forward => 1, Order::Reverse => 2 });
             let content = crate::settings::Content::load();
-            for (index, w) in collections::members(c, library.clone()).iter().filter(|w| content.shows(w.rating)).enumerate() {
+            for (index, w) in collections::members(c, library.clone()).iter().filter(|w| content.lists(w)).enumerate() {
                 let row = adw::ActionRow::builder().title(&w.title).use_markup(false).subtitle(tr(w.kind.label())).build();
                 row.add_prefix(&gtk::Label::new(Some(&(index + 1).to_string())));
                 tracks.append(&row);
@@ -140,7 +140,7 @@ fn rules_panel(controls: &gtk::Box, targets: &gtk::DropDown, library: &[wallora_
     let app = gtk::Entry::builder().placeholder_text(tr("Nom de l’application ou exécutable")).build();
     form.append(&app);
     let content = crate::settings::Content::load();
-    let items: Vec<_> = library.iter().filter(|w| w.kind.supported() && content.shows(w.rating)).map(|w| (w.title.clone(), w.dir.clone())).collect();
+    let items: Vec<_> = library.iter().filter(|w| w.kind.supported() && content.lists(w)).map(|w| (w.title.clone(), w.dir.clone())).collect();
     let names = items.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
     let first = gtk::DropDown::from_strings(&names);
     let other = gtk::DropDown::from_strings(&names);

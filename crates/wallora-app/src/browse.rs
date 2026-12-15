@@ -69,10 +69,7 @@ struct State {
     /// Subscribed to from this page while the app runs: kept when Steam's list is read again
     /// before Steam has written them.
     subscribed_here: HashSet<String>,
-    /// Mature wallpapers are left out of the list, or listed with a blurred preview.
-    /// The age rating tags the settings leave out (`settings::Content::hidden_tags`).
-    hidden: Vec<&'static str>,
-    blur_mature: bool,
+    content: settings::Content,
     /// Counts the requests sent: an answer to an older one is dropped.
     request: u64,
 }
@@ -391,7 +388,7 @@ fn on_disk(id: &str) -> bool {
 }
 
 /// The Workshop page. Steam is asked for the first page only once the page is shown.
-pub fn page(hooks: Hooks) -> gtk::Widget {
+pub fn page(hooks: Hooks) -> (gtk::Widget, Action) {
     let content = settings::Content::load();
     std::thread::spawn(forget_old_previews);
     let state = Rc::new(RefCell::new(State {
@@ -401,8 +398,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         selected: None,
         subscribed: workshop::subscriptions(),
         subscribed_here: HashSet::new(),
-        hidden: content.hidden_tags(),
-        blur_mature: content.blurs(),
+        content,
         request: 0,
     }));
 
@@ -520,7 +516,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
             let (args, id) = {
                 let mut s = state.borrow_mut();
                 s.request += 1;
-                (filter.borrow().args(&w.search.text(), s.page, &s.hidden), s.request)
+                (filter.borrow().args(&w.search.text(), s.page, &s.content.hidden_tags()), s.request)
             };
             w.status.set_label(&tr("Question posée à Steam…"));
             w.previous.set_sensitive(false);
@@ -582,9 +578,9 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
     {
         // The filters panel. Several boxes ticked in a row make one question to Steam, not one each.
         let show_count = {
-            let (w, filter) = (w.clone(), filter.clone());
+            let (w, filter, state) = (w.clone(), filter.clone(), state.clone());
             move || {
-                let changes = filter.borrow().changes();
+                let changes = filter.borrow().changes(state.borrow().content.safe);
                 w.filters.set_label(&if changes == 0 { tr("Filtres") } else { trf("Filtres ({0})", &[&changes.to_string()]) });
             }
         };
@@ -595,9 +591,10 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         let build_filters: Action = {
             let (state, filter, place, restart) = (state.clone(), filter.clone(), filters_place.clone(), restart.clone());
             Rc::new(move || {
-                let hidden = state.borrow().hidden.clone();
+                let content = state.borrow().content.clone();
+                show_count();
                 let (show_count, waiting, restart) = (show_count.clone(), waiting.clone(), restart.clone());
-                place.set_child(Some(&filters::panel(&filter, hidden, move || {
+                place.set_child(Some(&filters::panel(&filter, content, move || {
                     show_count();
                     let turn = waiting.get() + 1;
                     waiting.set(turn);
@@ -680,7 +677,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         w.download.connect_clicked(move |_| {
             if let Some(item) = picked(&state.borrow()) {
                 let preview = [CARD_SIDE, PANEL_SIDE].iter().map(|side| preview_dir().join(format!("{}.{side}", item.id))).find(|p| p.is_file());
-                downloads::get(&item.id, &item.title, preview);
+                downloads::get(&item.id, &item.title, preview, item.rating());
             }
         });
     }
@@ -690,7 +687,7 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         w.try_it.connect_clicked(move |_| {
             if let Some(item) = picked(&state.borrow()) {
                 let preview = [CARD_SIDE, PANEL_SIDE].iter().map(|side| preview_dir().join(format!("{}.{side}", item.id))).find(|p| p.is_file());
-                downloads::get_and_try(&item.id, &item.title, preview);
+                downloads::get_and_try(&item.id, &item.title, preview, item.rating());
             }
         });
     }
@@ -742,45 +739,44 @@ pub fn page(hooks: Hooks) -> gtk::Widget {
         let (w2, state, hooks) = (w.clone(), state.clone(), hooks.clone());
         popover.connect_show(move |popover| fill_shelf(&w2, popover, &state, &hooks));
     }
-    {
-        // Back on the page, everything the page knows is read again: the subscriptions, what is
-        // on the disk (a wallpaper deleted from the library), and what the settings leave out
-        // (the page then asks Steam again, with its filters rebuilt).
-        let (w2, state, load, rebuild_filters) = (w.clone(), state.clone(), load.clone(), rebuild_filters.clone());
+    // A settings change can happen while this tab is already open. Drop the old request,
+    // thumbnails and inspector immediately, even when Steam cannot answer the next query.
+    let refresh: Action = {
+        let w = w.clone();
         let seen = std::cell::Cell::new(false);
-        w.root.connect_map(move |_| {
+        Rc::new(move || {
+            if !w.root.is_mapped() { return; }
             let content = settings::Content::load();
-            let settings_changed = {
+            let changed = {
                 let mut s = state.borrow_mut();
                 let mut subscribed = workshop::subscriptions();
-                // Subscribed from this page: Steam writes its list a moment later.
                 subscribed.extend(s.subscribed_here.iter().cloned());
                 s.subscribed = subscribed;
-                let changed = s.hidden != content.hidden_tags() || s.blur_mature != content.blurs();
-                s.hidden = content.hidden_tags();
-                s.blur_mature = content.blurs();
+                let changed = s.content != content;
+                if changed {
+                    s.content = content;
+                    s.page = 1;
+                    s.selected = None;
+                    s.items.clear();
+                    s.request += 1;
+                }
                 changed
             };
-            if settings_changed && seen.get() {
+            if changed {
+                w.flow.remove_all();
+                show_panel_preview(&w.picture, "", None, false);
+                for label in [&w.title, &w.tags, &w.note, &w.page] { label.set_label(""); }
                 if let Some(rebuild) = rebuild_filters.borrow().clone() {
                     rebuild();
                 }
-                load();
             }
-            seen.set(true);
-            show_picked(&w2, &state.borrow());
-        });
-    }
-    {
-        // The first page is asked for when the page is first shown, not when the application starts.
-        let asked = std::cell::Cell::new(false);
-        w.root.connect_map(move |_| {
-            if !asked.replace(true) {
-                load();
-            }
-        });
-    }
-    w.root.upcast()
+            if !seen.replace(true) || changed { load(); }
+            show_picked(&w, &state.borrow());
+        })
+    };
+    let on_map = refresh.clone();
+    w.root.connect_map(move |_| on_map());
+    (w.root.upcast(), refresh)
 }
 
 /// The wallpaper picked in the grid.
@@ -895,7 +891,7 @@ impl MissingSteamFiles {
 }
 
 fn picked(s: &State) -> Option<WorkshopItem> {
-    s.selected.and_then(|i| s.items.get(i)).map(|(item, _)| item.clone())
+    s.selected.and_then(|i| s.items.get(i)).filter(|(item, _)| s.content.lists_item(item)).map(|(item, _)| item.clone())
 }
 
 fn capitalised(text: &str) -> String {
@@ -926,14 +922,27 @@ fn page_summary(total: u32, page: u32, pages: u32, hidden: &[&str]) -> String {
 }
 
 /// Puts a page of the Workshop on screen.
+fn listed_page(mut page: WorkshopPage, content: &settings::Content) -> WorkshopPage {
+    let count = page.items.len();
+    page.items.retain(|(item, _)| content.lists_item(item));
+    page.total = page.total.saturating_sub((count - page.items.len()) as u32);
+    page
+}
+
+fn summary(total: u32, at: u32, pages: u32, content: &settings::Content) -> String {
+    let hidden = content.hidden_tags();
+    page_summary(total, at, pages, if content.safe { &[] } else { &hidden })
+}
+
 fn fill(w: &Widgets, state: &Rc<RefCell<State>>, page: WorkshopPage) {
+    let page = listed_page(page, &state.borrow().content);
     let total = page.total;
     let (blur, summary, at, pages) = {
         let mut s = state.borrow_mut();
         s.pages = page.pages();
         s.page = s.page.min(s.pages);
         s.selected = None;
-        (s.blur_mature, page_summary(page.total, s.page, s.pages, &s.hidden), s.page, s.pages)
+        (s.content.blurs(), summary(page.total, s.page, s.pages, &s.content), s.page, s.pages)
     };
     w.flow.remove_all();
     BADGES.with(|b| b.borrow_mut().clear());
@@ -983,7 +992,7 @@ fn show_picked(w: &Widgets, s: &State) {
         return;
     };
     w.side.set_show_sidebar(true);
-    show_panel_preview(&w.picture, &item.id, preview.as_deref(), s.blur_mature && item.rating() != Rating::Everyone);
+    show_panel_preview(&w.picture, &item.id, preview.as_deref(), s.content.blurs() && item.rating() != Rating::Everyone);
     w.title.set_label(&item.title);
     w.tags.set_label(&item.tags.iter().map(|t| tr(filters::label(t).unwrap_or(t))).collect::<Vec<_>>().join(" · "));
     // The download folder is looked at again: a download may have ended since the window opened.
@@ -1042,7 +1051,8 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
     let here = on_disk(&item.id);
     let filed = move |name: &str| if here { trf("Rangé dans « {0} ».", &[name]) } else { trf("Rangé dans « {0} » : il y apparaîtra une fois téléchargé.", &[name]) };
     for c in &all {
-        let line = crate::menu_line(&if c.ids.contains(&item.id) { format!("{} ✓", c.name) } else { c.name.clone() });
+        let shown = collections::display_name(&c.name);
+        let line = crate::menu_line(&if c.ids.contains(&item.id) { format!("{shown} ✓") } else { shown });
         line.set_sensitive(!c.ids.contains(&item.id));
         let (name, id, w, popover, hooks, filed) = (c.name.clone(), item.id.clone(), w.clone(), popover.clone(), hooks.clone(), filed);
         line.connect_clicked(move |_| {
@@ -1051,7 +1061,7 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
             if collections::set_member(&mut all, &name, &id, true) {
                 collections::save(&all);
             }
-            w.note.set_label(&filed(&name));
+            w.note.set_label(&filed(&collections::display_name(&name)));
             (hooks.changed)(&[]);
         });
         w.shelf_box.append(&line);
@@ -1063,7 +1073,7 @@ fn fill_shelf(w: &Widgets, popover: &gtk::Popover, state: &Rc<RefCell<State>>, h
         let (id, w3, hooks, filed) = (id.clone(), w2.clone(), hooks.clone(), filed);
         crate::ask_name(&w2.root, &tr("Nouvelle collection"), "", move |name| match crate::new_collection(&name, vec![id.clone()]) {
             Ok(name) => {
-                w3.note.set_label(&filed(&name));
+                w3.note.set_label(&filed(&collections::display_name(&name)));
                 (hooks.changed)(&[]);
             }
             Err(e) => w3.note.set_label(&e.message()),
@@ -1086,6 +1096,23 @@ mod tests {
         assert_eq!(page_summary(1, 1, 1, &[]), "1 fond · page 1 sur 1");
         assert_eq!(page_summary(12416, 2, 249, &["Questionable", "Mature"]), "12\u{202f}416 fonds · page 2 sur 249 · contenu sensible et mature masqué (Réglages → Bibliothèque)");
         assert_eq!(page_summary(12416, 2, 249, &["Mature"]), "12\u{202f}416 fonds · page 2 sur 249 · contenu mature masqué (Réglages → Bibliothèque)");
+    }
+
+    #[test]
+    fn safe_workshop_checks_the_answer_before_cards_and_previews() {
+        let content = settings::Content { safe: true, show_sensitive: true, show_mature: true, excluded: ["4".into()].into(), ..Default::default() };
+        let page = listed_page(WorkshopPage::parse(concat!(
+            "total 5\nitem 1\twallpaper\t0\tScene,Everyone\tLandscape\n",
+            "item 2\twallpaper\t0\tQuestionable\tTwo\nitem 3\twallpaper\t0\tMature\tThree\n",
+            "item 4\twallpaper\t0\tEveryone\tFour\nitem 5\twallpaper\t0\tEveryone\tMature\n"
+        )), &content);
+        assert_eq!((page.total, page.items.len()), (1, 1));
+        assert_eq!(page.items[0].0.id, "1");
+        crate::i18n::both_languages(|| {
+            for text in [summary(0, 1, 1, &content), summary(1, 1, 1, &content), tag_line(&page.items[0].0)] {
+                assert!(settings::neutral(&text), "{text}");
+            }
+        });
     }
 
     #[test]

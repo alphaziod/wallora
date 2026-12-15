@@ -495,7 +495,8 @@ impl Inner {
             Some(screen) => {
                 let shows = sheet.setups.get(&screen.connector).and_then(|s| s.wallpaper.clone()).or(started_with);
                 let mut text = format!("{} · {} · {}", screen_title(screen), orientation_label(screen.orientation), details_of(screen, &all));
-                if let Some(folder) = &shows {
+                let available = shows.as_ref().is_none_or(|p| crate::settings::Content::load().allows_path(p));
+                if available && let Some(folder) = &shows {
                     text.push_str(&trf(" · montre « {0} »", &[&title_of(&library, folder)]));
                 }
                 self.details.set_label(&text);
@@ -504,7 +505,7 @@ impl Inner {
                 self.layout_button.set_visible(true);
                 self.layout_button.set_label(&mode_label(layout.mode));
                 self.layout_button.set_popover(Some(&self.layout_popover(screen.connector.clone(), layout)));
-                self.framing_button.set_visible(layout.mode == Mode::Fill);
+                self.framing_button.set_visible(available && layout.mode == Mode::Fill);
                 if vertical {
                     self.framing_button.add_css_class("suggested-action");
                 } else {
@@ -600,6 +601,7 @@ impl Inner {
                 return;
             }
         };
+        if !crate::settings::Content::load().allows_path(&folder) { return; }
         let vertical = screen.orientation == Orientation::Portrait;
         let frame = self.sheet.borrow().frame(&folder, vertical);
         // Nothing is written while the zone moves: the wallpaper playing would be cut again on

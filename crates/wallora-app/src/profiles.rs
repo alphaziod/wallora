@@ -88,7 +88,8 @@ pub fn restore(action: Action, apply: impl FnOnce(&Path) -> Result<String, Strin
     check_mode()?;
     let bytes = fs::read(path(action)).map_err(|_| tr("Enregistre ce profil avant de l’utiliser."))?;
     let mut profile: Profile = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let valid = |p: &Path| p.is_absolute() && p.join("project.json").is_file();
+    let content = crate::settings::Content::load();
+    let valid = |p: &Path| p.is_absolute() && p.join("project.json").is_file() && content.allows_path(p);
     if !valid(&profile.wallpaper)
         || profile.screens.values().filter_map(|s| s.get("wallpaper")).any(|w| !w.as_str().is_some_and(|p| valid(Path::new(p))))
         || profile.rules.values().any(|r| !valid(&r.first) || !valid(&r.second))

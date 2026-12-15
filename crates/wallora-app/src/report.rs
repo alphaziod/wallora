@@ -57,7 +57,7 @@ struct JournalWords {
 impl JournalWords {
     fn now() -> Self {
         Self {
-            heading: tr("— Fin du journal de Wallora ({0} lignes ; les autres fonds et les collections sont masqués) —"),
+            heading: tr("— Fin du journal de Wallora ({0} lignes) —"),
             other: tr("[autre fond]"),
             collection: tr("[collection]"),
         }
@@ -181,7 +181,12 @@ impl Report {
             this.spinner.set_visible(false);
             match output {
                 Ok(Ok(out)) if out.status.success() => {
-                    this.text.buffer().set_text(&String::from_utf8_lossy(&out.stdout));
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    if crate::settings::Content::load().safe {
+                        this.text.buffer().set_text(&text.lines().filter(|line| crate::settings::neutral(line)).collect::<Vec<_>>().join("\n"));
+                    } else {
+                        this.text.buffer().set_text(&text);
+                    }
                     this.copy.set_sensitive(true);
                     this.source.set_label(&from);
                 }

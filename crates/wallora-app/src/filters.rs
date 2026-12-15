@@ -205,9 +205,10 @@ impl Filter {
     }
 
     /// How many boxes differ from the defaults (the order is not a filter).
-    pub fn changes(&self) -> usize {
+    pub fn changes(&self, safe: bool) -> usize {
         let default = Filter::default();
-        self.off.symmetric_difference(&default.off).count() + self.only.len()
+        self.off.symmetric_difference(&default.off)
+            .filter(|t| !safe || !matches!(t.as_str(), "Everyone" | "Questionable" | "Mature")).count() + self.only.len()
     }
 
     /// How many tags of the group are ticked.
@@ -286,6 +287,10 @@ fn sort_name(sort: &(&str, &str, u32)) -> String {
 type TagBox = (Mode, &'static str, gtk::CheckButton);
 
 /// "Genre · 3 sur 25": the heading of a group.
+fn groups(safe: bool) -> impl Iterator<Item = (usize, &'static Group)> {
+    GROUPS.iter().enumerate().filter(move |(_, g)| !safe || g.key != RATING)
+}
+
 fn heading(group: &Group, filter: &Filter) -> String {
     let (ticked, all) = (filter.ticked(group), group.tags().count());
     match group.mode {
@@ -298,7 +303,8 @@ fn heading(group: &Group, filter: &Filter) -> String {
 
 /// The filters panel. `changed` runs after the user ticks, unticks or resets (the filter is
 /// already saved).
-pub fn panel(filter: &Rc<RefCell<Filter>>, hidden: Vec<&'static str>, changed: impl Fn() + 'static) -> gtk::Widget {
+pub fn panel(filter: &Rc<RefCell<Filter>>, content: settings::Content, changed: impl Fn() + 'static) -> gtk::Widget {
+    let hidden = content.hidden_tags();
     let changed: Rc<dyn Fn()> = Rc::new(changed);
     // Set while the boxes are being put in step with the filter: their signals then do nothing.
     let syncing = Rc::new(Cell::new(false));
@@ -345,7 +351,7 @@ pub fn panel(filter: &Rc<RefCell<Filter>>, hidden: Vec<&'static str>, changed: i
         });
     }
 
-    for (index, group) in GROUPS.iter().enumerate() {
+    for (index, group) in groups(content.safe) {
         let title = gtk::Label::builder().xalign(0.0).css_classes(["wallora-filter-title"]).build();
         headings.borrow_mut().push((index, title.clone()));
         let inside = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).margin_top(4).margin_bottom(8).margin_start(4).build();
@@ -423,6 +429,27 @@ mod tests {
     }
 
     #[test]
+    fn safe_filter_panel_omits_the_whole_rating_group_in_both_languages() {
+        let mut filter = Filter::default();
+        filter.off.insert("Everyone".into());
+        assert_eq!(filter.changes(true), 0);
+        let content = settings::Content { safe: true, ..Default::default() };
+        assert!(filter.args("", 1, &content.hidden_tags()).contains(&"tag=Everyone".to_owned()));
+        crate::i18n::both_languages(|| {
+            for (_, group) in groups(true) {
+                assert_ne!(group.key, RATING);
+                assert!(settings::neutral(&heading(group, &filter)));
+                for section in group.sections {
+                    assert!(settings::neutral(&tr(section.title)));
+                    for (_, text) in section.tags {
+                        assert!(settings::neutral(&tr(text)), "{text}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn what_is_asked_of_steam() {
         let filter = Filter::default();
         // The starting point: popular over the year, the two unplayable types left out.
@@ -461,14 +488,14 @@ mod tests {
     #[test]
     fn counts_and_headings() {
         let mut filter = Filter::default();
-        assert_eq!(filter.changes(), 0);
+        assert_eq!(filter.changes(false), 0);
         let genre = GROUPS.iter().find(|g| g.key == "genre").unwrap();
         let only = &GROUPS[0];
         assert_eq!((heading(genre, &filter), heading(only, &filter)), ("Genre".to_owned(), "Afficher seulement".to_owned()));
         filter.set(Mode::Shown, "Anime", false);
         filter.set(Mode::Only, "HDR", true);
         filter.set(Mode::Shown, "Web", true);
-        assert_eq!(filter.changes(), 3);
+        assert_eq!(filter.changes(false), 3);
         assert_eq!((heading(genre, &filter), heading(only, &filter)), ("Genre · 24 sur 25".to_owned(), "Afficher seulement · 1".to_owned()));
         assert!(!filter.is_ticked(Mode::Shown, "Anime") && filter.is_ticked(Mode::Only, "HDR") && filter.is_ticked(Mode::Shown, "Web"));
         // Every tag is in one group only, and each sort has its own name in the settings.

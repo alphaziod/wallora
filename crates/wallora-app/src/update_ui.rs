@@ -222,9 +222,13 @@ fn notes_page(answer: Result<Vec<(String, String)>, String>) -> adw::NavigationP
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
     match answer {
         Ok(list) if !list.is_empty() => {
+            let safe = settings::Content::load().safe;
             for (version, text) in list {
                 let title = if version == update::VERSION { trf("{0} (installée)", &[&version]) } else { version };
                 column.append(&gtk::Label::builder().label(&title).xalign(0.0).css_classes(["title-4"]).build());
+                let text = if safe {
+                    text.lines().filter(|line| settings::neutral(line)).collect::<Vec<_>>().join("\n")
+                } else { text };
                 let text = if text.is_empty() { tr("Pas de notes pour cette version.") } else { text };
                 column.append(&gtk::Label::builder().label(markup(&text)).use_markup(true).wrap(true).selectable(true).xalign(0.0).build());
             }

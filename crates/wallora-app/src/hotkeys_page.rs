@@ -125,8 +125,9 @@ impl Page {
         let page = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let Ok(entries) = gio::spawn_blocking(|| {
+                let content = crate::settings::Content::load();
                 wallora_library::scan().into_iter()
-                    .filter(|w| !w.is_mature() && wallora_library::unsupported_reason(w).is_none())
+                    .filter(|w| !w.is_mature() && content.lists(w) && wallora_library::unsupported_reason(w).is_none())
                     .map(|w| (w.title, w.dir)).collect::<Vec<_>>()
             }).await else { return };
             let Some(page) = page.upgrade() else { return };
@@ -293,7 +294,7 @@ impl Page {
         let model = gtk::StringList::new(&shown.iter().map(String::as_str).collect::<Vec<_>>());
         let row = adw::ComboRow::builder()
             .title(tr("Fonds du mode présentable"))
-            .subtitle(if hotkeys::presentable_on() { tr("En cours : le raccourci ramène les fonds d'avant") } else { tr("Les fonds mature sont toujours écartés") })
+            .subtitle(if hotkeys::presentable_on() { tr("En cours : le raccourci ramène les fonds d'avant") } else { tr("Uniquement des fonds tout public") })
             .model(&model)
             .build();
         let chosen = self.config.borrow().presentable.as_ref().and_then(|p| names.iter().position(|n| n == p));

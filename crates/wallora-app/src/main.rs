@@ -237,11 +237,10 @@ fn failed(what: &str, why: &str) -> String {
 struct Ui {
     /// The wallpapers listed (without the mature ones when they are hidden).
     library: Vec<Wallpaper>,
-    /// How many mature wallpapers were left out of `library`.
-    hidden: usize,
     /// Every wallpaper the settings hide (library and test base), by id: the menu's counts
     /// leave them out.
     hidden_ids: HashSet<String>,
+    undo_exclusion: Option<String>,
     /// The wallpapers of the test base the settings let be listed.
     test_shown: usize,
     /// Mature wallpapers are listed with a blurred preview.
@@ -468,6 +467,10 @@ fn try_next(trials: Rc<RefCell<Trials>>, shelf: Shelf, screen_bar: Rc<screens_pa
         done();
         return;
     };
+    if !settings::Content::load().lists(&w) {
+        done();
+        return;
+    }
     // What comes back if it is not kept.
     let before = launch::playing();
     let own = screen_bar.own_wallpapers();
@@ -558,11 +561,12 @@ async fn put_back(before: Option<PathBuf>, own: Vec<(String, PathBuf)>, shelf: &
     match before {
         Some(dir) => {
             shelf.bar.label.set_label(&tr("Retour au fond d'avant…"));
-            let w = wallora_library::scan().into_iter().find(|w| same_dir(&w.dir, &dir));
+            let content = settings::Content::load();
+            let w = wallora_library::scan().into_iter().find(|w| same_dir(&w.dir, &dir) && content.lists(w));
             let d = dir.clone();
             match gio::spawn_blocking(move || launch::apply(&d)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté"))) {
                 Ok(_) => {
-                    let title = w.as_ref().map(|w| w.title.clone()).unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    let title = w.as_ref().map(|w| w.title.clone()).unwrap_or_else(|| tr("Fond en cours"));
                     set_playing(&shelf.bar, Some(&title));
                     if let Some(w) = &w {
                         follow_accent(&shelf.bar, w);
@@ -590,6 +594,25 @@ fn fill_card_menu(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf
         line.connect_clicked(move |_| {
             popover.popdown();
             apply.emit_clicked();
+        });
+        boxed.append(&line);
+    }
+    if settings::Content::load().safe {
+        let line = menu_line(&tr("Écarter du mode safe"));
+        let (id, shelf, popover) = (w.id.clone(), shelf.clone(), popover.clone());
+        line.connect_clicked(move |_| {
+            popover.popdown();
+            if let Err(e) = settings::set_excluded(&id, true) {
+                problem!("safe mode preference not saved: {e}");
+                shelf.bar.label.set_label(&tr("Impossible d’enregistrer ce choix."));
+                return;
+            }
+            shelf.ui.borrow_mut().undo_exclusion = Some(id.clone());
+            let reload = shelf.reload.clone();
+            glib::idle_add_local_once(move || {
+                reload();
+                downloads::content_changed();
+            });
         });
         boxed.append(&line);
     }
@@ -670,7 +693,7 @@ fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &S
     let heading = if all.is_empty() { tr("Aucune collection pour l'instant") } else { tr("Ranger dans une collection") };
     boxed.append(&gtk::Label::builder().label(&heading).xalign(0.0).css_classes(["caption", "dim-label"]).build());
     for c in &all {
-        let check = gtk::CheckButton::builder().label(&c.name).active(c.ids.contains(&w.id)).build();
+        let check = gtk::CheckButton::builder().label(collections::display_name(&c.name)).active(c.ids.contains(&w.id)).build();
         let (name, id, shelf, popover) = (c.name.clone(), w.id.clone(), shelf.clone(), popover.clone());
         check.connect_toggled(move |b| {
             let mut all = collections::load();
@@ -695,7 +718,7 @@ fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &S
         let (id, title, shelf) = (id.clone(), title.clone(), shelf.clone());
         ask_name(&shelf.window.clone(), &tr("Nouvelle collection"), "", move |name| match new_collection(&name, vec![id.clone()]) {
             Ok(name) => {
-                shelf.bar.label.set_label(&trf("« {0} » rangé dans la nouvelle collection « {1} ».", &[&title, &name]));
+                shelf.bar.label.set_label(&trf("« {0} » rangé dans la nouvelle collection « {1} ».", &[&title, &collections::display_name(&name)]));
                 (shelf.update_menu)();
             }
             Err(e) => shelf.bar.label.set_label(&e.message()),
@@ -708,9 +731,15 @@ fn shelf_rows(boxed: &gtk::Box, popover: &gtk::Popover, w: &Wallpaper, shelf: &S
 /// unless the user asked to see them.
 fn visible(all: Vec<Wallpaper>, content: &settings::Content) -> (Vec<Wallpaper>, usize) {
     let total = all.len();
-    let shown: Vec<Wallpaper> = all.into_iter().filter(|w| content.shows(w.rating)).collect();
-    let hidden = total - shown.len();
+    let shown: Vec<Wallpaper> = all.into_iter().filter(|w| content.lists(w)).collect();
+    let hidden = if content.safe { 0 } else { total - shown.len() };
     (shown, hidden)
+}
+
+/// Shared by the label and its tooltip. Both arguments count only listed wallpapers.
+fn library_count(shown: usize, total: usize) -> String {
+    let noun = tr(if total == 1 { "fond" } else { "fonds" });
+    if shown == total { trf("{0} {1}", &[&total.to_string(), &noun]) } else { trf("{0} / {1} {2}", &[&shown.to_string(), &total.to_string(), &noun]) }
 }
 
 /// Whether `w` answers the search `q` (lower case; empty: everything does).
@@ -796,7 +825,7 @@ fn build(app: &adw::Application) {
         window.present();
         return;
     }
-    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden: 0, hidden_ids: HashSet::new(), test_shown: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() }));
+    let ui = Rc::new(RefCell::new(Ui { library: Vec::new(), hidden_ids: HashSet::new(), undo_exclusion: None, test_shown: 0, blur: false, subscribed: HashSet::new(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() }));
 
     // --- grid ---
     let flow = gtk::FlowBox::builder()
@@ -875,6 +904,8 @@ fn build(app: &adw::Application) {
     search_row.append(&shape);
     search_row.append(&search);
     search_row.append(&count);
+    let undo = gtk::Button::builder().label(tr("Annuler l’exclusion")).visible(false).build();
+    search_row.append(&undo);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&search_row);
@@ -1030,10 +1061,9 @@ fn build(app: &adw::Application) {
             let ui = ui.borrow();
             let total = ui.library.len();
             let shown = ui.library.iter().filter(|w| ui.orientation.accepts(w, &ui.search)).count();
-            let fonds = tr(if total == 1 { "fond" } else { "fonds" });
-            let text = if shown == total { trf("{0} {1}", &[&total.to_string(), &fonds]) } else { trf("{0} / {1} {2}", &[&shown.to_string(), &total.to_string(), &fonds]) };
-            // Only the wallpapers listed: those the settings hide are not counted, nor named.
+            let text = library_count(shown, total);
             count.set_label(&text);
+            count.set_tooltip_text(Some(&text));
         }
     };
 
@@ -1186,8 +1216,16 @@ fn build(app: &adw::Application) {
         let (stars, on_star, fav_busy) = (stars.clone(), on_star.clone(), fav_busy.clone());
         let (ui, flow, stack, empty, inspector, update_count, update_menu) = (ui.clone(), flow.clone(), stack.clone(), empty.clone(), inspector.clone(), update_count.clone(), update_menu.clone());
         let (report_all, listed) = (report_all.clone(), listed.clone());
+        let undo = undo.clone();
+        let (bar, screen_bar) = (bar.clone(), screen_bar.clone());
         Rc::new(move || {
             let content = settings::Content::load();
+            if content.safe {
+                screen_bar.refresh();
+                if launch::playing().is_some_and(|p| !content.allows_path(&p)) {
+                    set_playing(&bar, Some(&tr("Fond en cours")));
+                }
+            }
             let shelves = collections::load();
             let view = {
                 let mut ui = ui.borrow_mut();
@@ -1226,8 +1264,9 @@ fn build(app: &adw::Application) {
             let (library, hidden) = visible(all, &content);
             // What the settings hide anywhere, for the menu's counts.
             let test_base = wallora_library::scan_test();
-            let test_shown = test_base.iter().filter(|w| content.shows(w.rating)).count();
-            let hidden_ids: HashSet<String> = wallora_library::scan().into_iter().chain(test_base).filter(|w| !content.shows(w.rating)).map(|w| w.id).collect();
+            let test_shown = test_base.iter().filter(|w| content.lists(w)).count();
+            let mut hidden_ids: HashSet<String> = wallora_library::scan().into_iter().chain(test_base).filter(|w| !content.lists(w)).map(|w| w.id).collect();
+            if content.safe { hidden_ids.extend(content.excluded.iter().cloned()); }
             let blur = content.blurs();
             flow.remove_all();
             let starred = favorites::load();
@@ -1287,8 +1326,9 @@ fn build(app: &adw::Application) {
                 ui.orientation.cache.clear();
                 ui.orientation.revision += 1;
                 ui.orientation.scanning = false;
-                ui.hidden = hidden;
                 ui.hidden_ids = hidden_ids;
+                if !content.safe { ui.undo_exclusion = None; }
+                undo.set_visible(ui.undo_exclusion.is_some());
                 ui.test_shown = test_shown;
                 ui.blur = blur;
                 ui.selected = None;
@@ -1302,6 +1342,20 @@ fn build(app: &adw::Application) {
             scan_shapes();
         })
     };
+    {
+        let (ui, reload, bar) = (ui.clone(), reload.clone(), bar.clone());
+        undo.connect_clicked(move |_| {
+            let Some(id) = ui.borrow().undo_exclusion.clone() else { return };
+            if let Err(e) = settings::set_excluded(&id, false) {
+                problem!("safe mode preference not saved: {e}");
+                bar.label.set_label(&tr("Impossible d’enregistrer ce choix."));
+                return;
+            }
+            ui.borrow_mut().undo_exclusion = None;
+            reload();
+            downloads::content_changed();
+        });
+    }
     let shelf = Shelf { ui: ui.clone(), bar: bar.clone(), window: window.clone(), update_menu: update_menu.clone(), reload: reload.clone(), inspector: inspector.clone() };
     {
         // Back on the library: read again (wallpapers deleted or downloaded meanwhile, the
@@ -1380,32 +1434,6 @@ fn build(app: &adw::Application) {
     }
     {
         let bar = bar.clone();
-        let reload = reload.clone();
-        prefs.connect_clicked(move |b| {
-            let bar = bar.clone();
-            let reload = reload.clone();
-            let warning = warning.clone();
-            settings::open(b, move |what| {
-                refresh_warning(&warning);
-                if what.library {
-                    reload();
-                }
-                if !what.playback {
-                    return;
-                }
-                // New playback settings take effect by restarting the wallpaper playing now (with no gap).
-                let Some(dir) = launch::playing() else { return };
-                bar.label.set_label(&tr("Réglages appliqués : relance du fond…"));
-                let bar = bar.clone();
-                glib::spawn_future_local(async move {
-                    let res = gio::spawn_blocking(move || launch::relaunch(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
-                    bar.label.set_label(&res.map_or_else(|e| failed(&tr("Le fond n'a pas pu redémarrer"), &e), |_| tr("Réglages appliqués.")));
-                });
-            });
-        });
-    }
-    {
-        let bar = bar.clone();
         bar.stop.clone().connect_clicked(move |b| {
             b.set_sensitive(false);
             let bar = bar.clone();
@@ -1478,7 +1506,7 @@ fn build(app: &adw::Application) {
         let s3 = sync.clone();
         stack.connect_visible_child_name_notify(move |_| s3());
     }
-    {
+    let refresh_workshop = {
         // The Workshop page: what is picked there is downloaded by the subscriptions window.
         let changed: browse::Changed = {
             let (ui, reload) = (ui.clone(), reload.clone());
@@ -1494,8 +1522,10 @@ fn build(app: &adw::Application) {
                 workshop::open(over, ids, move |subscribed_now| changed(subscribed_now));
             })
         };
-        pages.add_named(&browse::page(browse::Hooks { changed, manage }), Some("workshop"));
-    }
+        let (workshop, refresh) = browse::page(browse::Hooks { changed, manage });
+        pages.add_named(&workshop, Some("workshop"));
+        refresh
+    };
     {
         // The shortcuts: built again each time the tab is shown (screens plugged in meanwhile,
         // collections made in the library).
@@ -1521,6 +1551,44 @@ fn build(app: &adw::Application) {
             if tabs.active_name().as_deref() == Some("hotkeys") {
                 rebuild();
             }
+        });
+    }
+    {
+        let bar = bar.clone();
+        let reload = reload.clone();
+        let (tabs, screen_bar) = (tabs.clone(), screen_bar.clone());
+        prefs.connect_clicked(move |b| {
+            let bar = bar.clone();
+            let reload = reload.clone();
+            let warning = warning.clone();
+            let (tabs, screen_bar, refresh_workshop) = (tabs.clone(), screen_bar.clone(), refresh_workshop.clone());
+            settings::open(b, move |what| {
+                refresh_warning(&warning);
+                if what.library {
+                    reload();
+                    downloads::content_changed();
+                    refresh_workshop();
+                    screen_bar.refresh();
+                    if matches!(tabs.active_name().as_deref(), Some("rotation" | "hotkeys" | "journal")) {
+                        tabs.notify("active-name");
+                    }
+                    if settings::Content::load().safe {
+                        let playing = launch::playing();
+                        set_playing(&bar, playing.as_ref().map(|_| tr("Fond en cours")).as_deref());
+                    }
+                }
+                if !what.playback {
+                    return;
+                }
+                // New playback settings take effect by restarting the wallpaper playing now (with no gap).
+                let Some(dir) = launch::playing() else { return };
+                bar.label.set_label(&tr("Réglages appliqués : relance du fond…"));
+                let bar = bar.clone();
+                glib::spawn_future_local(async move {
+                    let res = gio::spawn_blocking(move || launch::relaunch(&dir)).await.unwrap_or_else(|_| Err(tr("le lanceur a planté")));
+                    bar.label.set_label(&res.map_or_else(|e| failed(&tr("Le fond n'a pas pu redémarrer"), &e), |_| tr("Réglages appliqués.")));
+                });
+            });
         });
     }
     {
@@ -1675,7 +1743,7 @@ fn build(app: &adw::Application) {
         rename.connect_clicked(move |_| {
             let View::Collection(old) = shelf.ui.borrow().view.clone() else { return };
             let shelf = shelf.clone();
-            ask_name(&shelf.window.clone(), &tr("Renommer la collection"), &old.clone(), move |name| {
+            ask_name(&shelf.window.clone(), &tr("Renommer la collection"), &collections::display_name(&old), move |name| {
                 let mut all = collections::load();
                 match collections::rename(&mut all, &old, &name) {
                     Ok(name) => {
@@ -1692,7 +1760,7 @@ fn build(app: &adw::Application) {
         let shelf = shelf.clone();
         delete.connect_clicked(move |_| {
             let View::Collection(name) = shelf.ui.borrow().view.clone() else { return };
-            let dialog = adw::AlertDialog::new(Some(&trf("Supprimer la collection « {0} » ?", &[&name])), Some(&tr("Les fonds restent sur ton disque et dans ta bibliothèque.")));
+            let dialog = adw::AlertDialog::new(Some(&trf("Supprimer la collection « {0} » ?", &[&collections::display_name(&name)])), Some(&tr("Les fonds restent sur ton disque et dans ta bibliothèque.")));
             let (cancel, delete) = (tr("Annuler"), tr("Supprimer"));
             dialog.add_responses(&[("cancel", cancel.as_str()), ("delete", delete.as_str())]);
             dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -1707,7 +1775,7 @@ fn build(app: &adw::Application) {
                 collections::remove(&mut all, &name);
                 collections::save(&all);
                 shelf2.ui.borrow_mut().view = View::Library;
-                shelf2.bar.label.set_label(&trf("Collection « {0} » supprimée.", &[&name]));
+                shelf2.bar.label.set_label(&trf("Collection « {0} » supprimée.", &[&collections::display_name(&name)]));
                 (shelf2.reload)();
             });
             dialog.present(Some(&shelf.window));
@@ -1750,10 +1818,11 @@ fn build(app: &adw::Application) {
         });
     }
 
-    // Initial state: the library, and what is playing (named even when the grid leaves it out).
+    // Initial state: the library and what is playing.
     reload();
     let playing = launch::playing();
     let title_playing = playing.as_ref().map(|p| {
+        if !settings::Content::load().allows_path(p) { return tr("Fond en cours"); }
         let listed = ui.borrow().library.iter().find(|w| same_dir(&w.dir, p)).map(|w| w.title.clone());
         listed
             .or_else(|| wallora_library::read_wallpaper(p, Source::Local).map(|w| w.title))
@@ -1909,6 +1978,9 @@ fn blurred(tex: &gdk::Texture) -> Option<gdk::Texture> {
 /// `card`: for a card of the grid, the picture is kept at twice the card's size (enough for a
 /// scaled screen); the details panel keeps the larger copy.
 fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool, card: bool) {
+    // Discard a pending preview when its card leaves the library or the selection changes.
+    if !card { INSPECTOR_PREVIEW.set(INSPECTOR_PREVIEW.get().wrapping_add(1)); }
+    let turn = INSPECTOR_PREVIEW.get();
     picture.set_paintable(None::<&gdk::Paintable>);
     let Some(path) = path else { return };
     let picture = picture.downgrade();
@@ -1923,10 +1995,15 @@ fn load_preview(picture: &gtk::Picture, path: Option<PathBuf>, blur: bool, card:
         .await
         .ok()
         .flatten();
+        if !card && turn != INSPECTOR_PREVIEW.get() { return; }
         if let (Some(picture), Some(tex)) = (picture.upgrade(), tex) {
             picture.set_paintable(Some(&tex));
         }
     });
+}
+
+thread_local! {
+    static INSPECTOR_PREVIEW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The line under a title: kind, where it comes from, and its rating when it is not for everyone.
@@ -2023,7 +2100,8 @@ fn coming_card(it: &downloads::Item) -> (gtk::Widget, downloads::Badge, gtk::But
     let cancel = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(tr("Annuler le téléchargement")).css_classes(["flat", "circular"]).valign(gtk::Align::Center).build();
     {
         let (id, title, preview) = (it.id.clone(), it.title.clone(), it.preview.clone());
-        retry.connect_clicked(move |_| downloads::get(&id, &title, preview.clone()));
+        let rating = it.rating;
+        retry.connect_clicked(move |_| downloads::get(&id, &title, preview.clone(), rating));
     }
     {
         let id = it.id.clone();
@@ -2121,7 +2199,7 @@ fn inspector_box(i: &Inspector) -> gtk::Box {
 
 /// Empties the details panel (nothing is selected: the library is empty).
 fn clear(i: &Inspector) {
-    i.picture.set_paintable(None::<&gdk::Paintable>);
+    load_preview(&i.picture, None, false, false);
     for label in [&i.title, &i.meta, &i.tags, &i.folder, &i.note] {
         label.set_label("");
     }
@@ -2185,11 +2263,30 @@ mod tests {
         let (shown, hidden) = visible(all(), &hide_all);
         assert_eq!(shown.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["1"]);
         assert_eq!(hidden, 2);
-        let (shown, hidden) = visible(all(), &settings::Content { show_sensitive: true, show_mature: true, blur_mature: false });
+        let (shown, hidden) = visible(all(), &settings::Content { excluded: Default::default(), safe: false, show_sensitive: true, show_mature: true, blur_mature: false });
         assert_eq!((shown.len(), hidden), (3, 0));
         // Only mature ones hidden: « Sensible » is listed, and only the mature one is counted out.
         let (shown, hidden) = visible(all(), &settings::Content { show_sensitive: true, ..hide_all });
         assert_eq!((shown.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), hidden), (vec!["1", "2"], 1));
+    }
+
+    #[test]
+    fn safe_library_filters_before_search_and_never_counts_exclusions() {
+        let all = || vec![wallpaper("1", Rating::Everyone), wallpaper("2", Rating::Questionable), wallpaper("3", Rating::Mature), wallpaper("4", Rating::Everyone)];
+        let mut content = settings::Content { safe: true, show_sensitive: true, show_mature: true, blur_mature: true, excluded: ["4".into()].into() };
+        let (shown, hidden) = visible(all(), &content);
+        assert_eq!((shown.len(), hidden), (1, 0));
+        assert!(!shown.iter().any(|w| matches(w, "4") || matches(w, "2")));
+        assert!(!content.blurs());
+        i18n::both_languages(|| {
+            assert!(settings::neutral(&meta_line(&shown[0])));
+            assert!(settings::neutral(&library_count(1, 1)));
+            assert!(settings::neutral(&library_count(0, 1)));
+            assert!(settings::neutral(&library_count(0, 0)));
+        });
+        content.safe = false;
+        assert_eq!(visible(all(), &content).0.len(), 4);
+        assert!(content.blurs());
     }
 
     #[test]
@@ -2274,7 +2371,7 @@ mod tests {
 
     #[test]
     fn subscription_state_and_outcome() {
-        let mut ui = Ui { library: Vec::new(), hidden: 0, hidden_ids: HashSet::new(), test_shown: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() };
+        let mut ui = Ui { library: Vec::new(), hidden_ids: HashSet::new(), undo_exclusion: None, test_shown: 0, blur: false, subscribed: ["42".to_string()].into(), changes: HashMap::new(), selected: None, search: String::new(), orientation: OrientationFilter::default(), view: View::Library, menu: Vec::new() };
         assert_eq!(subscription(&ui, &wallpaper("42", Rating::Everyone)), Some(true));
         assert_eq!(subscription(&ui, &wallpaper("43", Rating::Everyone)), Some(false));
         // A local folder that is not a Workshop number has no Steam line at all.

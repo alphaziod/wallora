@@ -4,6 +4,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Added
+- Safe mode in Settings → Library limits browsing, search, collections, rotation, shortcuts and trials to wallpapers for everyone. While it is on, right-click a library card to exclude a wallpaper yourself or undo the last exclusion in the library. Safe mode keeps the current wallpaper playing and remembers your previous preferences.
+
 ### Changed
 - One click on Update downloads the AppImage, checks its size and GitHub SHA-256, updates the desktop and any enabled login entries, then restarts Wallora. This also works for builds from source. Settings → Library → Updates lets you return to the previous version.
 

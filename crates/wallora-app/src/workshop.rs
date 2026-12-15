@@ -107,8 +107,8 @@ fn missing(subscribed: &HashSet<String>, present: &HashSet<String>) -> Vec<Strin
 
 /// The wallpapers of a collection Wallora acts on, and how many mature ones were left out.
 fn wanted<'a>(items: &'a [WorkshopItem], content: &settings::Content) -> (Vec<&'a WorkshopItem>, usize) {
-    let kept: Vec<&WorkshopItem> = items.iter().filter(|i| content.shows(i.rating())).collect();
-    let left_out = items.len() - kept.len();
+    let kept: Vec<&WorkshopItem> = items.iter().filter(|i| content.lists_item(i)).collect();
+    let left_out = if content.safe { 0 } else { items.len() - kept.len() };
     (kept, left_out)
 }
 
@@ -165,6 +165,8 @@ pub fn open(parent: &impl IsA<gtk::Widget>, asked: Vec<String>, on_library_chang
     let subscriptions = adw::ActionRow::builder().build();
     let get_missing = gtk::Button::builder().label(tr("Télécharger")).valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
     subscriptions.add_suffix(&get_missing);
+    // Steam's subscription file contains ids alone. A bulk download cannot check their ratings.
+    group.set_visible(!state.borrow().content.safe);
     group.add(&subscriptions);
     page.add(&group);
 
@@ -495,10 +497,17 @@ fn look_up(w: &Widgets, state: &Rc<RefCell<State>>, text: &str) {
         }
         match result {
             Ok(output) => {
-                let title = output.lines().find_map(workshop::parse_collection_title).unwrap_or_else(|| id.to_string());
+                let mut title = output.lines().find_map(workshop::parse_collection_title).unwrap_or_else(|| id.to_string());
                 {
                     let mut s = state.borrow_mut();
                     s.collection = output.lines().filter_map(WorkshopItem::parse).filter(|i| !i.collection).collect();
+                    if s.content.safe {
+                        let content = s.content.clone();
+                        s.collection.retain(|i| content.lists_item(i));
+                        if s.collection.is_empty() || !settings::neutral(&title) {
+                            title = trf("Workshop {0}", &[&id.to_string()]);
+                        }
+                    }
                     s.collection_title = title.clone();
                 }
                 w.found.set_title(&glib::markup_escape_text(&title));
@@ -614,11 +623,13 @@ fn start_download(w: &Widgets, state: &Rc<RefCell<State>>, ids: Vec<String>, _on
         cfg.insert("downloadthrottle".into(), ((w.throttle.value() * KBIT_PER_MB).round().max(0.0) as u32).into());
         settings::save(&cfg);
     }
-    let titles: Vec<(String, String)> = state.borrow().collection.iter().map(|i| (i.id.clone(), i.title.clone())).collect();
+    let items = state.borrow().collection.clone();
     for id in &ids {
-        let title = titles.iter().find(|(i, _)| i == id).map_or_else(|| trf("Fond du Workshop {0}", &[id]), |(_, t)| t.clone());
+        let item = items.iter().find(|i| i.id == *id);
+        if state.borrow().content.safe && !item.is_some_and(|i| state.borrow().content.lists_item(i)) { continue; }
+        let title = item.map_or_else(|| trf("Fond du Workshop {0}", &[id]), |i| i.title.clone());
         let preview = ["512", "1024"].iter().map(|side| crate::browse::preview_path(id, side)).find(|p| p.is_file());
-        downloads::get(id, &title, preview);
+        downloads::get(id, &title, preview, item.map_or(wallora_library::Rating::Everyone, WorkshopItem::rating));
     }
     w.status.set_label(&trf("{0} dans la bibliothèque, en téléchargement : tu peux fermer cette fenêtre.", &[&count(ids.len(), "fond", "fonds")]));
 }
@@ -757,7 +768,7 @@ mod tests {
         let (kept, left_out) = wanted(&items, &hide_all);
         assert_eq!(kept.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["1", "4"]);
         assert_eq!(left_out, 2);
-        let show_all = settings::Content { show_sensitive: true, show_mature: true, blur_mature: false };
+        let show_all = settings::Content { excluded: Default::default(), safe: false, show_sensitive: true, show_mature: true, blur_mature: false };
         let (kept, left_out) = wanted(&items, &show_all);
         assert_eq!((kept.len(), left_out), (4, 0));
         // « Sensible » listed, mature left out.
@@ -808,5 +819,14 @@ mod tests {
         assert_eq!(refusal("Something New"), "Something New");
         let state = State { subscribed: set(&["1"]), present: set(&["1", "4"]), asked: Vec::new(), collection: vec![item("1", &["Everyone"]), item("3", &["Mature"]), item("4", &[])], collection_title: String::new(), content: settings::Content::default(), download: None, question: None };
         assert_eq!(collection_summary(&state), "2 fonds · 2 déjà sur ce disque · 1 déjà en abonnement · 1 au contenu mature laissé de côté (masqué dans les Réglages)");
+        let mut state = state;
+        state.content.safe = true;
+        state.content.show_mature = true;
+        state.content.show_sensitive = true;
+        state.content.excluded.insert("4".into());
+        state.collection.push(item("5", &["Questionable"]));
+        let (items, omitted) = wanted(&state.collection, &state.content);
+        assert_eq!((items.len(), omitted), (1, 0));
+        crate::i18n::both_languages(|| assert!(settings::neutral(&collection_summary(&state))));
     }
 }

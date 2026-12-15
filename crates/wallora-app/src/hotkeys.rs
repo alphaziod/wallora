@@ -296,10 +296,10 @@ impl State {
 
     // The current wallpaper separates two stacks. Going back moves the cursor,
     // a new pick discards the forward branch.
-    fn navigate(&mut self, screen: &str, current: &Path, next: bool) -> Option<PathBuf> {
+    fn navigate(&mut self, screen: &str, current: &Path, next: bool, content: &crate::settings::Content) -> Option<PathBuf> {
         let (from, to) = if next { (&mut self.forward, &mut self.history) } else { (&mut self.history, &mut self.forward) };
         let list = from.get_mut(screen)?;
-        let dir = std::iter::from_fn(|| list.pop()).find(|p| p.is_absolute() && p != current && p.is_dir())?;
+        let dir = std::iter::from_fn(|| list.pop()).find(|p| p.is_absolute() && p != current && p.is_dir() && content.allows_path(p))?;
         let other = to.entry(screen.to_owned()).or_default();
         other.push(current.to_path_buf());
         other.drain(..other.len().saturating_sub(HISTORY));
@@ -338,7 +338,7 @@ pub(crate) fn pool(collection: Option<&str>, everyone_only: bool) -> Result<Vec<
         None => all,
     };
     let content = crate::settings::Content::load();
-    let listed = |w: &wallora_library::Wallpaper| if everyone_only { !w.is_mature() } else { content.shows(w.rating) };
+    let listed = |w: &wallora_library::Wallpaper| content.lists(w) && (!everyone_only || !w.is_mature());
     let out: Vec<PathBuf> = list.into_iter().filter(|w| listed(w) && wallora_library::unsupported_reason(w).is_none()).map(|w| w.dir).collect();
     if out.is_empty() {
         return Err(match collection {
@@ -379,6 +379,10 @@ pub(crate) fn give_playing(picks: &[(String, PathBuf)], started: &Path) -> Resul
 fn write_picks(picks: &[(String, PathBuf)], remember: bool, playing: Option<PathBuf>) -> Result<(), String> {
     let path = crate::screens::setups_path().ok_or_else(|| tr("Dossier de configuration introuvable."))?;
     let mut setups = crate::screens::load_setups(&path);
+    let content = crate::settings::Content::load();
+    if picks.iter().any(|(_, dir)| !content.allows_path(dir)) {
+        return Err(tr("Fond indisponible. Choisis un autre fond."));
+    }
     if remember {
         let mut state = State::load();
         for (screen, new) in picks {
@@ -455,7 +459,7 @@ fn run_logged(action: Action, screen: Option<&str>, collection: Option<&str>) ->
             let mut state = State::load();
             let current = wallora_desktop::assign::Setups::load().get(&screen).and_then(|s| s.wallpaper.clone()).or_else(crate::launch::last);
             let next = action == Action::Next;
-            let dir = current.and_then(|p| state.navigate(&screen, &p, next)).ok_or_else(|| {
+            let dir = current.and_then(|p| state.navigate(&screen, &p, next, &crate::settings::Content::load())).ok_or_else(|| {
                 if next { trf("Pas de fond suivant pour {0}.", &[&screen]) } else { trf("Pas de fond précédent pour {0}.", &[&screen]) }
             })?;
             give(&[(screen.clone(), dir.clone())], false)?;
@@ -498,6 +502,11 @@ fn presentable(screens: &[String]) -> Result<String, String> {
     let path = crate::screens::setups_path().ok_or_else(|| tr("Dossier de configuration introuvable."))?;
     if let Some((screens, playing)) = state.before.take() {
         let setups = wallora_desktop::assign::Setups::from_json(&screens);
+        let content = crate::settings::Content::load();
+        if playing.iter().chain(setups.screens.values().filter_map(|s| s.wallpaper.as_ref())).any(|p| !content.allows_path(p)) {
+            state.save()?;
+            return Ok(tr("Mode présentable arrêté. Le fond en cours reste en place."));
+        }
         crate::screens::save_setups(&setups, &path).map_err(|e| e.to_string())?;
         match playing {
             // Started by the mode: stopped again.
@@ -564,6 +573,12 @@ fn presentable_screen(screen: &str) -> Result<String, String> {
     let path = crate::screens::setups_path().ok_or_else(|| tr("Dossier de configuration introuvable."))?;
     let mut setups = crate::screens::load_setups(&path);
     if let Some(previous) = state.individual.remove(screen) {
+        let inherited = crate::launch::playing();
+        if previous.as_ref().or(inherited.as_ref()).is_some_and(|p| !crate::settings::Content::load().allows_path(p)) {
+            if state.individual.is_empty() { state.started_for_individual = false; }
+            state.save()?;
+            return Ok(tr("Mode présentable arrêté. Le fond en cours reste en place."));
+        }
         setups.set_wallpaper(screen, previous);
         crate::screens::save_setups(&setups, &path).map_err(|e| e.to_string())?;
         if state.individual.is_empty() && state.started_for_individual {
@@ -819,19 +834,37 @@ mod tests {
     }
 
     #[test]
+    fn safe_history_skips_old_entries_and_personal_exclusions() {
+        let root = std::env::temp_dir().join(format!("wallora-safe-history-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut state = State::default();
+        for (id, rating) in [("1", "Everyone"), ("2", "Questionable"), ("3", "Mature"), ("4", "Everyone")] {
+            let path = root.join(id);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("project.json"), json!({"title": id, "type": "video", "contentrating": rating}).to_string()).unwrap();
+            state.remember("A", &path);
+        }
+        let content = crate::settings::Content { safe: true, show_mature: true, show_sensitive: true, excluded: ["4".into()].into(), ..Default::default() };
+        assert_eq!(state.navigate("A", &root.join("4"), false, &content), Some(root.join("1")));
+        assert_eq!(state.navigate("A", &root.join("1"), true, &content), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn history_moves_both_ways_and_a_new_choice_discards_forward_entries() {
         let mut s = State::default();
+        let content = crate::settings::Content::default();
         let dirs = [Path::new("/"), Path::new("/tmp"), Path::new("/usr")];
         s.remember("A", dirs[0]);
         s.remember("A", dirs[1]);
         s.remember("B", dirs[0]);
-        assert_eq!(s.navigate("A", dirs[2], false).as_deref(), Some(dirs[1]));
+        assert_eq!(s.navigate("A", dirs[2], false, &content).as_deref(), Some(dirs[1]));
         let mut s = State::from_json(&s.to_json());
-        assert_eq!(s.navigate("A", dirs[1], true).as_deref(), Some(dirs[2]));
-        s.navigate("A", dirs[2], false);
+        assert_eq!(s.navigate("A", dirs[1], true, &content).as_deref(), Some(dirs[2]));
+        s.navigate("A", dirs[2], false, &content);
         s.remember("A", dirs[1]);
-        assert_eq!(s.navigate("A", dirs[0], true), None);
-        assert_eq!(s.navigate("B", dirs[1], false).as_deref(), Some(dirs[0]));
+        assert_eq!(s.navigate("A", dirs[0], true, &content), None);
+        assert_eq!(s.navigate("B", dirs[1], false, &content).as_deref(), Some(dirs[0]));
     }
 
     #[test]

@@ -15,14 +15,30 @@ fn catalogue() -> &'static HashMap<String, String> {
     CATALOGUE.get_or_init(|| serde_json::from_str(EN).unwrap_or_default())
 }
 
-/// Whether the interface is shown in English. The tests speak French: they assert on the source
-/// texts, and `en.json` is checked by its own tests.
-pub fn english() -> bool {
-    if cfg!(test) {
-        return false;
+// Isolate bilingual tests from the other tests, which assert on French source strings.
+#[cfg(test)]
+thread_local! { static TEST_ENGLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(test)]
+pub fn both_languages(test: impl Fn()) {
+    for english in [false, true] {
+        TEST_ENGLISH.set(english);
+        test();
     }
-    static ENGLISH: OnceLock<bool> = OnceLock::new();
-    *ENGLISH.get_or_init(|| crate::settings::language() == "en")
+    TEST_ENGLISH.set(false);
+}
+
+/// Whether the interface is shown in English.
+pub fn english() -> bool {
+    #[cfg(test)]
+    {
+        TEST_ENGLISH.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ENGLISH: OnceLock<bool> = OnceLock::new();
+        *ENGLISH.get_or_init(|| crate::settings::language() == "en")
+    }
 }
 
 /// `fr` itself in French, else its English text, else `fr` itself.

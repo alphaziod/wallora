@@ -226,6 +226,7 @@ pub fn members(c: &Collection, available: Vec<Wallpaper>) -> Vec<Wallpaper> {
 
 /// A collection's name as shown: the favourites by their own word.
 pub fn display_name(name: &str) -> String {
+    if !crate::settings::neutral(name) && crate::settings::Content::load().safe { return tr("Collection"); }
     if name == FAVORITES { format!("★ {}", tr("Favoris")) } else { name.to_owned() }
 }
 

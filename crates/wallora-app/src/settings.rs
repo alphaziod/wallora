@@ -66,8 +66,11 @@ pub fn save(m: &Map<String, Value>) {
 }
 
 /// What the library shows of the wallpapers rated « Sensible » (questionable) or mature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Content {
+    pub excluded: std::collections::BTreeSet<String>,
+    /// Override the other controls without changing the saved preferences.
+    pub safe: bool,
     /// Wallpapers rated « Sensible » listed at all (key `showsensitive`; before it existed,
     /// `showmature` said it for both).
     pub show_sensitive: bool,
@@ -82,11 +85,13 @@ impl Content {
         let on = |k: &str| cfg.get(k).and_then(Value::as_bool).unwrap_or(false);
         let show_mature = on("showmature");
         let show_sensitive = cfg.get("showsensitive").and_then(Value::as_bool).unwrap_or(show_mature);
-        Content { show_sensitive, show_mature, blur_mature: on("blurmature") }
+        let excluded = cfg.get("safeexcluded").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        Content { excluded, safe: on("safemode"), show_sensitive, show_mature, blur_mature: on("blurmature") }
     }
 
     /// Whether a wallpaper of this rating is listed.
     pub fn shows(&self, rating: wallora_library::Rating) -> bool {
+        if self.safe { return rating == wallora_library::Rating::Everyone; }
         match rating {
             wallora_library::Rating::Everyone => true,
             wallora_library::Rating::Questionable => self.show_sensitive,
@@ -94,13 +99,31 @@ impl Content {
         }
     }
 
+    /// Local copies and Workshop results share the same id.
+    pub fn allows(&self, id: &str, title: &str, rating: wallora_library::Rating) -> bool {
+        self.shows(rating) && (!self.safe || !self.excluded.contains(id) && neutral(title))
+    }
+
+    /// Recheck stored choices, including history, profiles and pending trials, at use time.
+    pub fn allows_path(&self, path: &std::path::Path) -> bool {
+        !self.safe || wallora_library::read_wallpaper(path, wallora_library::Source::Local).is_some_and(|w| self.lists(&w))
+    }
+
+    pub fn lists(&self, w: &wallora_library::Wallpaper) -> bool {
+        self.allows(&w.id, &w.title, w.rating) && (!self.safe || w.tags.iter().all(|t| neutral(t)))
+    }
+
+    pub fn lists_item(&self, item: &wallora_library::steam::WorkshopItem) -> bool {
+        self.allows(&item.id, &item.title, item.rating()) && (!self.safe || item.tags.iter().all(|t| neutral(t)))
+    }
+
     /// The Workshop's age rating tags of the wallpapers left out.
     pub fn hidden_tags(&self) -> Vec<&'static str> {
         let mut tags = Vec::new();
-        if !self.show_sensitive {
+        if self.safe || !self.show_sensitive {
             tags.push("Questionable");
         }
-        if !self.show_mature {
+        if self.safe || !self.show_mature {
             tags.push("Mature");
         }
         tags
@@ -108,13 +131,34 @@ impl Content {
 
     /// Whether wallpapers not rated « Tout public » that are listed get a blurred preview.
     pub fn blurs(&self) -> bool {
-        self.blur_mature && (self.show_sensitive || self.show_mature)
+        !self.safe && self.blur_mature && (self.show_sensitive || self.show_mature)
     }
 
     /// As saved in the settings file.
     pub fn load() -> Self {
         Self::of(&load())
     }
+}
+
+/// Keep the choice across restarts without editing the wallpaper or the Steam subscription.
+pub fn set_excluded(id: &str, excluded: bool) -> std::io::Result<()> {
+    let path = path().ok_or_else(|| std::io::Error::other("no config directory"))?;
+    let mut cfg: Map<String, Value> = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(e),
+    };
+    let mut ids = Content::of(&cfg).excluded;
+    if excluded { ids.insert(id.to_owned()); } else { ids.remove(id); }
+    cfg.insert("safeexcluded".into(), serde_json::to_value(ids)?);
+    crate::atomic::write_atomic(&path, &serde_json::to_vec_pretty(&cfg)?)
+}
+
+/// Free text in a title, tag, old journal line or release note may contain a rating too.
+/// Match whole words: "image", "page" and "paysage" must remain readable.
+pub fn neutral(text: &str) -> bool {
+    !text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word|
+        matches!(word, "mature" | "matures" | "sensible" | "sensibles" | "âge" | "masqué" | "masqués" | "masquée" | "masquées" | "questionable" | "sensitive" | "age" | "hidden"))
 }
 
 /// What a visit to the Settings window changed.
@@ -460,6 +504,12 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     let library = adw::PreferencesPage::builder().title(tr("Bibliothèque")).icon_name("folder-pictures-symbolic").build();
     let interface = adw::PreferencesGroup::builder().title(tr("Interface")).build();
     interface.add(&language_row());
+    let safe = adw::SwitchRow::builder()
+        .title(tr("Mode safe"))
+        .subtitle(tr("Limiter les choix aux fonds tout public. Le fond en cours reste en place."))
+        .active(content_before.safe)
+        .build();
+    interface.add(&safe);
     library.add(&interface);
     let mature = adw::PreferencesGroup::builder()
         .title(tr("Contenu sensible et mature"))
@@ -496,7 +546,9 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     mature.add(&hide_sensitive);
     mature.add(&hide);
     mature.add(&blur);
+    mature.set_visible(!safe.is_active());
     library.add(&mature);
+    safe.connect_active_notify(move |row| mature.set_visible(!row.is_active()));
     library.add(&crate::update_ui::settings_group(&dialog));
     dialog.add(&library);
 
@@ -509,15 +561,19 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
 
     dialog.connect_closed(move |_| {
         // The two switches are read as they stand when the window closes: what is saved is what was on screen.
-        let content = Content { show_sensitive: !hide_sensitive.is_active(), show_mature: !hide.is_active(), blur_mature: blur.is_active() };
+        let content = Content { excluded: content_before.excluded.clone(), safe: safe.is_active(), show_sensitive: !hide_sensitive.is_active(), show_mature: !hide.is_active(), blur_mature: blur.is_active() };
         let what = Changed { playback: changed.get(), library: content != content_before };
         if what.library {
             let mut c = cfg.borrow_mut();
+            c.insert("safemode".into(), content.safe.into());
             c.insert("showmature".into(), content.show_mature.into());
             c.insert("showsensitive".into(), content.show_sensitive.into());
             c.insert("blurmature".into(), content.blur_mature.into());
         }
         if what.playback || what.library {
+            if let Some(value) = load().get(crate::update::CHECK_KEY).cloned() {
+                cfg.borrow_mut().insert(crate::update::CHECK_KEY.into(), value);
+            }
             // The language row saves on its own: keep its choice over the copy read at opening.
             if let Some(language) = load().get("language").cloned() {
                 cfg.borrow_mut().insert("language".into(), language);
@@ -622,14 +678,22 @@ mod tests {
     }
 
     #[test]
+    fn safe_text_matches_words_in_both_languages() {
+        for word in ["Mature", "Sensible", "d’âge", "masqués", "masqué", "age", "sensitive", "hidden", "Questionable"] {
+            assert!(!neutral(&format!(" · {word}.")));
+        }
+        assert!(neutral("Image · page 1 · paysage"));
+    }
+
+    #[test]
     fn mature_content_is_hidden_by_default() {
         let cfg = |v: Value| Content::of(v.as_object().unwrap());
-        assert_eq!(cfg(serde_json::json!({})), Content { show_sensitive: false, show_mature: false, blur_mature: false });
+        assert_eq!(cfg(serde_json::json!({})), Content { excluded: Default::default(), safe: false, show_sensitive: false, show_mature: false, blur_mature: false });
         // Saved before « Sensible » had its own switch: `showmature` said it for both.
-        assert_eq!(cfg(serde_json::json!({"preset": "max", "showmature": true})), Content { show_sensitive: true, show_mature: true, blur_mature: false });
-        assert_eq!(cfg(serde_json::json!({"showmature": true, "blurmature": true})), Content { show_sensitive: true, show_mature: true, blur_mature: true });
+        assert_eq!(cfg(serde_json::json!({"preset": "max", "showmature": true})), Content { excluded: Default::default(), safe: false, show_sensitive: true, show_mature: true, blur_mature: false });
+        assert_eq!(cfg(serde_json::json!({"showmature": true, "blurmature": true})), Content { excluded: Default::default(), safe: false, show_sensitive: true, show_mature: true, blur_mature: true });
         let only_sensitive = cfg(serde_json::json!({"showmature": false, "showsensitive": true}));
-        assert_eq!(only_sensitive, Content { show_sensitive: true, show_mature: false, blur_mature: false });
+        assert_eq!(only_sensitive, Content { excluded: Default::default(), safe: false, show_sensitive: true, show_mature: false, blur_mature: false });
         use wallora_library::Rating;
         assert!(only_sensitive.shows(Rating::Everyone) && only_sensitive.shows(Rating::Questionable) && !only_sensitive.shows(Rating::Mature));
         assert_eq!(only_sensitive.hidden_tags(), ["Mature"]);
