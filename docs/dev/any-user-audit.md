@@ -20,6 +20,17 @@ The findings below describe the original snapshot. A1, A2, A3 and A13 are resolv
 
 The existing XDG login entry runs `--apply` in both modes. Actual login on a non-systemd distribution remains to be verified.
 
+## GNOME and GameMode follow-up for 0.17a — dd12b20
+
+| Finding | Current behaviour and evidence |
+| --- | --- |
+| A9 | GDBus reads Mutter's typed display state, sleep mode, GameMode client count and the shell extension's state. Private bus tests include ownership changes during a call. |
+| A10 | Native signal subscriptions track the pointer and display changes. Tests cover a replacement shell, malformed pointer data and signals from another connection. |
+| A11 | The application and player use GSettings with the shell's schema directories and dconf profile. An isolated dconf service with an empty executable search path covered the cursor, accent, picture, extension list and shortcut changes. The worker times out after five seconds if the backend stalls. GNOME schemas and the dconf backend remain necessary. |
+| A22 | GDBus receives the complete address including GUIDs and alternative transports. The Mutter and GameMode test uses a private abstract Unix socket. |
+
+The tests use stand-ins for GNOME Shell, Mutter and GameMode. A real login and the packaged application still need verification.
+
 ## How sure each finding is
 
 | Mark | Meaning |
