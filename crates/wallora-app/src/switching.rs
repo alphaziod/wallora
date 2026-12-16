@@ -3,7 +3,7 @@ use crate::{autostart, hotkeys, i18n::tr, launch, rotation};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use wallora_desktop::{gnome, niri};
+use wallora_desktop::{gnome, wayland};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Trigger {
@@ -46,8 +46,8 @@ pub fn load() -> Result<Rules, String> {
 }
 
 fn focused() -> Option<Vec<String>> {
-    let state = if let Some(socket) = niri::socket() {
-        niri::state(&socket)?
+    let state = if let Some(desktop) = wayland::Desktop::current() {
+        desktop.state()?
     } else if let Some(state) = gnome::bus().and_then(|bus| gnome::shell_windows(&bus, &mut Vec::new())) {
         state
     } else {

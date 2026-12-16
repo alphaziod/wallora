@@ -133,7 +133,7 @@ To test detached mode, set `WALLORA_NO_SYSTEMD=1` for both launch and stop. Wall
 
 ## Time and foreground application
 
-On **Rotation**, choose a screen and expand **Time or application**. Select a local time range in whole hours, including ranges across midnight, or an exact executable name or app ID. Choose one wallpaper for a match and another for all other times. **Save rule** starts Wallora at login and suspends the collection timer on this screen. Save **No rule** to resume it. Foreground detection uses GNOME with the extension, niri or native X11. If detection stops responding, the current wallpaper stays in place.
+On **Rotation**, choose a screen and expand **Time or application**. Select a local time range in whole hours, including ranges across midnight, or an exact executable name or app ID. Choose one wallpaper for a match and another for all other times. **Save rule** starts Wallora at login and suspends the collection timer on this screen. Save **No rule** to resume it. Foreground detection uses GNOME with the extension, niri, Sway, Hyprland, KDE Plasma 6 or native X11. If detection stops responding, the current wallpaper stays in place.
 
 ## Work, Game and Night profiles
 
@@ -177,9 +177,15 @@ wallpapers and the collection names hidden.
 | niri | Wayland | `wallora-wayland` (layer-shell) |
 | Openbox | X11 | `wallora-view --desktop` |
 
-KDE Plasma, Hyprland and Sway use the same layer-shell player as niri but have not been tested.
-There, pausing only sees X11 windows and GameMode, and switching by foreground app is not
-available yet. Under Hyprland, the Shortcuts page gives lines to copy into `hyprland.conf`.
+**KDE Plasma 6, Hyprland and Sway** use the same layer-shell player as niri. On these three
+desktops the wallpaper pauses by default on the output where the front window covers the
+work area. Wallora reads Sway and Hyprland over their local sockets. On Plasma it loads a
+temporary KWin script over D-Bus. If the desktop stops answering, the wallpaper keeps
+playing and foreground switching waits. Tests used virtual outputs.
+
+In **Shortcuts**, choose your keys. Copy the Sway lines into `~/.config/sway/config` and reload,
+or copy the Hyprland block matching your `hyprland.lua` or `hyprland.conf`. On Plasma, paste
+each command separately into **System Settings › Keyboard › Shortcuts** and assign its keys.
 
 Graphics card used for these tests: **AMD Radeon RX 9060 XT** (Mesa RADV for Vulkan, radeonsi
 for OpenGL). Other cards and drivers (Intel, NVIDIA) have not been tested yet: reports are

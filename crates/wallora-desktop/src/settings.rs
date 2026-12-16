@@ -92,8 +92,8 @@ pub struct Settings {
     pub focus: Action,
     /// Another application is maximized.
     pub maximized: Action,
-    /// GNOME can check stacking and the work area. An explicit playback choice applies everywhere.
-    pub gnome_maximized: Action,
+    /// The compositor can check stacking and the work area. An explicit playback choice applies everywhere.
+    pub covered_maximized: Action,
     /// Another application is fullscreen.
     pub fullscreen: Action,
     /// The screens are asleep.
@@ -141,7 +141,7 @@ impl Settings {
             focus: Action::Run,
             // Run: a maximized window can be see-through (a terminal with opacity) or hidden.
             maximized: Action::Run,
-            gnome_maximized: Action::Pause,
+            covered_maximized: Action::Pause,
             fullscreen: Action::Pause,
             sleep: Action::Stop,
             battery: Action::Run,
@@ -226,7 +226,7 @@ impl Settings {
         for (key, field) in [
             ("playbackfocus", &mut s.focus),
             ("playbackmaximized", &mut s.maximized),
-            ("playbackmaximized", &mut s.gnome_maximized),
+            ("playbackmaximized", &mut s.covered_maximized),
             ("playbackfullscreen", &mut s.fullscreen),
             ("playbacksleep", &mut s.sleep),
             ("playbackonbattery", &mut s.battery),
@@ -245,13 +245,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_gnome_pauses_by_default_for_a_maximized_window() {
+    fn a_verified_work_area_pauses_by_default() {
         let defaults = Settings::from_json(&serde_json::json!({}));
         assert_eq!(defaults.maximized, Action::Run);
-        assert_eq!(defaults.gnome_maximized, Action::Pause);
+        assert_eq!(defaults.covered_maximized, Action::Pause);
         for (value, expected) in [("run", Action::Run), ("mute", Action::Mute), ("pause", Action::Pause)] {
             let settings = Settings::from_json(&serde_json::json!({"playbackmaximized": value}));
-            assert_eq!(settings.gnome_maximized, expected);
+            assert_eq!(settings.covered_maximized, expected);
             assert_eq!(settings.maximized, expected);
         }
     }

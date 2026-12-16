@@ -13,8 +13,8 @@ What each version brought is in the [changelog](CHANGELOG.md). Everything planne
 
 ## Next
 
-1. **KDE Plasma, Hyprland and Sway tested for real**, with pausing and the app in front seen
-   through each desktop's own window list.
+1. **KDE Plasma, Hyprland and Sway on physical displays**. Verify per-screen pausing,
+   foreground switching and shortcuts in everyday sessions after the virtual display tests.
 
 ## Towards 1.0
 

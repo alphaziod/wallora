@@ -13,8 +13,8 @@ anglais). Tout ce qui était prévu jusqu'à la 0.14a est publié : rien n'atten
 
 ## Ensuite
 
-1. **KDE Plasma, Hyprland et Sway testés pour de vrai**, avec la pause et l'appli au premier plan
-   vues par la liste de fenêtres de chaque bureau.
+1. **KDE Plasma, Hyprland et Sway sur écrans physiques**. Après les essais sur écrans virtuels,
+   vérifier la pause par écran, le changement selon l’appli active et les raccourcis en session réelle.
 
 ## Vers la 1.0
 

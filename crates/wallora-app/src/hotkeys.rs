@@ -741,6 +741,26 @@ pub fn hyprland_line(binding: &Binding) -> Option<String> {
     Some(format!("bind = {mods}, {key}, exec, {}", command(binding)?))
 }
 
+/// New Hyprland configurations use Lua. Escape the command again for the Lua literal.
+pub fn hyprland_lua(binding: &Binding) -> Option<String> {
+    let (mods, key) = hyprland_keys(&binding.accel)?;
+    let chord = mods.split_whitespace().chain([key.as_str()]).collect::<Vec<_>>().join(" + ");
+    let cmd = command(binding)?;
+    if cmd.chars().any(char::is_control) { return None }
+    Some(format!("hl.bind({chord:?}, hl.dsp.exec_cmd({cmd:?}))"))
+}
+
+/// Sway uses XKB modifiers. The command keeps each argument shell-quoted.
+pub fn sway_line(binding: &Binding) -> Option<String> {
+    let keys = niri_keys(&binding.accel)?;
+    let keys = keys.split('+').map(|k| match k {
+        "Mod" => "Mod4", "Alt" => "Mod1", other => other,
+    }).collect::<Vec<_>>().join("+");
+    let cmd = command(binding)?;
+    if cmd.chars().any(char::is_control) { return None }
+    Some(format!("bindsym {keys} exec {cmd}"))
+}
+
 /// `<Super><Alt>r` as Hyprland writes it: (`SUPER ALT`, `R`).
 fn hyprland_keys(accel: &str) -> Option<(String, String)> {
     let keys = niri_keys(accel)?;
@@ -764,7 +784,7 @@ fn niri_keys(accel: &str) -> Option<String> {
         });
         rest = tail;
     }
-    if rest.is_empty() {
+    if rest.is_empty() || !rest.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return None;
     }
     let key = if rest.chars().count() == 1 { rest.to_uppercase() } else { rest.to_owned() };
@@ -910,6 +930,14 @@ mod tests {
         let line = hyprland_line(&r).unwrap();
         assert!(line.starts_with("bind = SUPER, R, exec, '"), "{line}");
         assert!(line.ends_with(&command(&r).unwrap()));
+        r.accel = "<Super><Alt>r".into();
+        assert_eq!(sway_line(&r).unwrap(), format!("bindsym Mod4+Mod1+R exec {}", command(&r).unwrap()));
+        let lua = hyprland_lua(&r).unwrap();
+        assert!(lua.starts_with("hl.bind(\"SUPER + ALT + R\", hl.dsp.exec_cmd("));
+        assert!(lua.contains(r#"Mes \"fonds\""#));
+        r.accel = "<Super>r\nexec other".into();
+        assert!(sway_line(&r).is_none());
+        assert!(hyprland_lua(&r).is_none());
     }
 
     #[test]

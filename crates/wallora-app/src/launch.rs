@@ -273,8 +273,7 @@ impl Desktop {
             }
             Self::Wayland(w) => {
                 let mut env = vec![format!("WAYLAND_DISPLAY={w}")];
-                // niri tells which windows hide the wallpaper through its IPC socket.
-                env.extend(wallora_desktop::niri::socket().map(|s| format!("NIRI_SOCKET={s}")));
+                env.extend(compositor_env());
                 (player_bin("wallora-wayland"), None, env)
             }
             Self::X11(d) => {
@@ -284,6 +283,13 @@ impl Desktop {
             }
         }
     }
+}
+
+/// Keep the session's window query available to both systemd units.
+pub(crate) fn compositor_env() -> impl Iterator<Item = String> {
+    ["NIRI_SOCKET", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CURRENT_DESKTOP",
+     "XDG_SESSION_DESKTOP", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+        .into_iter().filter_map(|k| std::env::var(k).ok().map(|value| format!("{k}={value}")))
 }
 
 /// What a wallpaper unit is started with: the desktop's own variables, and the app's own config,

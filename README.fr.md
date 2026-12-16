@@ -137,7 +137,7 @@ Pour tester le mode détaché, définis `WALLORA_NO_SYSTEMD=1` au lancement et �
 
 ## Heure et application au premier plan
 
-Dans **Rotation**, choisis un écran puis déplie **Heure ou application**. Indique une plage d’heures locales entières, même à cheval sur minuit, ou le nom exact de l’exécutable ou de l’application. Choisis un fond pour chaque cas. **Enregistrer la règle** active le démarrage avec la session et suspend la minuterie de cet écran. Enregistre **Sans règle** pour la reprendre. La détection utilise GNOME avec l’extension, niri ou X11 natif. Si elle ne répond plus, le fond courant reste affiché.
+Dans **Rotation**, choisis un écran puis déplie **Heure ou application**. Indique une plage d’heures locales entières, même à cheval sur minuit, ou le nom exact de l’exécutable ou de l’application. Choisis un fond pour chaque cas. **Enregistrer la règle** active le démarrage avec la session et suspend la minuterie de cet écran. Enregistre **Sans règle** pour la reprendre. La détection utilise GNOME avec l’extension, niri, Sway, Hyprland, KDE Plasma 6 ou X11 natif. Si elle ne répond plus, le fond courant reste affiché.
 
 ## Profils Travail, Jeu et Nuit
 
@@ -181,9 +181,16 @@ même onglet montre le journal du lecteur du fond. Un rapport de problème se te
 | niri | Wayland | `wallora-wayland` (layer-shell) |
 | Openbox | X11 | `wallora-view --desktop` |
 
-KDE Plasma, Hyprland et Sway utilisent le même lecteur layer-shell que niri mais n'ont pas été
-testés. La pause n'y voit que les fenêtres X11 et GameMode, et le changement selon l'appli active
-n'y marche pas encore. Sous Hyprland, la page Raccourcis donne des lignes à copier dans `hyprland.conf`.
+**KDE Plasma 6, Hyprland et Sway** utilisent le même lecteur layer-shell que niri. Sur ces
+trois bureaux, le fond se met par défaut en pause sur l’écran où la fenêtre au premier plan
+couvre la zone de travail. Wallora interroge Sway et Hyprland par leurs sockets locales.
+Sous Plasma, il charge un script KWin temporaire par D-Bus. Si le bureau ne répond plus, la
+lecture continue et le changement selon l’appli active attend. Tests sur écrans virtuels.
+
+Dans **Raccourcis**, choisis tes touches. Copie les lignes Sway dans `~/.config/sway/config`
+puis recharge la configuration. Sous Hyprland, copie le bloc correspondant à `hyprland.lua`
+ou `hyprland.conf`. Sous Plasma, colle chaque commande séparément dans **Configuration du
+système › Clavier › Raccourcis** et associe les touches indiquées.
 
 Carte graphique utilisée pour ces tests : **AMD Radeon RX 9060 XT** (Mesa RADV pour Vulkan,
 radeonsi pour OpenGL). Les autres cartes et pilotes (Intel, NVIDIA) n'ont pas encore été testés :

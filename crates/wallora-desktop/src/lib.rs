@@ -4,7 +4,7 @@
 //! Checked every second on a separate thread:
 //! - a game runs through Feral GameMode (`gamemoderun %command%` in Steam, Lutris, Heroic…):
 //!   the "fullscreen" rule, on every screen (GameMode does not say which) — only where the
-//!   game's window cannot be seen (Wayland without the GNOME extension or niri); on a real X
+//!   game's window cannot be seen (Wayland without a window query); on a real X
 //!   server every game is an X11 window, paused for only while it covers its screen;
 //! - an X11 window is fullscreen or maximized on a screen (most Proton and Wine games, under
 //!   X11 desktops and under GNOME through Xwayland): the "fullscreen" / "maximized" rules, on
@@ -13,9 +13,7 @@
 //! - GNOME has put the screens to sleep: the "sleep" rule;
 //! - the computer runs on battery: the "battery" rule.
 //!
-//! Wayland windows cannot be seen by other programs, so a maximized Wayland window does not
-//! pause the wallpaper (fullscreen Wayland games do, through GameMode), except where the
-//! desktop tells: GNOME with the Wallora extension, and niri through its IPC socket.
+//! Native Wayland windows come from the GNOME extension, niri, Sway, Hyprland or KWin.
 
 pub mod assign;
 mod dbus;
@@ -28,6 +26,7 @@ pub mod scene_still;
 pub mod screens;
 pub mod session;
 pub mod settings;
+pub mod wayland;
 pub mod x11;
 pub mod x11_input;
 
@@ -443,23 +442,24 @@ impl Playback {
         Self::start_with(settings, screens, connectors, None)
     }
 
-    /// Under niri: the windows are read from niri's IPC socket; `connectors` are the screens by
-    /// output name (DP-1…), in the order the player draws them.
-    pub fn start_niri(settings: Settings, connectors: Vec<String>, socket: String) -> Self {
-        Self::start_with(settings, Vec::new(), connectors, Some(socket))
+    /// Layer-shell outputs in the order used by the renderer.
+    pub fn start_wayland(settings: Settings, connectors: Vec<String>) -> Self {
+        Self::start_with(settings, Vec::new(), connectors, wayland::Desktop::current())
     }
 
-    fn start_with(settings: Settings, screens: Vec<Rect>, connectors: Vec<String>, niri_socket: Option<String>) -> Self {
+    fn start_with(settings: Settings, screens: Vec<Rect>, connectors: Vec<String>, desktop: Option<wayland::Desktop>) -> Self {
         let n = screens.len().max(connectors.len()).max(1);
         let paused = Arc::new(Mutex::new(vec![false; n]));
         let any = Arc::new(AtomicBool::new(false));
         let game = Arc::new(AtomicBool::new(false));
         let (out, out_any, out_game) = (paused.clone(), any.clone(), game.clone());
         std::thread::spawn(move || {
-            let mut x11 = X11Windows::connect(None);
+            let native = desktop.is_some_and(wayland::Desktop::checks_work_area);
+            let mut x11 = if native { None } else { X11Windows::connect(None) };
             let mut satellites: Vec<(String, Option<X11Windows>)> = Vec::new();
             let mut tick = 0u32;
-            let bus = if niri_socket.is_some() { None } else { gnome::bus() };
+            let bus = if desktop.is_some() { None } else { gnome::bus() };
+            let mut events = None;
             // Where games of unknown screen are: the user's choice, else GNOME's main screen.
             let mut gnome_screens = bus.as_deref().and_then(gnome::screens).unwrap_or_default();
             let game_screen = settings.game_screen.filter(|&i| i < n).or_else(|| {
@@ -482,30 +482,34 @@ impl Playback {
                 }
                 let mut reasons: Vec<(Option<usize>, Action, String)> = Vec::new();
                 let mut seen_apps: Vec<(SeenApp, bool)> = Vec::new();
-                // GNOME with the Wallora extension, or niri: every window, on its screen.
-                let shell = match &niri_socket {
+                if desktop == Some(wayland::Desktop::Sway) && events.is_none() {
+                    events = wayland::Events::subscribe();
+                }
+                let shell = match desktop {
                     _ if connectors.is_empty() => None,
-                    Some(socket) => niri::state(socket),
+                    Some(source) => source.state(),
                     None => bus.as_deref().and_then(|b| gnome::shell_windows(b, &mut gnome_screens)),
                 };
                 // GameMode only says a game runs, not whether it shows: used only when the windows
                 // themselves cannot be seen. With the extension, niri, or a real X server (Openbox,
                 // i3…: every window is an X11 window), a game minimized or left with Alt+Tab no
                 // longer keeps the wallpaper paused; a fullscreen game still does, by its window.
-                let windows_seen = shell.is_some() || x11.as_ref().is_some_and(X11Windows::sees_whole_desktop);
-                let game_running = gamemode_clients().is_some_and(|c| c > 0);
+                // A missing native snapshot is not evidence that a game covers every
+                // output. Keep drawing until the compositor answers again.
+                let windows_seen = native || shell.is_some() || x11.as_ref().is_some_and(X11Windows::sees_whole_desktop);
+                let game_running = !windows_seen && gamemode_clients().is_some_and(|c| c > 0);
                 if !windows_seen && game_running {
                     reasons.push((game_screen, settings.fullscreen, "game (GameMode)".into()));
                 }
                 // A fullscreen window shown somewhere (set below, from the windows themselves).
                 let mut fullscreen_shown = false;
                 if told_extension != Some(shell.is_some()) && !connectors.is_empty() {
-                    let (seen, blind) = if niri_socket.is_some() {
-                        ("windows seen through niri", "niri not answering: GameMode and X11 windows only")
+                    let name = desktop.map_or("the Wallora GNOME extension", wayland::Desktop::name);
+                    if shell.is_some() {
+                        println!("windows seen through {name}");
                     } else {
-                        ("windows seen through the Wallora GNOME extension", "Wallora GNOME extension not answering: X11 windows only")
-                    };
-                    println!("{}", if shell.is_some() { seen } else { blind });
+                        println!("{name} not answering: native windows unavailable");
+                    }
                     told_extension = Some(shell.is_some());
                 }
                 if let Some(state) = &shell {
@@ -519,18 +523,19 @@ impl Playback {
                             fullscreen_shown = true;
                             reasons.push((i, settings.fullscreen, format!("fullscreen window on screen {}", i.map_or(0, |i| i + 1))));
                         } else if covers && w.maximized {
-                            let action = if niri_socket.is_some() { settings.maximized } else { settings.gnome_maximized };
+                            let action = if desktop == Some(wayland::Desktop::Niri) { settings.maximized } else { settings.covered_maximized };
                             reasons.push((i, action, format!("maximized window on screen {}", i.map_or(0, |i| i + 1))));
                         }
-                        if w.focused {
+                        if w.focused && !native {
                             reasons.push((None, settings.focus, "another window focused".into()));
                         }
+                        if native || settings.apprules.is_empty() { continue; }
                         let mut names = process_names(w.pid);
                         names.extend(w.names.iter().cloned());
                         seen_apps.push((SeenApp { names, screen: i, fullscreen: w.fullscreen, maximized: w.maximized, focused: w.focused }, true));
                     }
                 }
-                match x11.as_ref().filter(|_| shell.is_none()).map(|x| x.check(&screens)) {
+                match x11.as_ref().filter(|_| !native && shell.is_none()).map(|x| x.check(&screens)) {
                     Some(Some(mut seen)) => {
                         fullscreen_shown |= seen.fullscreen.iter().any(|&f| f);
                         seen_apps.extend(seen.apps.drain(..).map(|a| (a, true)));
@@ -543,7 +548,7 @@ impl Playback {
                     None => {}
                 }
                 // Satellites come and go with the session: looked up again every 30 s.
-                if tick.is_multiple_of(30) {
+                if !native && tick.is_multiple_of(30) {
                     let now = satellite_displays();
                     satellites.retain(|(d, _)| now.contains(d));
                     for d in now {
@@ -554,7 +559,7 @@ impl Playback {
                     }
                 }
                 tick = tick.wrapping_add(1);
-                for (d, conn) in satellites.iter_mut().filter(|_| shell.is_none()) {
+                for (d, conn) in satellites.iter_mut().filter(|_| !native && shell.is_none()) {
                     let Some(c) = conn.as_ref() else { continue };
                     // xwayland-satellite does not move its windows where they show (a fullscreen
                     // window stays at its own size at 0,0): their screen is unknown, so the game
@@ -571,7 +576,7 @@ impl Playback {
                     }
                 }
                 // Wallpaper Engine's per-application rules.
-                if !settings.apprules.is_empty() {
+                if !native && !settings.apprules.is_empty() {
                     let running = if settings.apprules.iter().any(|r| r.condition == Condition::Running) { running_programs() } else { Vec::new() };
                     for rule in &settings.apprules {
                         let exe = &rule.executable;
@@ -638,6 +643,10 @@ impl Playback {
                 }
                 out_any.store(now.iter().any(|&p| p), Ordering::Relaxed);
                 *out.lock().unwrap() = now;
+                if let Some(watch) = &mut events {
+                    if watch.wait().is_some() { continue; }
+                    events = None;
+                }
                 std::thread::sleep(Duration::from_secs(1));
             }
         });

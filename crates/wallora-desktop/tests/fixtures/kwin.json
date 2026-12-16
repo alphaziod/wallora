@@ -1,0 +1,22 @@
+[
+  {
+    "top": true,
+    "connector": "Virtual-0",
+    "frame": {
+      "x": 0,
+      "y": 0,
+      "width": 800,
+      "height": 600
+    },
+    "area": {
+      "x": 0,
+      "y": 0,
+      "width": 800,
+      "height": 600
+    },
+    "fullscreen": false,
+    "focused": true,
+    "pid": 34,
+    "app": "test-window"
+  }
+]

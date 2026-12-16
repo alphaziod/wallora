@@ -210,8 +210,8 @@ pub fn ensure() -> Result<(), String> {
         launch::detached::spawn(UNIT, std::process::Command::new(&program).arg("--rotation"), &log)
     };
     if !launch::has_manager() { return detached(); }
-    let desktop: Vec<_> = ["NIRI_SOCKET", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]
-        .into_iter().filter_map(|k| std::env::var(k).ok().map(|value| format!("{k}={value}"))).collect();
+    let desktop: Vec<_> = ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY"]
+        .into_iter().filter_map(|k| std::env::var(k).ok().map(|value| format!("{k}={value}"))).chain(launch::compositor_env()).collect();
     let mut command = std::process::Command::new("systemd-run");
     command
         .args(["--user", "--quiet", "--collect", "--unit=wallora-rotation", "--property=Restart=on-failure", "--property=RestartSec=5s", "--property=PartOf=graphical-session.target"])

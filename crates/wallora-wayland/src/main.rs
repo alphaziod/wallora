@@ -6,8 +6,7 @@
 //! picture that setup asks for; the screens without a setup of their own show the wallpaper the
 //! player was started with. The setups are followed while it plays, without a restart. The
 //! pointer reaches the wallpaper where no window covers it. Drawing pauses on a screen hidden by
-//! a fullscreen window (read from niri's IPC socket under niri; elsewhere while a game runs under
-//! GameMode), unless --no-pause. The wallpaper's properties set in the app are read at start and
+//! a covering window (niri, Sway, Hyprland, KWin), unless --no-pause. The wallpaper's properties set in the app are read at start and
 //! followed while it plays.
 
 #[path = "sounds.rs"]
@@ -468,10 +467,7 @@ impl State {
             return;
         }
         let settings = self.settings.clone();
-        self.playback = Some(match wallora_desktop::niri::socket() {
-            Some(socket) => wallora_desktop::Playback::start_niri(settings, names.clone(), socket),
-            None => wallora_desktop::Playback::start(settings, Vec::new(), Vec::new()),
-        });
+        self.playback = Some(wallora_desktop::Playback::start_wayland(settings, names.clone()));
         self.connectors = names;
     }
 

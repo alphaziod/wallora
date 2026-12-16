@@ -320,28 +320,49 @@ impl Page {
             group.set_description(Some(&tr("Sous X11, Wallora prend les raccourcis directement, même quand sa fenêtre est fermée.")));
             return group;
         }
-        let niri = std::env::var_os("NIRI_SOCKET").is_some();
-        let hyprland = !niri && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+        use wallora_desktop::wayland::Desktop;
         let config = self.config.borrow();
-        let with_keys: Vec<&Binding> = config.bindings.iter().filter(|b| !b.accel.is_empty()).collect();
-        let text: Vec<String> = if niri {
-            with_keys.iter().filter_map(|b| hotkeys::niri_line(b)).collect()
-        } else if hyprland {
-            with_keys.iter().filter_map(|b| hotkeys::hyprland_line(b)).collect()
-        } else {
-            with_keys.iter().filter_map(|b| Some(format!("{}  →  {}", b.accel, hotkeys::command(b)?))).collect()
-        };
-        group.set_description(Some(&if niri {
-            tr("niri ne laisse pas une appli prendre des touches : copie ces lignes dans le bloc binds { } de ~/.config/niri/config.kdl.")
-        } else if hyprland {
-            tr("Hyprland ne laisse pas une appli prendre des touches : copie ces lignes dans ~/.config/hypr/hyprland.conf.")
-        } else {
-            tr("Ce bureau ne prend pas les raccourcis de Wallora tout seul : associe ces commandes aux touches dans ses réglages.")
-        }));
-        if text.is_empty() {
-            return group;
+        let bindings = || config.bindings.iter().filter(|b| !b.accel.is_empty());
+        let lines = |line: fn(&Binding) -> Option<String>| bindings().filter_map(line).collect::<Vec<_>>().join("\n");
+        match Desktop::current() {
+            Some(Desktop::Niri) => {
+                group.set_description(Some(&tr("niri ne laisse pas une appli prendre des touches : copie ces lignes dans le bloc binds { } de ~/.config/niri/config.kdl.")));
+                Self::copy_lines(&group, lines(hotkeys::niri_line));
+            }
+            Some(Desktop::Sway) => {
+                group.set_description(Some(&tr("Sway : copie ces lignes dans ~/.config/sway/config puis recharge la configuration.")));
+                Self::copy_lines(&group, lines(hotkeys::sway_line));
+            }
+            Some(Desktop::Hyprland) => {
+                group.set_description(Some(&tr("Hyprland : copie le bloc qui correspond à ton fichier de configuration.")));
+                for (file, text) in [("hyprland.lua", lines(hotkeys::hyprland_lua)), ("hyprland.conf", lines(hotkeys::hyprland_line))] {
+                    if !text.is_empty() {
+                        group.add(&gtk::Label::builder().label(file).xalign(0.0).margin_top(8).build());
+                        Self::copy_lines(&group, text);
+                    }
+                }
+            }
+            desktop => {
+                let description = if desktop == Some(Desktop::Plasma) {
+                    tr("KDE Plasma : dans Configuration du système › Clavier › Raccourcis, ajoute chaque commande et associe les touches indiquées.")
+                } else {
+                    tr("Ce bureau ne prend pas les raccourcis de Wallora tout seul : associe ces commandes aux touches dans ses réglages.")
+                };
+                group.set_description(Some(&description));
+                for b in bindings() {
+                    if let Some(cmd) = hotkeys::command(b) {
+                        let title = format!("{} · {}", shown(&b.accel), b.action.label());
+                        group.add(&gtk::Label::builder().label(title).xalign(0.0).margin_top(8).build());
+                        Self::copy_lines(&group, cmd);
+                    }
+                }
+            }
         }
-        let lines = text.join("\n");
+        group
+    }
+
+    fn copy_lines(group: &adw::PreferencesGroup, lines: String) {
+        if lines.is_empty() { return }
         let label = gtk::Label::builder().label(&lines).selectable(true).wrap(true).xalign(0.0).css_classes(["monospace", "caption"]).margin_top(6).build();
         let copy = gtk::Button::builder().label(tr("Copier")).halign(gtk::Align::Start).margin_top(6).build();
         copy.connect_clicked(move |b| b.clipboard().set_text(&lines));
@@ -349,7 +370,6 @@ impl Page {
         column.append(&label);
         column.append(&copy);
         group.add(&column);
-        group
     }
 
     fn set_keys(self: &Rc<Self>, action: Action, screen: Option<&str>, accel: String) {

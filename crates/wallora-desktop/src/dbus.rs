@@ -12,7 +12,7 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-fn open(address: &str) -> Option<DBusConnection> {
+pub(crate) fn open(address: &str) -> Option<DBusConnection> {
     let flags = DBusConnectionFlags::AUTHENTICATION_CLIENT | DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
     DBusConnection::for_address_sync(address, flags, None, Cancellable::NONE).ok()
 }
