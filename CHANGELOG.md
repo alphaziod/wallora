@@ -4,6 +4,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.20a] - 2026-12-16
+
 ### Added
 - On KDE Plasma 6, Hyprland and Sway, Wallora can pause a covered screen and switch wallpapers when the foreground app changes. Shortcuts offers commands for Plasma and configuration lines for Sway and both Hyprland formats.
 - On desktops without a systemd user manager, Wallora restarts a crashed wallpaper after three seconds, up to ten starts in four minutes. Playback and rotation also work when the session has no runtime directory.

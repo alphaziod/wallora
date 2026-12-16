@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// This version of Wallora, as its release is tagged (`v0.13a`).
-pub const VERSION: &str = "0.16a";
+pub const VERSION: &str = "0.20a";
 /// The five latest releases: enough to find a newer one, and a small answer.
 const API: &str = "https://api.github.com/repos/alphaziod/wallora/releases?per_page=5";
 /// The file a release must carry.
@@ -307,6 +307,8 @@ mod tests {
     fn versions_compare_as_numbers_then_letters() {
         assert!(is_newer("v0.11a", "0.01a"));
         assert!(is_newer("v0.12a", "0.11a"));
+        assert!(is_newer("v0.20a", "0.16a"));
+        assert!(!is_newer("v0.2a", "0.16a"), "0.2a reads as 0.02a: the release after 0.16a is 0.20a");
         assert!(is_newer("v1.0", "0.11a"));
         assert!(is_newer("v0.11b", "0.11a"));
         assert!(!is_newer("v0.11a", "0.11a"));

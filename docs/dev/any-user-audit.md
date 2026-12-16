@@ -7,7 +7,7 @@ machine it was written on and could behave differently for **another user on ano
 Nothing here was changed in the code. Part B of the same task (the "Required programs" group in
 Settings) is separate.
 
-## Follow-up for 0.17a — 0fbd747
+## Follow-up for 0.20a — 0fbd747
 
 The findings below describe the original snapshot. A1, A2, A3 and A13 are resolved in the launcher.
 
@@ -20,7 +20,7 @@ The findings below describe the original snapshot. A1, A2, A3 and A13 are resolv
 
 The existing XDG login entry runs `--apply` in both modes. Actual login on a non-systemd distribution remains to be verified.
 
-## GNOME and GameMode follow-up for 0.17a — dd12b20
+## GNOME and GameMode follow-up for 0.20a — dd12b20
 
 | Finding | Current behaviour and evidence |
 | --- | --- |
@@ -31,7 +31,7 @@ The existing XDG login entry runs `--apply` in both modes. Actual login on a non
 
 The tests use stand-ins for GNOME Shell, Mutter and GameMode. A real login and the packaged application still need verification.
 
-## Status of A4–A31 for 0.17a
+## Status of A4–A31 for 0.20a
 
 Checked against the code after `3c9b13f`. **Fixed** means the "Another user" case no longer
 happens; **partial** that the user is told but the feature still drops; **open** is left on

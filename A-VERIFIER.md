@@ -123,7 +123,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟢 | `crates/wallora-render/src/assets.rs` | `open_scene` validait le nom du paquet avec `is_contained` puis ouvrait `Package::open(wallpaper.join(&pkg))` sans `safe_join` : un lien `scene.pkg` pointant hors du dossier était ouvert. | Réglé (`d45bdd2`) : le paquet passe par `safe_join`, sinon le dossier est lu comme un fond extrait. Deux tests, dont un qui échoue sans le garde.
 | 🟡 | `crates/wallora-render` | Budgets cumulés : les plafonds étaient individuels (512 Mio par texture décodée, 512 + 256 Mio de script par isolate), rien ne bornait le cumul. Mesuré sur les 93 fonds du corpus (lecteur hors écran, 2026-12-09) : RAM moyenne 203 Mio, maximum 1 122 Mio ; VRAM maximum 2 673 Mio. | Plafonds de 4 Gio par fond, RAM et VRAM, texture refusée au-delà (`4e5ace3`). La mémoire des décodeurs vidéo n'est pas comptée. |
 
-## Revue des chantiers 0.17a (2026-12-16)
+## Revue des chantiers 0.20a (2026-12-16)
 | État | Où | Problème | Piste / solution |
 |---|---|---|---|
 | 🟢 | `crates/wallora-render/src/assets.rs` | Fonds vidéo muets (signalé par Saya) : la scène virtuelle d'un fond vidéo n'avait pas d'objet son, la piste audio du MP4 n'était jamais jouée. | Réglé (`f31be54`) : l'objet unique porte le fichier vidéo comme son (en boucle) quand ffprobe y voit une piste ; interrupteur « Son du fond » dans l'appli. Test `tests/video.rs`. À écouter en vraie session. |
