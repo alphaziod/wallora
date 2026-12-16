@@ -27,7 +27,7 @@ Liste vivante : chaque problème étrange ou chaque différence entre systèmes 
 | 🟢 | KWin 6.8.4 | Les deux surfaces de fond sont des fenêtres normales pour KWin. Le lecteur se mettait en pause sur les deux écrans vides. | Reproduit puis corrigé dans `dce4518`. Test du script et essai sur deux sorties virtuelles, seul l’écran couvert se met en pause. |
 | 🟡 | KDE Plasma 6, Hyprland, Sway | Les essais du 16 décembre ont utilisé des sorties virtuelles et une fenêtre GTK de test. | Vérifier sur deux écrans physiques avec panneaux, échelles différentes, raccourcis et rotation. Sous Hyprland, la fenêtre de tête est déduite du focus et de son historique. Vérifier les fenêtres flottantes sans focus. |
 | 🟡 | Openbox / X11 pur | Fenêtre « bureau » X11 : dépend du gestionnaire de fenêtres et du compositeur (picom). | Tester Openbox + picom, Xfce, i3. |
-| 🟡 | Tous | Écran branché/débranché pendant que le fond tourne : les fenêtres ne sont créées qu'au démarrage. | Suivre les changements d'écrans. |
+| 🟢 | Tous | Écrans ajoutés, retirés, déplacés, redimensionnés ou tournés en cours de lecture. | Corrigé (`e169fcf`, 2026-12-16). Xvfb et RandR 1.5, Sway headless en pause et faux Mutter sur bus privé. Fond et cadrage contrôlés par les pixels, même lecteur au retour de la dernière sortie. GNOME Shell réel et branchement physique restent à confirmer après accord. |
 
 ## Pause et détection
 | État | Où | Problème | Piste / solution |
