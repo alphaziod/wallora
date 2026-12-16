@@ -172,8 +172,13 @@ impl Assets {
         if let Some(p) = project.as_ref().filter(|p| p.kind.eq_ignore_ascii_case("video") && !p.file.is_empty())
             && let Some(file) = paths::safe_join(&dir, &p.file)
         {
+            let sound = wallora_scene::sound::video_has_sound(&file);
             let st = crate::video::Stream::open(file).map_err(std::io::Error::other)?;
-            return Ok(Self::video(&dir, &p.file, st.size(), shared));
+            let mut assets = Self::video(&dir, &p.file, st.size(), shared);
+            if sound {
+                assets.with_sound(&p.file);
+            }
+            return Ok(assets);
         }
         // Scenes are usually scene.json in scene.pkg; older ones name theirs (gifscene.json).
         let scene = project.as_ref().map(|p| p.file.as_str()).filter(|f| f.ends_with(".json")).unwrap_or("scene.json");
@@ -186,6 +191,18 @@ impl Assets {
         let dir = dir.into();
         let path = dir.join(file);
         Self::surface(dir, format!("{VIDEO_FILE}{}", path.display()), size, shared)
+    }
+
+    /// The video's own sound track, played as the sound of its one layer (`sound` of the
+    /// object, relative to the folder): the same volume, mute and pause as a scene's sounds.
+    fn with_sound(&mut self, file: &str) {
+        let Some(bytes) = self.virtual_files.get("scene.json") else { return };
+        let Ok(mut scene) = serde_json::from_slice::<serde_json::Value>(bytes) else { return };
+        if let Some(object) = scene.pointer_mut("/objects/0").and_then(serde_json::Value::as_object_mut) {
+            object.insert("sound".into(), serde_json::json!([file]));
+            object.insert("playbackmode".into(), "loop".into());
+        }
+        self.virtual_files.insert("scene.json".into(), scene.to_string().into_bytes());
     }
 
     fn surface(dir: PathBuf, texture: String, size: (u32, u32), shared: Option<PathBuf>) -> Self {

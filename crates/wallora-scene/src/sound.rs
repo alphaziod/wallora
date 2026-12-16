@@ -44,7 +44,32 @@ pub const SOUND_KEY: &str = "wallora.sound";
 /// Whether the wallpaper in `dir` plays a sound: its scene (in the folder, else in
 /// `scene.pkg`) has an object with a `sound`.
 pub fn has_sounds(dir: &Path) -> bool {
+    if let Some(file) = video_file(dir) {
+        return video_has_sound(&file);
+    }
     scene_in(dir).is_some_and(|scene| !sounds(&scene, &UserValues::new()).is_empty())
+}
+
+/// The video of a video wallpaper (`project.json` of type video): its file, inside the folder.
+pub fn video_file(dir: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(wallora_formats::paths::safe_join(dir, "project.json")?).ok()?;
+    let project: crate::Project = crate::from_slice(&bytes).ok()?;
+    if !project.kind.eq_ignore_ascii_case("video") || project.file.is_empty() {
+        return None;
+    }
+    wallora_formats::paths::safe_join(dir, &project.file)
+}
+
+/// Whether a video file carries a sound track (`ffprobe`; false without it). A video
+/// wallpaper's own sound is played like a scene's sound object: the video was shown silent.
+pub fn video_has_sound(file: &Path) -> bool {
+    std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.iter().any(u8::is_ascii_digit))
 }
 
 /// The scene of the wallpaper in `dir`: its `scene.json`, in the folder, else in `scene.pkg`.
