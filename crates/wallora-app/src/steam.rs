@@ -61,9 +61,15 @@ impl Failure {
     }
 }
 
-/// `wallora-steam`, installed next to this program.
+/// `wallora-steam`, installed next to this program, else on `PATH` (a package that puts the
+/// two programs in different folders).
 fn helper_path() -> PathBuf {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("wallora-steam"))).unwrap_or_else(|| PathBuf::from("wallora-steam"))
+    let next = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("wallora-steam")));
+    next.clone()
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("wallora-steam")).find(|p| p.is_file())))
+        .or(next)
+        .unwrap_or_else(|| PathBuf::from("wallora-steam"))
 }
 
 /// Where the user puts Valve's `libsteam_api.so`: its licence keeps it out of Wallora's own

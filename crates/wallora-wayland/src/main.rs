@@ -207,12 +207,15 @@ impl State {
         };
         let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).unwrap_or_else(|e| wallora_desktop::failure::give_up(wallora_desktop::failure::NO_GPU, &e)))));
         println!("screen added ({})", gpu.adapter_name);
+        if gpu.software && self.screens.is_empty() {
+            eprintln!("{} ({})", wallora_desktop::failure::SOFTWARE, gpu.adapter_name);
+        }
         // The screen shows the wallpaper the player was started with, until its setup says
         // otherwise.
         let Some(assets) = self.wallpapers.get(&self.started_key).map(|w| w.assets) else { return };
         let mut renderer = Renderer::new(gpu, Some(assets));
         renderer.enable_timing();
-        self.screens.push(Screen { stale: true, output, layer, viewport, surface, config: None, renderer, logical: (0, 0), folder: self.started_key.clone(), frame: Frame::CENTRED });
+        self.screens.push(Screen { stale: true, output, layer, viewport, surface, config: None, renderer, logical: (0, 0), folder: self.started_key.clone(), frame: Frame::CENTRED, still: Default::default() });
         // The new screen must be given the wallpaper of its setup.
         self.plan_dirty = true;
     }

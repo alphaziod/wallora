@@ -820,5 +820,8 @@
   "Impossible d’enregistrer ce choix.": "Could not save this choice.",
   "Annuler l’exclusion": "Undo exclusion",
   "Impossible de lancer {0} en arrière-plan ({1}).": "Could not start {0} in the background ({1}).",
-  "Trop de redémarrages en quatre minutes. Relance le fond pour réessayer.": "Too many restarts in four minutes. Apply the wallpaper again to retry."
+  "Trop de redémarrages en quatre minutes. Relance le fond pour réessayer.": "Too many restarts in four minutes. Apply the wallpaper again to retry.",
+  "Wallora ne peut pas démarrer : la variable HOME ne donne pas un dossier personnel (chemin absolu).": "Wallora cannot start: the HOME variable does not give a home folder (an absolute path).",
+  "Les fonds vidéo ont besoin de {0} : installe le paquet ffmpeg de ta distribution.": "Video wallpapers need {0}: install your distribution's ffmpeg package.",
+  "Le fond est dessiné par le processeur (aucun pilote graphique Vulkan ou OpenGL pour la carte) : il sera lent. Installe le pilote de ta carte, ou baisse la qualité dans Réglages.": "The wallpaper is drawn by the processor (no Vulkan or OpenGL driver for the graphics card): it will be slow. Install your card's driver, or lower the quality in Settings."
 }

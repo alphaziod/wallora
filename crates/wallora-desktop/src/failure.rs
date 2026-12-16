@@ -8,6 +8,9 @@
 pub const NO_GPU: &str = "wallora-failure: no-gpu";
 /// A Wayland compositor without `zwlr_layer_shell_v1`: a wallpaper surface cannot be made.
 pub const NO_LAYER_SHELL: &str = "wallora-failure: no-layer-shell";
+/// Not a failure: the only device is a software renderer (llvmpipe, lavapipe). The wallpaper
+/// plays, slowly; the app says why.
+pub const SOFTWARE: &str = "wallora-notice: software-renderer";
 /// The exit status of such a failure (`EX_CONFIG`): restarting would fail the same way.
 pub const EXIT: i32 = 78;
 

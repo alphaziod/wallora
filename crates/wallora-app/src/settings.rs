@@ -45,7 +45,8 @@ fn preset_rate(rate: u32) -> u32 {
 const ACTIONS: [(&str, &str); 3] = [("run", "Continuer"), ("pause", "Pause sur cet écran"), ("pauseall", "Pause sur tous les écrans")];
 
 pub fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    // A relative XDG_CONFIG_HOME is ignored, as the launcher and the player ignore it.
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("wallora/config.json"))
 }
 
@@ -183,10 +184,56 @@ pub fn renderer_env() -> Option<(&'static str, &'static str)> {
 /// Interface languages offered. French is the source language, English comes from `i18n/en.json`.
 pub const LANGUAGES: [(&str, &str); 2] = [("fr", "Français"), ("en", "English")];
 
-/// The language saved, else the system's (French when `LANG` starts with `fr`, English otherwise).
+/// The language saved, else the system's (`system_language`).
 pub fn language() -> &'static str {
     let saved = load().get("language").and_then(|v| v.as_str()).and_then(|l| LANGUAGES.iter().find(|(code, _)| *code == l)).map(|(code, _)| *code);
-    saved.unwrap_or_else(|| if std::env::var("LANG").unwrap_or_default().starts_with("fr") { "fr" } else { "en" })
+    saved.unwrap_or_else(|| system_language(|key| std::env::var(key).ok()))
+}
+
+/// The system's language as gettext finds it: `LC_ALL`, else `LC_MESSAGES`, else `LANG` names
+/// the locale; `LANGUAGE`, a list of preferences, comes first unless that locale is `C`.
+/// French when the first known language is French, English otherwise.
+fn system_language(env: impl Fn(&str) -> Option<String>) -> &'static str {
+    let set = |key: &str| env(key).filter(|v| !v.is_empty());
+    let locale = set("LC_ALL").or_else(|| set("LC_MESSAGES")).or_else(|| set("LANG")).unwrap_or_default();
+    let plain = locale.is_empty() || locale == "C" || locale == "POSIX" || locale.starts_with("C.");
+    let wanted = set("LANGUAGE").filter(|_| !plain).into_iter().flat_map(|l| l.split(':').map(str::to_owned).collect::<Vec<_>>()).chain([locale]);
+    for code in wanted {
+        if code.starts_with("fr") {
+            return "fr";
+        }
+        if code.starts_with("en") {
+            return "en";
+        }
+    }
+    "en"
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::system_language;
+
+    fn with(pairs: &[(&str, &str)]) -> &'static str {
+        let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        system_language(move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
+    }
+
+    #[test]
+    fn the_system_language_follows_gettext_order() {
+        assert_eq!(with(&[("LANG", "fr_FR.UTF-8")]), "fr");
+        assert_eq!(with(&[("LANG", "en_US.UTF-8")]), "en");
+        assert_eq!(with(&[]), "en");
+        // LC_ALL and LC_MESSAGES win over LANG.
+        assert_eq!(with(&[("LANG", "en_US.UTF-8"), ("LC_ALL", "fr_FR.UTF-8")]), "fr");
+        assert_eq!(with(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "fr_FR.UTF-8")]), "fr");
+        assert_eq!(with(&[("LANG", "fr_FR.UTF-8"), ("LC_ALL", "en_GB.UTF-8")]), "en");
+        // LANGUAGE comes first, its first known language wins.
+        assert_eq!(with(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "fr")]), "fr");
+        assert_eq!(with(&[("LANG", "fr_FR.UTF-8"), ("LANGUAGE", "de:en_US")]), "en");
+        assert_eq!(with(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "de")]), "en");
+        // Not with the C locale (gettext ignores LANGUAGE there).
+        assert_eq!(with(&[("LANG", "C.UTF-8"), ("LANGUAGE", "fr")]), "en");
+    }
 }
 
 /// « Langue » : saved as soon as it is chosen.

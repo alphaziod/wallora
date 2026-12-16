@@ -104,6 +104,8 @@ pub struct Gpu {
     /// submit per layer and pass cost 6 ms of CPU a frame on a wallpaper of 8 layers).
     batch: std::sync::Mutex<Vec<wgpu::CommandBuffer>>,
     pub adapter_name: String,
+    /// The device is the processor (llvmpipe, lavapipe…): no graphics driver for the card.
+    pub software: bool,
     pub max_texture: u32,
     /// Compiled materials, shared by every renderer on this device (one per screen): a
     /// shader is translated and compiled once, not once per screen.
@@ -277,7 +279,8 @@ impl Gpu {
             Some(pair) => pair,
             None => pollster::block_on(adapter.request_device(&desc)).map_err(|e| e.to_string())?,
         };
-        Ok(Self { adapter_name: adapter.get_info().name, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default(), yuv: Default::default(), batch: Default::default() })
+        let software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        Ok(Self { adapter_name: adapter.get_info().name, software, adapter, device, queue, max_texture: limits.max_texture_dimension_2d, materials: Default::default(), yuv: Default::default(), batch: Default::default() })
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {

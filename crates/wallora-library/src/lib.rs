@@ -188,9 +188,15 @@ pub fn wallora_workshop_dir() -> PathBuf {
 /// Every Steam library folder (from `libraryfolders.vdf`), the main one first.
 pub fn steam_libraries() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    for steam in [home().join(".local/share/Steam"), home().join(".steam/steam")] {
+    // The native Steam's two homes, `$XDG_DATA_HOME/Steam` when the data folder is elsewhere,
+    // and Flathub's Steam.
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|d| d.join("Steam"));
+    let flatpak = home().join(".var/app/com.valvesoftware.Steam/data/Steam");
+    for steam in [home().join(".local/share/Steam"), home().join(".steam/steam")].into_iter().chain(xdg).chain([flatpak]) {
         let vdf = steam.join("steamapps/libraryfolders.vdf");
-        let Ok(text) = std::fs::read_to_string(&vdf) else { continue };
+        // Read as bytes: one library path that is not UTF-8 must not hide every library.
+        let Ok(bytes) = std::fs::read(&vdf) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
         roots.push(steam.clone());
         for line in text.lines() {
             let mut parts = line.split('"').filter(|p| !p.trim().is_empty());

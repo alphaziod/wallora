@@ -174,7 +174,7 @@ pub fn steamcmd() -> Option<PathBuf> {
     // Debian and Ubuntu put it in /usr/games, which an application started from the desktop
     // does not always have in its PATH.
     own.filter(|p| p.is_file())
-        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("steamcmd")).find(|p| p.is_file())))
+        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).flat_map(|dir| [dir.join("steamcmd"), dir.join("steamcmd.sh")]).find(|p| p.is_file())))
         .or_else(|| Some(PathBuf::from("/usr/games/steamcmd")).filter(|p| p.is_file()))
 }
 

@@ -145,6 +145,12 @@ fn apply_label(target: Option<&str>) -> String {
 
 fn main() -> glib::ExitCode {
     wallora_desktop::gnome::settings_worker();
+    // Every folder Wallora keeps (settings, library, cache) is under the home folder: without
+    // an absolute one they would land in whatever folder the app was started from.
+    if !std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).is_absolute()) {
+        eprintln!("{}", tr("Wallora ne peut pas démarrer : la variable HOME ne donne pas un dossier personnel (chemin absolu)."));
+        return glib::ExitCode::FAILURE;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervise")) {
         return match launch::detached::supervise(std::env::args_os().skip(2)) {
             Ok(()) => glib::ExitCode::SUCCESS,

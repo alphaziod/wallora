@@ -561,6 +561,14 @@ fn write_last(path: &Path, dir: &Path) {
 }
 
 /// Whether a wallpaper folder is a scene (scenes need Wallpaper Engine's shaders).
+fn is_video(dir: &Path) -> bool {
+    std::fs::read(dir.join("project.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["type"].as_str().map(str::to_lowercase))
+        .is_some_and(|t| t == "video")
+}
+
 fn is_scene(dir: &Path) -> bool {
     std::fs::read(dir.join("project.json"))
         .ok()
@@ -609,7 +617,12 @@ fn apply_and(dir: &Path, lift_pause: bool) -> Result<String, String> {
     }
     let result = apply_logged(dir);
     match &result {
-        Ok(mode) => crate::journal::info(format!("playing {name} ({mode}); player log: {}", log_path().display())),
+        Ok(mode) => {
+            crate::journal::info(format!("playing {name} ({mode}); player log: {}", log_path().display()));
+            if std::fs::read_to_string(log_path()).is_ok_and(|log| log.contains(wallora_desktop::failure::SOFTWARE)) {
+                crate::journal::warn(tr("Le fond est dessiné par le processeur (aucun pilote graphique Vulkan ou OpenGL pour la carte) : il sera lent. Installe le pilote de ta carte, ou baisse la qualité dans Réglages."));
+            }
+        }
         Err(e) => crate::journal::error(format!("{name} did not start: {e}")),
     }
     result
@@ -630,6 +643,12 @@ fn apply_in(lock_dir: &Path, dir: &Path) -> Result<String, String> {
     let dir = dir.canonicalize().map_err(|e| trf("Fond introuvable ({0}) : {1}", &[&dir.display().to_string(), &e.to_string()]))?;
     let desktop = Desktop::detect()?;
     let assets = wallora_library::we_assets();
+    if is_video(&dir) {
+        let path = std::env::var_os("PATH");
+        if let Some(missing) = ["ffmpeg", "ffprobe"].into_iter().find(|p| !wallora_desktop::programs::in_path(path.as_deref(), p)) {
+            return Err(trf("Les fonds vidéo ont besoin de {0} : installe le paquet ffmpeg de ta distribution.", &[missing]));
+        }
+    }
     if assets.is_none() && is_scene(&dir) {
         return Err(tr("Dossier de Wallpaper Engine introuvable : installe Wallpaper Engine dans Steam (les scènes utilisent ses shaders)."));
     }

@@ -31,6 +31,39 @@ The existing XDG login entry runs `--apply` in both modes. Actual login on a non
 
 The tests use stand-ins for GNOME Shell, Mutter and GameMode. A real login and the packaged application still need verification.
 
+## Status of A4–A31 for 0.17a
+
+Checked against the code after `3c9b13f`. **Fixed** means the "Another user" case no longer
+happens; **partial** that the user is told but the feature still drops; **open** is left on
+purpose, with the reason.
+
+| Finding | Status | Where, or why it is left |
+| --- | --- | --- |
+| A4 | fixed | `wallora-app/src/main.rs` `main`: a `HOME` that is not absolute stops the app with one translated line. |
+| A5 | fixed | `wallora-wayland` gives up with `failure::NO_LAYER_SHELL` (exit 78, no restart); `launch.rs::start_failure` says it in the user's language. |
+| A6, A7 | fixed | `launch.rs::apply_in`: a video wallpaper without `ffmpeg` or `ffprobe` on `PATH` is refused with a translated message naming the program; both are listed in Settings → Required programs. |
+| A8 | partial | Listed in Required programs (`wallora-desktop/src/programs.rs`); at run time the spectrum stays flat with an English log line. |
+| A9–A11, A22 | fixed | See the GNOME follow-up above (GIO instead of `busctl`, `dbus-monitor`, `gsettings`). |
+| A12 | partial | Listed in Required programs; a text that needs a system font is still left out silently. |
+| A13 | fixed | See the follow-up above (`libc::kill` / pidfd). |
+| A14 | fixed | `wallora-library/src/steam.rs::steamcmd` also finds `steamcmd.sh` on `PATH`; `$XDG_DATA_HOME/steamcmd` was already read. |
+| A15 | — | Not a program the app runs. |
+| A16 | open | Adwaita's icons are still looked for under `/usr/share` (or the shell's root): the recoloured folders are cosmetic, the failure costs nothing but blue folders. |
+| A17 | open | GNOME and GTK read `~/.icons`; moving the theme is a behaviour change for every user, not a portability fix. |
+| A18 | open | A message would be repeated at every call of `shell_root()`; needs a once-per-run guard first. |
+| A19 | fixed | `wallora-library/src/lib.rs::steam_libraries` also reads `$XDG_DATA_HOME/Steam` and Flathub's `~/.var/app/com.valvesoftware.Steam/data/Steam`. |
+| A20 | open | The refusal is translated but does not list the folders tried. |
+| A21 | fixed | `steam_libraries` reads `libraryfolders.vdf` as bytes and decodes it lossily. |
+| A23 | fixed | `wallora-app/src/settings.rs::path` and `wallora-desktop/src/settings.rs::path` ignore a relative `XDG_CONFIG_HOME`, like the launcher. |
+| A24 | fixed | `wallora-app/src/settings.rs::system_language`: `LANGUAGE` (unless the locale is `C`), then `LC_ALL`, `LC_MESSAGES`, `LANG`, as gettext; unit-tested. |
+| A25 | open | Kept on purpose (libadwaita's palette); to be said in the user guide. |
+| A26 | fixed | The "no graphical desktop" refusal goes through `tr()`. |
+| A27 | open | Needs the player's X connection error recognised in its log; not small. |
+| A28 | fixed | `failure::NO_GPU`: the player exits once, the app says which driver package to install. |
+| A29 | open | Scaling the 4 GiB budget needs the adapter's memory, which wgpu does not report; measure first. |
+| A30 | fixed | `Gpu::software` (`DeviceType::Cpu`); the players print `failure::SOFTWARE` and the app writes a translated warning in its journal after the launch. |
+| A31 | — | No effect on the wallpaper; nothing to do. |
+
 ## How sure each finding is
 
 | Mark | Meaning |

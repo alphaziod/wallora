@@ -610,6 +610,9 @@ impl App {
             None
         });
         println!("{} on {}", self.wp.title, gpu.adapter_name);
+        if gpu.software {
+            eprintln!("{} ({})", wallora_desktop::failure::SOFTWARE, gpu.adapter_name);
+        }
         // More frames than the fastest screen shows are never seen (ULTRA follows it exactly).
         let hz = screens.iter().filter_map(|s| s.refresh_hz).reduce(f64::max).map(|hz| hz as f32)
             .or_else(|| el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0));
