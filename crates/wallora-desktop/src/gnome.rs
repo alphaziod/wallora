@@ -251,7 +251,8 @@ fn settings_command(root: &Path, bus: Option<&str>) -> Command {
         c.env("XDG_CONFIG_HOME", config);
     }
     if let Some(profile) = env("DCONF_PROFILE") {
-        if profile.starts_with('/') { c.env("DCONF_PROFILE", inside(&profile)); }
+        // A profile file the root does not hold would make dconf read another database.
+        if profile.starts_with('/') { if inside(&profile).is_file() { c.env("DCONF_PROFILE", inside(&profile)); } }
         else { c.env("DCONF_PROFILE", profile); }
     }
     if let Some(dir) = shell_path("GSETTINGS_SCHEMA_DIR") {

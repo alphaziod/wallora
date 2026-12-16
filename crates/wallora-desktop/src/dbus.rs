@@ -17,19 +17,20 @@ pub(crate) fn open(address: &str) -> Option<DBusConnection> {
     DBusConnection::for_address_sync(address, flags, None, Cancellable::NONE).ok()
 }
 
+/// One connection per bus and thread: the playback thread asks GNOME's bus and the
+/// session's (GameMode) in turn, and kept a single one, opened again at every switch.
 fn connection(address: &str) -> Option<DBusConnection> {
     thread_local! {
-        static LAST: RefCell<Option<(String, DBusConnection)>> = const { RefCell::new(None) };
+        static OPEN: RefCell<std::collections::HashMap<String, DBusConnection>> = RefCell::new(Default::default());
     }
-    LAST.with_borrow_mut(|last| {
-        if let Some((a, c)) = last
-            && a == address
+    OPEN.with_borrow_mut(|open_ones| {
+        if let Some(c) = open_ones.get(address)
             && !c.is_closed()
         {
             return Some(c.clone());
         }
         let c = open(address)?;
-        *last = Some((address.to_owned(), c.clone()));
+        open_ones.insert(address.to_owned(), c.clone());
         Some(c)
     })
 }
