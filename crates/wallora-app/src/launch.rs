@@ -829,6 +829,7 @@ mod tests {
         if std::env::var_os("WALLORA_TEST_DETACHED").is_none() {
             let root = std::env::temp_dir().join(format!("wallora-detached-{}", std::process::id()));
             fs::create_dir(&root).unwrap();
+            assert!(Command::new("/bin/mkfifo").arg(root.join("player-hold")).status().unwrap().success());
             let status = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "launch::tests::detached_players_handover_and_stop_with_no_service_manager", "--nocapture"])
                 .env_clear().env("WALLORA_TEST_DETACHED", "1").env("PATH", &root).env("HOME", &root)
@@ -841,10 +842,13 @@ mod tests {
         let root = home();
         assert!(root.starts_with(std::env::temp_dir()));
         let player = root.join("fake-player");
-        fs::write(&player, r#"#!/bin/sh
+        // Keep the fake player's executable stable after the ready marker: during exec,
+        // /proc/PID/environ can briefly be unreadable even though the child is still alive.
+        fs::write(&player, r#"#!/bin/bash
 [ "$DISPLAY" = ":test" ] || exit 3
+exec 3<> "${0%/*}/player-hold" || exit 4
 echo "$WALLORA_FRAME_TOKEN"
-exec /bin/sleep 30
+IFS= read -r -t 30 _ <&3
 "#).unwrap();
         fs::set_permissions(&player, fs::Permissions::from_mode(0o700)).unwrap();
         let launch = |name: &str, program: &Path| {
