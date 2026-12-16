@@ -17,7 +17,16 @@ well. One line per wallpaper, columns separated by tabs:
 | Note | What differs, the desktop, the graphics card. |
 
 The first entries are Wallora's test base (`tools/test-base.tsv`), checked automatically on
-2026-12-11: all 199 scenes are drawn without error.
+2026-12-11: all 199 scenes are drawn without error. The lines checked on 2026-12-16 come from
+`tools/preview-check.sh`, which draws each wallpaper and compares its preview with the drawing
+and with every picture of its package, at several crops. Their note says when the preview is not
+in the package at all (a composite, another moment of an animation): the score then says nothing
+about the drawing. For a video, the score compares the drawing with the video's own frame at the
+same moment, since its preview is often another moment of the clip.
+
+```
+tools/preview-check.sh --assets PATH_TO_WALLPAPER_ENGINE_ASSETS WALLPAPER_DIR... > out.tsv
+```
 
 ## Adding or fixing a line
 
