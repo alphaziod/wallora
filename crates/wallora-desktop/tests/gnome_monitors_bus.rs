@@ -124,6 +124,28 @@ fn inner_monitors_changed() {
     // Nothing changed since: nothing is read again.
     assert!(watcher.poll().is_none());
 
+    // No new winit window or resize event is needed to notice these changes.
+    let scaled = TWO_SCREENS.replace("1920,0,1.0,0,false", "1920,0,1.25,0,false");
+    let turned = scaled.replace("1.25,0,false", "1.25,1,false");
+    for snapshot in [&scaled, &turned, ONE_SCREEN] {
+        std::fs::write(&state, snapshot).unwrap();
+        mutter.send("@MonitorsChanged");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !watcher.changed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let diff = watcher.poll().expect("Mutter screen update");
+        if snapshot == ONE_SCREEN {
+            assert_eq!(diff.removed[0].connector, "HDMI-1");
+            assert_eq!(watcher.screens().len(), 1);
+        } else {
+            let after = &diff.changed[0].after;
+            assert_eq!(after.connector, "HDMI-1");
+            assert_eq!(after.scale, 1.25);
+            assert_eq!(after.native, if snapshot == scaled { (2560, 1440) } else { (1440, 2560) });
+        }
+    }
+
     // A signal from another connection is not mutter's: it is refused.
     let mut other = Fake::start(&[], "{}");
     let seen = source.version();

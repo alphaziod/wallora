@@ -13,6 +13,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - GNOME screen tracking, pointer effects, desktop settings and GameMode use the built-in D-Bus and GSettings clients. Wallora also supports session buses on abstract sockets.
 - One click on Update downloads the AppImage, checks its size and GitHub SHA-256, updates the desktop and any enabled login entries, then restarts Wallora. This also works for builds from source. Settings → Library → Updates lets you return to the previous version.
 
+### Fixed
+- Connecting, moving, rotating or resizing a display keeps its wallpaper and framing without restarting playback. New Wayland outputs also receive a picture while playback is paused.
+
 ## [0.16a] - 2026-12-14
 
 ### Added

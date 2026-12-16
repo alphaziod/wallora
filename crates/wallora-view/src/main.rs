@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use wallora_desktop::assign::Setups;
+use wallora_desktop::screens::{Screen, Watcher};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use wallora_render::{Assets, Cache, Gpu, Layers, Renderer, diagnostics::Cover};
 use wallora_report::{Frame as DiagnosticFrame, LiveReport, Reader, RenderTarget, ScreenInfo};
 use wallora_scene::{from_slice, framing::Frame, Project, Scene, UserValues};
@@ -77,7 +79,7 @@ impl Playing {
 struct Win {
     window: Arc<Window>,
     /// When to put the window at its screen's place again (after the window manager resized it).
-    place_again: Option<Instant>,
+    place_again: Option<(Instant, PhysicalPosition<i32>)>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer<'static>,
@@ -85,7 +87,7 @@ struct Win {
     native: Option<(u32, u32)>,
     /// The GNOME screen the window covers.
     gnome: Option<wallora_desktop::gnome::Screen>,
-    /// Its screen's connector (`--gnome`).
+    /// The connector named by Mutter or RandR.
     connector: Option<String>,
     /// The screen this window is on: what tells it from the windows of the other screens.
     key: ScreenKey,
@@ -103,9 +105,7 @@ struct Win {
     drawn_here: u32,
 }
 
-/// What tells a screen apart from the others: its connector under GNOME (the name the
-/// extension places the windows by), its position in the X server's coordinates elsewhere
-/// (the X11 screens have no connector).
+/// Keep a window across moves. Only fall back to position without a named output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScreenKey {
     /// The screen's connector (`DP-1`).
@@ -157,9 +157,6 @@ struct Live {
     settle: Duration,
     /// Wallpaper Engine's playback rules, per screen; None with --no-pause.
     playback: Option<wallora_desktop::Playback>,
-    /// The screens the playback rules were started with, by connector (GNOME with the
-    /// extension): they index `playback`, and it is started again when they change.
-    playback_screens: Vec<String>,
     paused_since: Option<Instant>,
     /// Frames drawn since the start.
     drawn: u64,
@@ -184,8 +181,7 @@ struct Live {
     watcher: Option<wallora_desktop::screens::Watcher>,
     /// The instance the surfaces are made of (the windows created later need it).
     instance: &'static wgpu::Instance,
-    /// The moment the screens are looked at again: the compositor may say a screen
-    /// appeared before the reader knows it (winit learns of the new output later).
+    /// Try again after a temporary window creation failure.
     retry: Option<Instant>,
     /// The wallpapers whose whole scene was saved for the framing window by this player.
     scenes_saved: std::collections::HashSet<PathBuf>,
@@ -346,31 +342,57 @@ fn outside_point(scene: (u32, u32), window: (u32, u32), frame: Frame, mode: wall
     Cover::placed(scene, window, frame, mode).unproject(p)
 }
 
-/// The connector each monitor's window is named after, in the monitors' order. The extension
-/// places a window by its connector, so an output winit cannot name takes the screen no named
-/// monitor claimed: without a connector it had no window at all, and that screen kept GNOME's
-/// own picture for the whole session.
-fn connectors_for(monitors: &[Option<String>], screens: &[wallora_desktop::gnome::Screen]) -> Vec<Option<String>> {
-    let mut taken = vec![false; screens.len()];
-    // A monitor winit can name keeps its own name: mutter resolves it, and pairing it with
-    // another screen would put the wallpaper on the wrong one.
-    let mut out: Vec<Option<String>> = monitors
+fn x11_input(wins: &[Win]) -> Option<wallora_desktop::x11_input::X11Input> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let ids: Vec<u32> = wins
         .iter()
-        .map(|name| match screens.iter().position(|s| Some(s.connector.as_str()) == name.as_deref()) {
-            Some(i) => {
-                taken[i] = true;
-                Some(screens[i].connector.clone())
-            }
-            None => name.clone(),
+        .filter_map(|w| match w.window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+            RawWindowHandle::Xcb(h) => Some(h.window.get()),
+            _ => None,
         })
         .collect();
-    // An output winit cannot name takes a screen no named monitor claimed, in order: without a
-    // connector it had no window at all, and that screen kept GNOME's own picture.
-    let mut free = screens.iter().enumerate().filter(|(i, _)| !taken[*i]).map(|(_, s)| s.connector.clone());
-    for slot in out.iter_mut().filter(|s| s.is_none()) {
-        *slot = free.next();
+    let input = wallora_desktop::x11_input::X11Input::start(&ids);
+    println!("{}", if input.is_some() { "cursor: clicks go through to the desktop, the pointer is read from the X server" } else { "cursor: no SHAPE extension, the wallpaper windows keep the clicks" });
+    input
+}
+
+fn geometry(s: &Screen) -> wallora_desktop::gnome::Screen {
+    wallora_desktop::gnome::Screen {
+        connector: s.connector.clone(), native: s.native, logical: s.logical, scale: s.scale,
+        transform: s.transform, primary: s.primary, refresh_hz: s.refresh_hz,
     }
-    out
+}
+
+fn x11_rect(s: &Screen) -> wallora_desktop::Rect {
+    let [x, y, w, h] = s.logical;
+    wallora_desktop::Rect { x: x as i32, y: y as i32, w: w as u32, h: h as u32 }
+}
+
+/// The watcher's snapshot is authoritative even while winit still lists the old outputs.
+/// The extension places a plain, inactive window by connector and stretches its texture
+/// over the screen. A fullscreen window would interfere with minimisation in Mutter.
+fn desktop_window(title: &str, gnome: bool, s: &Screen) -> (ScreenKey, winit::window::WindowAttributes) {
+    let base = Window::default_attributes().with_decorations(false);
+    let attrs = if gnome {
+        base.with_title(format!("@wallora@{}", s.connector)).with_active(false).with_inner_size(LogicalSize::new(s.logical[2], s.logical[3]))
+    } else {
+        let r = x11_rect(s);
+        let attrs = base.with_title(title).with_resizable(false).with_position(PhysicalPosition::new(r.x, r.y)).with_inner_size(PhysicalSize::new(r.w, r.h));
+        #[cfg(target_os = "linux")]
+        use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+        #[cfg(target_os = "linux")]
+        let attrs = attrs.with_x11_window_type(vec![WindowType::Desktop]);
+        attrs
+    };
+    (ScreenKey::Connector(s.connector.clone()), attrs)
+}
+
+impl Win {
+    fn portrait(&self) -> bool {
+        let (w, h) = self.gnome.as_ref().map(|s| s.native).unwrap_or((self.config.width, self.config.height));
+        h > w
+    }
 }
 
 /// A window and what draws into it: its surface, its renderer and the size it is drawn at.
@@ -402,7 +424,7 @@ fn make_win(
     println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
     let mut renderer = Renderer::new(gpu, Some(assets));
     renderer.enable_timing();
-    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, framed_portrait: false, stale: false, drawn_here: 0 })
+    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, framed_portrait: false, stale: true, drawn_here: 0 })
 }
 
 /// A window for a screen that appeared: the window itself, its surface and what draws
@@ -443,6 +465,7 @@ struct App {
     opened: HashMap<PathBuf, &'static Assets>,
     /// The folders that could not be loaded: the player says it once for each of them.
     failed: BTreeSet<PathBuf>,
+    requested_fps: f32,
     max_fps: f32,
     /// The fastest screen's refresh rate: the rate a cursor effect is drawn at while the
     /// cursor moves (the cursor itself moves at it; at the wallpaper's own rate the effect
@@ -462,61 +485,28 @@ struct App {
 }
 
 impl App {
-    /// The windows the screens need, and the screen each one is for.
-    fn window_attributes(&self, el: &ActiveEventLoop, screens: &[wallora_desktop::gnome::Screen]) -> Vec<(ScreenKey, winit::window::WindowAttributes)> {
-        let base = Window::default_attributes().with_title(format!("Wallora — {}", self.wp.title));
+    fn window_attributes(&self, el: &ActiveEventLoop, screens: &[Screen]) -> Vec<(ScreenKey, winit::window::WindowAttributes)> {
+        let title = format!("Wallora — {}", self.wp.title);
         if !self.desktop {
-            return vec![(ScreenKey::Position(0, 0), base.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0)))];
+            return vec![(ScreenKey::Position(0, 0), Window::default_attributes().with_title(title).with_inner_size(LogicalSize::new(1280.0, 720.0)))];
         }
-        if self.gnome_ext {
-            // One window per screen; the extension keeps them minimized and shows their content
-            // as the background, stretched over the whole screen. A plain window is clamped to
-            // the work area (GNOME's panel takes 32 logical pixels: 2560×1400 real pixels on a
-            // 2560×1440 screen), so the picture is cut with the screen's proportions, not the
-            // window's (see `present` in `redraw`). The size comes from GNOME itself (winit's
-            // monitor sizes are wrong under GNOME).
-            let monitors: Vec<_> = el.available_monitors().collect();
-            let names: Vec<Option<String>> = monitors.iter().map(|m| m.name()).collect();
-            return monitors
-                .iter()
-                .zip(connectors_for(&names, screens))
-                .filter_map(|(m, connector)| {
-                    let Some(connector) = connector else {
-                        eprintln!("a screen winit cannot name and GNOME does not list: no wallpaper window for it");
-                        return None;
-                    };
-                    let size = screens
-                        .iter()
-                        .find(|s| s.connector == connector)
-                        .map(|s| winit::dpi::LogicalSize::new(s.logical[2], s.logical[3]))
-                        .unwrap_or_else(|| m.size().to_logical::<f64>(m.scale_factor()));
-                    // This window provides a background texture, so it must not compete with fullscreen apps.
-                    //
-                    // Not fullscreen: the extension sizes the window on its screen and minimises it,
-                    // and mutter mishandles a minimised fullscreen window — it fails an assertion
-                    // (`meta_window_set_stack_position_no_sync`) and the window can stay in front of
-                    // the whole desktop. A plain window at the screen's size is minimised cleanly.
-                    Some((
-                        ScreenKey::Connector(connector.clone()),
-                        base.clone()
-                            .with_title(format!("@wallora@{connector}"))
-                            .with_decorations(false)
-                            .with_inner_size(size)
-                            .with_active(false),
-                    ))
-                })
-                .collect();
+        if !screens.is_empty() {
+            return screens.iter().map(|s| desktop_window(&title, self.gnome_ext, s)).collect();
         }
-        #[cfg(target_os = "linux")]
-        use winit::platform::x11::{WindowAttributesExtX11, WindowType};
-        el.available_monitors()
-            .map(|m| {
-                let a = base.clone().with_decorations(false).with_resizable(false).with_position(m.position()).with_inner_size(m.size());
-                #[cfg(target_os = "linux")]
-                let a = a.with_x11_window_type(vec![WindowType::Desktop]);
-                (ScreenKey::Position(m.position().x, m.position().y), a)
-            })
-            .collect()
+        // Startup without a readable Mutter or RandR snapshot. Under GNOME only a
+        // named monitor can be placed by the extension.
+        el.available_monitors().filter_map(|m| {
+            let name = m.name().unwrap_or_default();
+            if self.gnome_ext && name.is_empty() {
+                return None;
+            }
+            let pos = m.position();
+            let scale = if self.gnome_ext { m.scale_factor() } else { 1.0 };
+            let size = m.size().to_logical::<f64>(scale);
+            let screen = Screen::new(name, [pos.x.into(), pos.y.into(), size.width, size.height], m.size().into(), scale, 0, false, None);
+            let (key, attrs) = desktop_window(&title, self.gnome_ext, &screen);
+            Some((if screen.connector.is_empty() { ScreenKey::Position(pos.x, pos.y) } else { key }, attrs))
+        }).collect()
     }
 
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
@@ -524,18 +514,26 @@ impl App {
             gnome_cursor(el);
         }
         let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())))));
-        // One snapshot of GNOME's screens for the windows and for their true pixel sizes.
-        let gnome_screens: Vec<wallora_desktop::gnome::Screen> = if self.gnome_ext {
-            wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default()
+        // The screens of the desktop, and the watcher of their changes: mutter's signal
+        // under GNOME, RandR's notifications under X11. Without them the screens are read
+        // again when a window is resized, as before.
+        let watcher = if self.gnome_ext {
+            wallora_desktop::gnome::bus().and_then(|b| Watcher::gnome(&b))
+        } else if self.desktop {
+            Watcher::x11(None)
         } else {
-            Vec::new()
+            None
         };
+        let screens = watcher.as_ref().map(Watcher::screens).unwrap_or_default();
         let mut made = Vec::new();
         // On an X11 desktop the windows stay hidden until they have an image (see `hidden`).
         let hide = self.desktop && !self.gnome_ext;
-        for (key, attrs) in self.window_attributes(el, &gnome_screens) {
+        for (key, attrs) in self.window_attributes(el, screens) {
             let attrs = if hide { attrs.with_visible(false) } else { attrs };
-            let connector = attrs.title.strip_prefix("@wallora@").map(str::to_string);
+            let connector = match &key {
+                ScreenKey::Connector(c) => Some(c.clone()),
+                ScreenKey::Position(_, _) => None,
+            };
             let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
             if self.gnome_ext {
                 window.set_cursor_hittest(false).map_err(|e| format!("cannot make GNOME wallpaper ignore pointer input: {e}"))?;
@@ -573,7 +571,7 @@ impl App {
         // screens the windows were created from, so each one has its screen.
         if self.gnome_ext {
             for w in wins.iter_mut() {
-                w.gnome = gnome_screens.iter().find(|s| w.connector.as_deref() == Some(s.connector.as_str())).cloned();
+                w.gnome = screens.iter().find(|s| w.connector.as_deref() == Some(s.connector.as_str())).map(geometry);
             }
         }
         // Under Wayland a background window never learns where the pointer is elsewhere — these
@@ -597,18 +595,7 @@ impl App {
         // keeps them from the desktop below: Openbox's menu no longer opened on a right click.
         // The windows let every click through and the pointer is read from the X server.
         let x11_input = if self.desktop && !self.gnome_ext && wallora_desktop::session::display_server() == Some("X11") {
-            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let ids: Vec<u32> = wins
-                .iter()
-                .filter_map(|w| match w.window.window_handle().ok()?.as_raw() {
-                    RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
-                    RawWindowHandle::Xcb(h) => Some(h.window.get()),
-                    _ => None,
-                })
-                .collect();
-            let input = wallora_desktop::x11_input::X11Input::start(&ids);
-            println!("{}", if input.is_some() { "cursor: clicks go through to the desktop, the pointer is read from the X server" } else { "cursor: no SHAPE extension, the wallpaper windows keep the clicks" });
-            input
+            x11_input(&wins)
         } else {
             None
         };
@@ -619,7 +606,8 @@ impl App {
         });
         println!("{} on {}", self.wp.title, gpu.adapter_name);
         // More frames than the fastest screen shows are never seen (ULTRA follows it exactly).
-        let hz = el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0);
+        let hz = screens.iter().filter_map(|s| s.refresh_hz).reduce(f64::max).map(|hz| hz as f32)
+            .or_else(|| el.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max().map(|m| m as f32 / 1000.0));
         self.screen_hz = hz;
         let rate = wallora_desktop::settings::frame_rate(self.max_fps, hz);
         if rate < self.max_fps {
@@ -635,7 +623,11 @@ impl App {
         });
         let connectors: Vec<String> = if self.gnome_ext { wins.iter().filter_map(|w| w.connector.clone()).collect() } else { Vec::new() };
         let now = Instant::now();
-        let mut screens: Vec<_> = wins.iter().filter_map(|win| win.gnome.as_ref().map(ScreenInfo::from_gnome)).collect();
+        let mut screens: Vec<_> = if screens.is_empty() || wins.iter().any(|w| w.gnome.is_some()) {
+            wins.iter().filter_map(|win| win.gnome.as_ref().map(ScreenInfo::from_gnome)).collect()
+        } else {
+            screens.iter().map(|s| ScreenInfo::from_gnome(&geometry(s))).collect()
+        };
         if screens.is_empty() {
             screens = wallora_report::attached_screens();
         }
@@ -649,16 +641,6 @@ impl App {
                 }
             }).collect();
         }
-        // The screens of the desktop, and the watcher of their changes: mutter's signal
-        // under GNOME, RandR's notifications under X11. Without them the screens are read
-        // again when a window is resized, as before.
-        let watcher = if self.gnome_ext {
-            wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::screens::Watcher::gnome(&b))
-        } else if self.desktop {
-            wallora_desktop::screens::Watcher::x11(None)
-        } else {
-            None
-        };
         Ok(Live {
             wins,
             screens,
@@ -683,8 +665,7 @@ impl App {
             hidden: hide,
             shown_at: None,
             settle: if hide && wallora_desktop::x11_input::compositing() { Duration::from_millis(600) } else { Duration::ZERO },
-            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors.clone())),
-            playback_screens: connectors,
+            playback: self.pause_for_games.then(|| wallora_desktop::Playback::start(self.settings.clone(), if self.desktop && !self.gnome_ext { rects } else { Vec::new() }, connectors)),
             paused_since: None,
             drawn: 0,
             picture_set: false,
@@ -709,8 +690,6 @@ impl App {
         }
         let diff = self.live.as_mut().and_then(|l| l.watcher.as_mut()).and_then(|w| w.poll());
         let Some(l) = self.live.as_ref() else { return };
-        // The compositor may say a screen appeared before the reader knows it (winit
-        // learns of the new output a little later): the screens are looked at again then.
         let retry = l.retry.is_some_and(|at| Instant::now() >= at);
         if diff.is_none() && !retry {
             return;
@@ -718,90 +697,78 @@ impl App {
         for line in diff.iter().flat_map(|d| d.lines()) {
             println!("screen: {line}");
         }
-        // GNOME's own list of the screens, read again: the windows follow it.
-        let screens = if self.gnome_ext {
-            wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let wanted = self.window_attributes(el, &screens);
-        let gnome_ext = self.gnome_ext;
-        let assets = self.wp.assets;
         let Some(l) = self.live.as_mut() else { return };
-        let (instance, gpu) = (l.instance, l.gpu);
-        // The windows of the screens that are still there keep their place.
-        let watched: Vec<wallora_desktop::screens::Screen> = l.watcher.as_ref().map(|w| w.screens().to_vec()).unwrap_or_default();
-        let mut wins: Vec<Option<Win>> = l.wins.drain(..).map(Some).collect();
-        let mut taken = vec![false; wins.len()];
-        let mut kept: Vec<Win> = Vec::new();
-        for (key, attrs) in wanted {
-            match wins.iter().enumerate().find(|(i, w)| !taken[*i] && w.as_ref().is_some_and(|w| w.key == key)) {
-                Some((i, _)) => {
-                    taken[i] = true;
-                    if let Some(mut w) = wins[i].take() {
-                        // On an X server the window is the screen's by its place: a screen turned
-                        // or given another mode keeps that place, and its window must take the
-                        // new size (it stayed 1080×1920 on a screen turned to 1920×1080). The
-                        // `Resized` that follows reconfigures the surface and the render size.
-                        // The size is the watcher's (read from RandR when the change came):
-                        // winit keeps the old one for a while.
-                        let watched = match &key {
-                            ScreenKey::Position(x, y) => watched.iter().find(|s| s.logical[0] as i32 == *x && s.logical[1] as i32 == *y).map(|s| s.native),
-                            ScreenKey::Connector(_) => None,
-                        };
-                        let wanted = watched.or_else(|| attrs.inner_size.map(|size| size.to_physical::<u32>(w.window.scale_factor()).into()));
-                        if !gnome_ext && let Some((ww, wh)) = wanted {
-                            let now = w.window.inner_size();
-                            if (now.width, now.height) != (ww, wh) {
-                                println!("screen resized: window {}×{} → {ww}×{wh}", now.width, now.height);
-                                if let ScreenKey::Position(x, y) = key {
-                                    w.window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
-                                }
-                                let _ = w.window.request_inner_size(winit::dpi::PhysicalSize::new(ww, wh));
-                                // The window manager may move a window it resizes (Openbox put it
-                                // 10 px low): its place is asked again once it has its size.
-                                w.place_again = Some(Instant::now() + Duration::from_millis(300));
-                            }
-                        }
-                        kept.push(w);
+        let Some(watcher) = &l.watcher else { return };
+        let screens = watcher.screens();
+        let title = format!("Wallora — {}", self.wp.title);
+        let mut rects = Vec::new();
+        let mut kept = Vec::new();
+        let mut failed = false;
+        let xwayland = (!self.gnome_ext && std::env::var_os("WALLORA_X11_SIZE").is_none())
+            .then(wallora_desktop::gnome::bus).flatten().and_then(|b| wallora_desktop::gnome::screens(&b));
+        for screen in screens {
+            let (key, attrs) = desktop_window(&title, self.gnome_ext, screen);
+            let mut w = if let Some(i) = l.wins.iter().position(|w| w.key == key) {
+                l.wins.swap_remove(i)
+            } else {
+                match new_window(el, attrs, l.instance, l.gpu, self.wp.assets, self.gnome_ext, key) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("no window for the screen: {e}");
+                        failed = true;
+                        continue;
                     }
                 }
-                None => {
-                    // A screen that appeared: it gets its window.
-                    match new_window(el, attrs, instance, gpu, assets, gnome_ext, key.clone()) {
-                        Ok(mut win) => {
-                            if let ScreenKey::Connector(connector) = &key {
-                                win.gnome = screens.iter().find(|s| &s.connector == connector).cloned();
-                            }
-                            kept.push(win);
-                        }
-                        Err(e) => eprintln!("no window for the screen: {e}"),
-                    }
+            };
+            if self.gnome_ext {
+                // A scale or rotation change need not resize the clamped window.
+                let next = geometry(screen);
+                if w.gnome.as_ref() != Some(&next) {
+                    let _ = w.window.request_inner_size(LogicalSize::new(next.logical[2], next.logical[3]));
+                    w.gnome = Some(next);
+                    w.stale = true;
                 }
+            } else {
+                let r = x11_rect(screen);
+                let pos = PhysicalPosition::new(r.x, r.y);
+                let size = PhysicalSize::new(r.w, r.h);
+                if w.window.outer_position().ok() != Some(pos) || w.window.inner_size() != size {
+                    w.window.set_outer_position(pos);
+                    let _ = w.window.request_inner_size(size);
+                    // Openbox may move a window when it resizes it.
+                    w.place_again = Some((Instant::now() + Duration::from_millis(300), pos));
+                }
+                if let Some(list) = &xwayland {
+                    (w.gnome, w.native) = x11_binding(list, (r.x, r.y), (r.w, r.h));
+                }
+                w.stale = true;
+                rects.push(r);
             }
+            kept.push(w);
         }
-        // The windows of the screens that went away are closed.
+        // Drop only windows whose connectors disappeared. Index playback and pointer
+        // input by the windows actually created, including after a partial failure.
         l.wins = kept;
-        // Screens came or went: GNOME's still must show the screens there are now.
+        // A stationary pointer can now be over another output.
+        l.x11_last = Default::default();
+        l.pointer_last = Default::default();
+        l.cursor = None;
+        l.retry = failed.then(|| Instant::now() + Duration::from_millis(500));
+        if !self.gnome_ext && wallora_desktop::session::display_server() == Some("X11") {
+            l.x11_input = x11_input(&l.wins);
+        }
+        if l.playback.is_some() {
+            let connectors = if self.gnome_ext { l.wins.iter().filter_map(|w| w.connector.clone()).collect() } else { Vec::new() };
+            l.playback = Some(wallora_desktop::Playback::start(self.settings.clone(), rects, connectors));
+        }
+        l.screens = if let Some(list) = xwayland {
+            list.iter().map(ScreenInfo::from_gnome).collect()
+        } else {
+            screens.iter().map(|s| ScreenInfo::from_gnome(&geometry(s))).collect()
+        };
+        self.screen_hz = screens.iter().filter_map(|s| s.refresh_hz).reduce(f64::max).map(|hz| hz as f32);
+        self.max_fps = wallora_desktop::settings::frame_rate(self.requested_fps, self.screen_hz);
         l.picture_again();
-        // The playback rules index the screens: with other screens, they start again (a
-        // screen unplugged would have paused its neighbour, one plugged in never paused).
-        if self.gnome_ext && l.playback.is_some() {
-            let connectors: Vec<String> = l.wins.iter().filter_map(|w| w.connector.clone()).collect();
-            if connectors != l.playback_screens {
-                l.playback = Some(wallora_desktop::Playback::start(self.settings.clone(), Vec::new(), connectors.clone()));
-                l.playback_screens = connectors;
-            }
-        }
-        let reported: Vec<ScreenInfo> = l.wins.iter().filter_map(|w| w.gnome.as_ref().map(ScreenInfo::from_gnome)).collect();
-        if !reported.is_empty() {
-            l.screens = reported;
-        }
-        // A screen the reader does not know yet (the compositor has not announced it):
-        // the screens are looked at again in a moment.
-        let expected = l.watcher.as_ref().map(|w| w.screens().len()).unwrap_or(0);
-        // A screen that changed: looked at again too, as winit may still give its old size.
-        l.retry = (l.wins.len() < expected || diff.is_some()).then(|| Instant::now() + Duration::from_millis(500));
         // The screens changed: each one is given the wallpaper of its setup again.
         self.apply_setups();
     }
@@ -815,6 +782,12 @@ impl App {
         let gnome_ext = self.gnome_ext;
         let Some(l) = self.live.as_mut() else { return };
         let begin = Instant::now();
+        if l.wins.is_empty() {
+            self.sounds.set(self.settings.sound_volume, self.settings.sound_muted, true);
+            l.paused_since.get_or_insert(begin);
+            l.last = begin;
+            return;
+        }
         // The extension's pointer, when its state changed: the window it is over and the position
         // there, in the screen's true pixels (the window, stretched over the screen, may be smaller).
         if gnome_ext && let Some(source) = &l.pointer {
@@ -960,7 +933,7 @@ impl App {
             }
             // The wallpaper this screen shows, and the layers built for it.
             let Some((_, _, layers, t_script, t_layers)) = built.iter().find(|(index, ..)| *index == w.playing) else { continue };
-            let was_stale = std::mem::replace(&mut w.stale, false);
+            let was_stale = w.stale;
             if let Some(b) = &spectrum {
                 w.renderer.set_audio(b.uniforms());
             }
@@ -1029,6 +1002,7 @@ impl App {
             w.renderer.present(&view, w.config.format, shown);
             w.window.pre_present_notify();
             l.gpu.queue().present(frame);
+            w.stale = false;
             l.profile[3] += (begin.elapsed() - t_present).as_secs_f64() * 1000.0;
             outputs.extend(RenderTarget::screen(&w.renderer, shown, pixels));
             l.frame.presented();
@@ -1304,7 +1278,7 @@ impl ApplicationHandler for App {
         let desktop = self.desktop;
         let Some(l) = self.live.as_mut() else { return };
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested if l.wins.iter().any(|w| w.window.id() == id) => el.exit(),
             WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state: ElementState::Pressed, .. }, .. } if !desktop => match logical_key {
                 Key::Named(NamedKey::Escape) => el.exit(),
                 Key::Character(c) if c.eq_ignore_ascii_case("f") => {
@@ -1327,8 +1301,8 @@ impl ApplicationHandler for App {
                     // The screen may have moved, turned or changed scale: reread its true size
                     // so the scene is rendered for the right pixels.
                     if gnome_ext {
-                        if let Some(connector) = w.connector.clone() {
-                            w.gnome = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)).and_then(|screens| screens.into_iter().find(|s| s.connector == connector));
+                        if l.watcher.is_none() && let Some(screens) = wallora_desktop::gnome::bus().and_then(|b| wallora_desktop::gnome::screens(&b)) {
+                            w.gnome = screens.into_iter().find(|s| Some(&s.connector) == w.connector.as_ref());
                         }
                     } else if desktop && std::env::var_os("WALLORA_X11_SIZE").is_none() {
                         // The same without the extension: the window may be on another screen
@@ -1371,12 +1345,11 @@ impl ApplicationHandler for App {
         self.follow_screens(el);
         if let Some(l) = self.live.as_mut() {
             let now = Instant::now();
-            for w in l.wins.iter_mut().filter(|w| w.place_again.is_some_and(|at| now >= at)) {
-                w.place_again = None;
-                if let ScreenKey::Position(x, y) = w.key {
-                    let at = w.window.outer_position().ok();
-                    if at != Some(winit::dpi::PhysicalPosition::new(x, y)) {
-                        w.window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+            for w in &mut l.wins {
+                if let Some((at, pos)) = w.place_again && now >= at {
+                    w.place_again = None;
+                    if w.window.outer_position().ok() != Some(pos) {
+                        w.window.set_outer_position(pos);
                     }
                 }
             }
@@ -1463,7 +1436,7 @@ impl App {
         let Self { live, wp, opened, failed, assets_dir, sounds, .. } = self;
         let Some(l) = live.as_mut() else { return };
         let asked: Vec<_> = l.wins.iter_mut().map(|w| {
-            w.framed_portrait = w.config.height > w.config.width;
+            w.framed_portrait = w.portrait();
             setup_of(&self.setups, connector_of(w), &self.started_dir, w.framed_portrait)
         }).collect();
         // The wallpaper each screen shows now: the one of its setup, or what it showed when
@@ -1498,6 +1471,7 @@ impl App {
                 w.renderer.enable_timing();
                 // A new renderer starts centred: the screen's framing is given again.
                 w.renderer.set_framing(w.frame);
+                w.stale = true;
                 w.playing = index;
                 w.drawn_here = 0;
                 again = true;
@@ -1562,7 +1536,7 @@ impl App {
     /// The file is looked at once a second, and read again only when its date changed.
     fn follow_setups(&mut self) {
         // A rotation needs the right crop on the first redraw, even while paused.
-        let mut changed = self.live.as_ref().is_some_and(|l| l.wins.iter().any(|w| w.framed_portrait != (w.config.height > w.config.width)));
+        let mut changed = self.live.as_ref().is_some_and(|l| l.wins.iter().any(|w| w.framed_portrait != w.portrait()));
         if self.setups_checked.elapsed() >= Duration::from_secs(1) {
             self.setups_checked = Instant::now();
             let stamp = Setups::stamp();
@@ -1628,7 +1602,7 @@ fn host_for(wp: &Wallpaper) -> Result<Option<wallora_script::Host>, String> {
 /// The connector of the screen a window is on: the key of its setup. None for a window that
 /// is on no screen the player can name (the testing window, an X11 screen GNOME does not list).
 fn connector_of(w: &Win) -> Option<&str> {
-    w.connector.as_deref().or_else(|| w.gnome.as_ref().map(|s| s.connector.as_str()))
+    w.gnome.as_ref().map(|s| s.connector.as_str()).or(w.connector.as_deref())
 }
 
 /// What a screen shows: the folder of its own wallpaper (`None`: the one the player was
@@ -1824,6 +1798,7 @@ pub fn main() {
         setups_checked: Instant::now(),
         opened,
         failed: BTreeSet::new(),
+        requested_fps: max_fps,
         max_fps,
         screen_hz: None,
         desktop,
@@ -1926,30 +1901,20 @@ mod tests {
     }
 
     #[test]
-    fn an_output_winit_cannot_name_still_gets_a_window() {
-        let screen = |connector: &str| wallora_desktop::gnome::Screen {
-            logical: [0.0, 0.0, 1920.0, 1080.0],
-            native: (1920, 1080),
-            scale: 1.0,
-            refresh_hz: None,
-            transform: 0,
-            primary: false,
-            connector: connector.to_string(),
-        };
-        let screens = vec![screen("DP-1"), screen("HDMI-1")];
-        let some = |c: &str| Some(c.to_string());
-        // The output winit cannot name takes the screen no other monitor claimed.
-        assert_eq!(connectors_for(&[some("DP-1"), None], &screens), vec![some("DP-1"), some("HDMI-1")]);
-        // A name GNOME's list does not have is kept: mutter may still resolve it, and pairing it
-        // with another screen would put the wallpaper on the wrong one.
-        assert_eq!(connectors_for(&[some("HDMI-A-1")], &screens), vec![some("HDMI-A-1")]);
-        // Two outputs winit cannot name take the two screens, in order.
-        assert_eq!(connectors_for(&[None, None], &screens), vec![some("DP-1"), some("HDMI-1")]);
-        // Nothing left to claim: its own name, as before.
-        assert_eq!(connectors_for(&[some("DP-1"), some("DP-2")], &[screen("DP-1")]), vec![some("DP-1"), some("DP-2")]);
-        // No screens list at all (the bus is unreachable): the names winit gives are kept, and
-        // an output without a name still has no connector.
-        assert_eq!(connectors_for(&[some("DP-1"), None], &[]), vec![some("DP-1"), None]);
+    fn the_snapshot_names_windows_even_before_winit_knows_the_outputs() {
+        let mut screen = Screen::new("HDMI-1", [0.0, 0.0, 1280.0, 720.0], (1920, 1080), 1.5, 0, true, Some(60.0));
+        let (key, attrs) = desktop_window("test", true, &screen);
+        assert_eq!(attrs.title, "@wallora@HDMI-1");
+        assert_eq!(attrs.inner_size, Some(LogicalSize::new(1280.0, 720.0).into()));
+        let rotated = Screen::new("HDMI-1", [-720.0, 0.0, 720.0, 1280.0], (1920, 1080), 1.5, 1, true, Some(60.0));
+        assert_eq!(desktop_window("test", true, &rotated).0, key);
+        assert_eq!(Screen::from(&geometry(&rotated)), rotated);
+        let (xkey, attrs) = desktop_window("test", false, &rotated);
+        assert_eq!(xkey, desktop_window("test", false, &screen).0);
+        assert_eq!(attrs.position, Some(PhysicalPosition::new(-720, 0).into()));
+        assert_eq!(attrs.inner_size, Some(PhysicalSize::new(720u32, 1280).into()));
+        screen.connector = "DP-2".into();
+        assert_ne!(desktop_window("test", false, &screen).0, xkey);
     }
 
     #[test]

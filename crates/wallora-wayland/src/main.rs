@@ -54,10 +54,13 @@ use wayland_client::{
 
 /// One screen: its background surface and what draws into it.
 struct Screen {
+    // Drop the raw-handle GPU surface before the layer owning the wl_surface.
+    surface: wgpu::Surface<'static>,
     output: wl_output::WlOutput,
     layer: LayerSurface,
     viewport: Option<WpViewport>,
-    surface: wgpu::Surface<'static>,
+    /// A new or reconfigured surface needs one presentation even during a pause.
+    stale: bool,
     config: Option<wgpu::SurfaceConfiguration>,
     renderer: Renderer<'static>,
     /// Size in logical pixels (from the compositor).
@@ -205,7 +208,7 @@ impl State {
         let Some(assets) = self.wallpapers.get(&self.started_key).map(|w| w.assets) else { return };
         let mut renderer = Renderer::new(gpu, Some(assets));
         renderer.enable_timing();
-        self.screens.push(Screen { output, layer, viewport, surface, config: None, renderer, logical: (0, 0), folder: self.started_key.clone(), frame: Frame::CENTRED });
+        self.screens.push(Screen { stale: true, output, layer, viewport, surface, config: None, renderer, logical: (0, 0), folder: self.started_key.clone(), frame: Frame::CENTRED });
         // The new screen must be given the wallpaper of its setup.
         self.plan_dirty = true;
     }
@@ -277,6 +280,8 @@ impl State {
         // The screens that show the same wallpaper share it: one set of layers for them all.
         self.shown = wallpapers::groups(&plan).into_iter().map(|(folder, _)| folder).collect();
         for (screen, shown) in self.screens.iter_mut().zip(&plan) {
+            let layout = self.setups.layout(&shown.connector);
+            screen.stale |= screen.folder != shown.folder || screen.frame != shown.frame || screen.renderer.layout() != layout;
             if screen.folder != shown.folder {
                 let Some(wallpaper) = self.wallpapers.get(&shown.folder) else { continue };
                 let Some(gpu) = self.gpu else { continue };
@@ -288,7 +293,7 @@ impl State {
                 screen.renderer.set_framing(screen.frame);
                 screen.folder = shown.folder.clone();
             }
-            screen.renderer.set_layout(self.setups.layout(&shown.connector));
+            screen.renderer.set_layout(layout);
             if screen.frame != shown.frame {
                 screen.frame = shown.frame;
                 // The framing only changes the rectangle copied at the presentation: the
@@ -301,7 +306,6 @@ impl State {
         // started with stays: it is the default of the screens that have no setup.
         let started_key = self.started_key.clone();
         let shown = self.shown.clone();
-        self.wallpapers.retain(|folder, _| shown.contains(folder) || *folder == started_key);
         // The sound follows the wallpapers the screens show: opened for the ones that came on a
         // screen, stopped for the ones that left. A sound that cannot be opened is said once and
         // left out; the screens keep what they show.
@@ -312,6 +316,7 @@ impl State {
                 self.sounds.forget(folder);
             }
         }
+        self.wallpapers.retain(|folder, _| shown.contains(folder) || *folder == started_key);
     }
 
     /// The pointer, in the coordinates of the scene of the wallpaper under it: the wallpapers
@@ -394,6 +399,8 @@ impl State {
         }
         let (w, h) = self.pixel_size(&self.screens[i]);
         let s = &mut self.screens[i];
+        // The viewport can change even when the native buffer size stays the same.
+        s.stale = true;
         if let Some(v) = &s.viewport {
             v.set_destination(s.logical.0 as i32, s.logical.1 as i32);
         }
@@ -496,6 +503,14 @@ impl State {
 
     fn draw(&mut self) {
         let Some(gpu) = self.gpu else { return };
+        if self.screens.is_empty() {
+            self.playback = None;
+            self.connectors.clear();
+            self.refresh_plan();
+            self.sounds.set(self.settings.sound_volume, self.settings.sound_muted, true);
+            self.paused_since.get_or_insert_with(Instant::now);
+            return;
+        }
         if self.screens.iter().all(|s| s.config.is_none()) {
             return;
         }
@@ -513,7 +528,7 @@ impl State {
         // while every screen is paused nothing is drawn, and the sound must hold its place.
         let paused = self.playback.as_ref().is_some_and(|p| p.all_paused());
         self.sounds.set(self.settings.sound_volume, self.settings.sound_muted, paused);
-        if !warming_up && paused {
+        if !warming_up && paused && !self.screens.iter().any(|s| s.stale && s.config.is_some()) {
             self.paused_since.get_or_insert(begin);
             self.last = begin;
             return;
@@ -542,7 +557,7 @@ impl State {
             // A paused screen keeps its last image.
             let name = self.output_state.info(&s.output).and_then(|i| i.name);
             let index = name.and_then(|n| connectors.iter().position(|c| *c == n));
-            if !warming_up && index.is_some_and(|i| playback.as_ref().is_some_and(|p| p.paused(i))) {
+            if !warming_up && !s.stale && index.is_some_and(|i| playback.as_ref().is_some_and(|p| p.paused(i))) {
                 continue;
             }
             // The wallpaper this screen shows, and the layers built for it.
@@ -570,6 +585,7 @@ impl State {
             let view = frame.texture.create_view(&Default::default());
             s.renderer.present(&view, config.format, (config.width, config.height));
             gpu.queue().present(frame);
+            s.stale = false;
             let surface = (config.width, config.height);
             let pixels = self.output_state.info(&s.output).and_then(|output| ScreenInfo::from_wayland(&output)).map_or(surface, |output| output.pixels);
             outputs.extend(RenderTarget::screen(&s.renderer, surface, pixels));
@@ -952,6 +968,9 @@ pub fn main() {
     // Outputs are announced after start-up (and can change): the frame period follows the
     // fastest screen's current refresh rate at every frame (ULTRA = that rate exactly).
     let period = move |state: &State| {
+        if state.screens.is_empty() {
+            return Duration::from_millis(250);
+        }
         let hz = state
             .output_state
             .outputs()
@@ -978,9 +997,8 @@ pub fn main() {
             eprintln!("{e}");
             break;
         }
-        if state.screens.is_empty() && state.gpu.is_some() {
-            break;
-        }
+        // An empty desktop is temporary during docking. Keep dispatching wl_output
+        // announcements until shutdown or disconnection from the compositor.
     }
     // The report is about the wallpaper the player was started with.
     if let Some(wallpaper) = state.wallpapers.get(&state.started_key) {

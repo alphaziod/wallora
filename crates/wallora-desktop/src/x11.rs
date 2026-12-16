@@ -5,11 +5,13 @@
 //! notification is read again now and then.
 
 use crate::screens::Screen;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ConnectionExt};
+use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 /// How long the watcher waits before reading the screens again when the server sends no
@@ -32,37 +34,48 @@ impl Screens {
     pub fn connect(display: Option<&str>) -> Option<Self> {
         let (conn, screen) = connect(display)?;
         let root = conn.setup().roots.get(screen)?.root;
-        let current = Arc::new(Mutex::new(read(&conn, root)));
+        // Older servers only expose CRTCs. RandR 1.5 also has named logical monitors.
+        let version = conn.randr_query_version(1, 5).ok()?.reply().ok()?;
+        let monitors = (version.major_version, version.minor_version) >= (1, 5);
         let version = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         // The server sends a notification when the screens change; a server that does not
         // (or one without RandR) is read again now and then.
-        let notifies = conn
-            .randr_select_input(root, randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE | randr::NotifyMask::OUTPUT_CHANGE)
+        let mut mask = randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE | randr::NotifyMask::OUTPUT_CHANGE;
+        if monitors {
+            mask |= randr::NotifyMask::RESOURCE_CHANGE;
+        }
+        let _ = conn
+            .randr_select_input(root, mask)
             .ok()
-            .and_then(|c| c.check().ok())
-            .is_some();
+            .and_then(|c| c.check().ok());
+        let current = Arc::new(Mutex::new(read(&conn, root, monitors)?));
         let (thread_current, thread_version, thread_stop) = (current.clone(), version.clone(), stop.clone());
         std::thread::spawn(move || loop {
-            if notifies {
-                let event = conn.wait_for_event();
-                if thread_stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                match event {
-                    Ok(event) if is_change(&event) => {}
-                    // Another event: the screens did not change.
-                    Ok(_) => continue,
-                    // The server went away.
-                    Err(_) => break,
-                }
-            } else {
-                std::thread::sleep(FALLBACK_WAIT);
-                if thread_stop.load(Ordering::Relaxed) {
-                    break;
+            if thread_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            // Drain bursts and wake periodically even after a successful subscription:
+            // some servers send no notification for SetMonitor or DeleteMonitor.
+            let mut changed = false;
+            loop {
+                match conn.poll_for_event() {
+                    Ok(Some(event)) => changed |= is_change(&event),
+                    Ok(None) => break,
+                    Err(_) => return,
                 }
             }
-            let screens = read(&conn, root);
+            if !changed {
+                let mut fd = libc::pollfd { fd: conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                // SAFETY: fd holds one initialized pollfd and conn owns its descriptor throughout.
+                if unsafe { libc::poll(&mut fd, 1, FALLBACK_WAIT.as_millis() as i32) } != 0 {
+                    continue;
+                }
+            }
+            if thread_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some(screens) = read(&conn, root, monitors) else { continue };
             let mut current = thread_current.lock().unwrap();
             if *current != screens {
                 *current = screens;
@@ -104,16 +117,34 @@ fn connect(display: Option<&str>) -> Option<(RustConnection, usize)> {
 }
 
 /// The screens of an X server, as RandR lays them out.
-fn read(conn: &RustConnection, root: u32) -> Vec<Screen> {
-    let Some(resources) = conn.randr_get_screen_resources_current(root).ok().and_then(|c| c.reply().ok()) else {
-        return Vec::new();
-    };
-    let primary = conn.randr_get_output_primary(root).ok().and_then(|c| c.reply().ok()).map(|r| r.output).unwrap_or(0);
+fn read(conn: &RustConnection, root: u32, monitors: bool) -> Option<Vec<Screen>> {
+    let resources = conn.randr_get_screen_resources_current(root).ok()?.reply().ok()?;
+    // Explicit monitors may split one CRTC or span several. Keep the ordinary
+    // CRTCs for everything else, including their rotation and refresh rate.
     let mut out = Vec::new();
+    let mut covered = Vec::new();
+    if monitors {
+        let reply = conn.randr_get_monitors(root, true).ok()?.reply().ok()?;
+        for m in reply.monitors.iter().filter(|m| !m.automatic && m.width > 0 && m.height > 0) {
+            let name = conn.get_atom_name(m.name).ok()?.reply().ok()?.name;
+            covered.extend_from_slice(&m.outputs);
+            out.push(Screen::new(
+                String::from_utf8_lossy(&name),
+                [f64::from(m.x), f64::from(m.y), f64::from(m.width), f64::from(m.height)],
+                (m.width.into(), m.height.into()), 1.0, 0, m.primary, None,
+            ));
+        }
+    }
+    let primary = conn.randr_get_output_primary(root).ok().and_then(|c| c.reply().ok()).map(|r| r.output).unwrap_or(0);
     for crtc in &resources.crtcs {
-        let Some(info) = conn.randr_get_crtc_info(*crtc, resources.config_timestamp).ok().and_then(|c| c.reply().ok()) else {
+        let info = conn.randr_get_crtc_info(*crtc, resources.config_timestamp).ok()?.reply().ok()?;
+        // A mode change raced this read. Keep the last complete snapshot until the next one.
+        if info.status != randr::SetConfig::SUCCESS {
+            return None;
+        }
+        if info.outputs.iter().any(|o| covered.contains(o)) {
             continue;
-        };
+        }
         // A CRTC with no screen on it (the desktop is on another one).
         if info.width == 0 || info.height == 0 {
             continue;
@@ -121,13 +152,16 @@ fn read(conn: &RustConnection, root: u32) -> Vec<Screen> {
         let mode = resources.modes.iter().find(|m| m.id == info.mode);
         // The mode's size is the panel's; the CRTC's is the one it shows, turned.
         let panel = mode.map(|m| (u32::from(m.width), u32::from(m.height))).unwrap_or((u32::from(info.width), u32::from(info.height)));
-        let connector = info
-            .outputs
-            .first()
-            .and_then(|o| conn.randr_get_output_info(*o, resources.config_timestamp).ok().and_then(|c| c.reply().ok()))
-            .map(|o| String::from_utf8_lossy(&o.name).trim().to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("CRTC-{crtc}"));
+        let connector = if let Some(&output) = info.outputs.first() {
+            let output = conn.randr_get_output_info(output, resources.config_timestamp).ok()?.reply().ok()?;
+            if output.status != randr::SetConfig::SUCCESS {
+                return None;
+            }
+            String::from_utf8_lossy(&output.name).trim().to_string()
+        } else {
+            String::new()
+        };
+        let connector = if connector.is_empty() { format!("CRTC-{crtc}") } else { connector };
         out.push(Screen::new(
             connector,
             [f64::from(info.x), f64::from(info.y), f64::from(info.width), f64::from(info.height)],
@@ -138,7 +172,7 @@ fn read(conn: &RustConnection, root: u32) -> Vec<Screen> {
             mode.and_then(refresh),
         ));
     }
-    out
+    Some(out)
 }
 
 /// The way a screen is turned, in the numbers mutter uses: 0 normal, 1 = 90°, 2 = 180°,
