@@ -9,12 +9,13 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 ## Déjà sorti
 
 Ce que chaque version a apporté est dans le [journal des changements](CHANGELOG.md) (en
-anglais). Tout ce qui était prévu jusqu'à la 0.14a est publié : rien n'attend dans le code.
+anglais). Tout ce qui était prévu jusqu'à la 0.16a est publié ; ce qui est fait depuis attend dans la section « Unreleased » du journal.
 
 ## Ensuite
 
 1. **KDE Plasma, Hyprland et Sway sur écrans physiques**. Après les essais sur écrans virtuels,
    vérifier la pause par écran, le changement selon l’appli active et les raccourcis en session réelle.
+2. **Distributions sans systemd** : vérifier le démarrage à la connexion sur Artix, Void ou Alpine.
 
 ## Vers la 1.0
 

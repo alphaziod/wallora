@@ -8,12 +8,23 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 - On KDE Plasma 6, Hyprland and Sway, Wallora can pause a covered screen and switch wallpapers when the foreground app changes. Shortcuts offers commands for Plasma and configuration lines for Sway and both Hyprland formats.
 - On desktops without a systemd user manager, Wallora restarts a crashed wallpaper after three seconds, up to ten starts in four minutes. Playback and rotation also work when the session has no runtime directory.
 - Safe mode in Settings → Library limits browsing, search, collections, rotation, shortcuts and trials to wallpapers for everyone. While it is on, right-click a library card to exclude a wallpaper yourself or undo the last exclusion in the library. Safe mode keeps the current wallpaper playing and remembers your previous preferences.
+- Video wallpapers play their own sound track, with the wallpaper's « Son du fond » switch, the global volume and mute, and the pause, like the sounds of scenes. A video without a track stays silent.
+- The library also finds Steam installed from Flathub and Steam in `$XDG_DATA_HOME/Steam`.
 
 ### Changed
+- A wallpaper whose picture does not move is no longer drawn again at every frame: the screen keeps showing it, and it is presented once a second. Under GNOME, the compositor no longer composes the wallpaper's window for nothing. Anything that moves (time, video, particles, the pointer while it moves, sound) is drawn as before.
+- The interface language follows `LANGUAGE`, `LC_ALL` and `LC_MESSAGES` as well as `LANG`, in the order gettext uses. A language chosen in Settings still wins.
+- A video wallpaper is refused with a clear message when `ffmpeg` or `ffprobe` is missing, instead of stopping at start.
+- When the only graphics device is the processor (no driver for the card), the app's journal says so after the wallpaper starts.
 - GNOME screen tracking, pointer effects, desktop settings and GameMode use the built-in D-Bus and GSettings clients. Wallora also supports session buses on abstract sockets.
 - One click on Update downloads the AppImage, checks its size and GitHub SHA-256, updates the desktop and any enabled login entries, then restarts Wallora. This also works for builds from source. Settings → Library → Updates lets you return to the previous version.
 
 ### Fixed
+- Video wallpapers were silent: their sound track was never played.
+- A Steam library file with a folder name that is not valid UTF-8 no longer hides every Steam library.
+- Settings, the launcher and the wallpaper now agree when `XDG_CONFIG_HOME` is a relative path (it is ignored everywhere, as the XDG rules ask).
+- `steamcmd.sh` on `PATH` and a Steam helper installed in another folder than the app are found.
+- The app no longer starts without a home folder (`HOME` unset or relative), which wrote its settings in the folder it was started from.
 - Connecting, moving, rotating or resizing a display keeps its wallpaper and framing without restarting playback. New Wayland outputs also receive a picture while playback is paused.
 
 ## [0.16a] - 2026-12-14

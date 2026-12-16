@@ -85,7 +85,16 @@ report as in step 3, **with your screenshot**.
   fullscreen window that covers its screen, while games run (GameMode), and when the screens sleep.
 - **Wallpaper settings**: each wallpaper's own options (colours, sliders, switches, lists)
   in a GTK 4 / libadwaita app, applied live.
-- **Quality presets**: Low (10 fps) to Ultra (30 fps), plus MAX up to 240 fps.
+- **Quality presets**: Low (10 fps) to Ultra (30 fps), plus MAX up to 240 fps. A picture that
+  does not move is not drawn again: it costs nothing while it stays still.
+- **Sound**: the sounds of scenes and the sound track of videos, with a switch per wallpaper,
+  a global volume and mute; they hold their place while the wallpaper is paused.
+- **Updates in one click**: Update downloads the new AppImage, checks it against GitHub's
+  SHA-256, points the app's launchers at it and restarts. Settings → Updates goes back to the
+  previous version. It works the same from a build made from source.
+- **Safe mode** (Settings → Library): one switch for work, school or a shared screen. The
+  library, the Workshop, collections, rotation and shortcuts keep to wallpapers for everyone;
+  a right-click leaves out a wallpaper you find unsuitable.
 - **Workshop**: reads the wallpapers Steam downloaded for Wallpaper Engine. From the app:
   subscribe or unsubscribe (through the running Steam client), look up a collection or a
   wallpaper by number or address, and download subscriptions or a whole collection with

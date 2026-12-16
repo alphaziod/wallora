@@ -87,7 +87,16 @@ rapport à écrire. Poste ensuite ce rapport comme à l'étape 3, **avec ta capt
   fenêtre plein écran qui couvre son écran, pendant les jeux (GameMode), et quand les écrans dorment.
 - **Réglages des fonds** : les options de chaque fond (couleurs, curseurs, cases, listes) dans
   une appli GTK 4 / libadwaita, appliquées en direct.
-- **Préréglages de qualité** : de Basse (10 i/s) à Ultra (30 i/s), plus MAX jusqu'à 240 i/s.
+- **Préréglages de qualité** : de Basse (10 i/s) à Ultra (30 i/s), plus MAX jusqu'à 240 i/s. Une
+  image qui ne bouge pas n'est plus redessinée : elle ne coûte rien tant qu'elle reste immobile.
+- **Son** : les sons des scènes et la piste son des vidéos, avec un interrupteur par fond, un
+  volume général et la sourdine ; ils gardent leur place pendant la pause.
+- **Mise à jour en un clic** : « Mettre à jour » télécharge la nouvelle AppImage, la vérifie avec
+  la somme SHA-256 de GitHub, pointe les lanceurs de l'appli dessus et redémarre. Réglages →
+  Mises à jour permet de revenir à la version précédente. Pareil depuis une version compilée.
+- **Mode safe** (Réglages → Bibliothèque) : un seul interrupteur pour le travail, l'école ou un
+  écran partagé. La bibliothèque, le Workshop, les collections, la rotation et les raccourcis
+  s'en tiennent aux fonds tout public ; un clic droit écarte un fond qui ne convient pas.
 - **Workshop** : lit les fonds que Steam a téléchargés pour Wallpaper Engine. Depuis l'appli :
   s'abonner ou se désabonner (par le client Steam lancé), chercher une collection ou un fond
   par son numéro ou son adresse, et télécharger les abonnements ou une collection entière avec

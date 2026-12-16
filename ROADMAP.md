@@ -9,12 +9,13 @@ your Steam client, and whatever is shared lives on GitHub.
 ## Already out
 
 What each version brought is in the [changelog](CHANGELOG.md). Everything planned up to
-0.14a is released: nothing is waiting in the code.
+0.16a is released; what is done since waits in the changelog's « Unreleased » section.
 
 ## Next
 
 1. **KDE Plasma, Hyprland and Sway on physical displays**. Verify per-screen pausing,
    foreground switching and shortcuts in everyday sessions after the virtual display tests.
+2. **Distributions without systemd**: check the login start on Artix, Void or Alpine.
 
 ## Towards 1.0
 
