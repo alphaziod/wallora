@@ -10,6 +10,7 @@ pub mod material;
 pub mod particles;
 pub mod puppet;
 pub mod scene3d;
+pub mod still;
 pub mod text;
 pub mod video;
 mod web;

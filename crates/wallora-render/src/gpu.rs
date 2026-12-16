@@ -554,6 +554,12 @@ struct Frame<'a> {
     /// A shader drawn so far reads the cursor (`g_PointerPosition`): the player then draws
     /// at the screen's rate while the cursor moves, so the effect keeps up with it.
     reads_pointer: std::cell::Cell<bool>,
+    /// This frame drew a shader that reads the time (`g_Time`), or an effect that keeps a
+    /// picture for the next frame (a `copy` history, a unique target): drawn again with the
+    /// same layers, it may still give another picture.
+    moves: std::cell::Cell<bool>,
+    /// This frame drew a shader that reads the sound (`g_AudioSpectrum…`).
+    reads_audio: std::cell::Cell<bool>,
     /// Scene size in pixels (the layers' coordinate space).
     width: u32,
     height: u32,
@@ -699,6 +705,8 @@ impl<'a> Frame<'a> {
             pointer: [0.5, 0.5],
             pointer_last: [0.5, 0.5],
             reads_pointer: std::cell::Cell::new(false),
+            moves: std::cell::Cell::new(false),
+            reads_audio: std::cell::Cell::new(false),
             audio: [16, 32, 64].iter().flat_map(|n| ["Left", "Right"].map(|c| (format!("g_AudioSpectrum{n}{c}"), vec![0.0; *n]))).collect(),
             frame_no: 0,
             width: 1,
@@ -808,6 +816,8 @@ impl<'a> Frame<'a> {
         let _done = Defer(move || cpu_profile::add(6, t));
         self.frame_no += 1;
         self.time = time;
+        self.moves.set(false);
+        self.reads_audio.set(false);
         self.trim_pool();
         self.width = layers.width;
         self.height = layers.height;
@@ -1096,6 +1106,12 @@ impl<'a> Frame<'a> {
         for b in [&m.vertex_block, &m.fragment_block].into_iter().flatten() {
             if !self.reads_pointer.get() && b.members.iter().any(|m| m.name.starts_with("g_PointerPosition")) {
                 self.reads_pointer.set(true);
+            }
+            if !self.moves.get() && b.members.iter().any(|m| m.name == "g_Time") {
+                self.moves.set(true);
+            }
+            if !self.reads_audio.get() && b.members.iter().any(|m| m.name.starts_with("g_AudioSpectrum")) {
+                self.reads_audio.set(true);
             }
             let data = m.fill(b, constants, &engine);
             bufs.push((b.binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &data, usage: wgpu::BufferUsages::UNIFORM })));
@@ -1610,6 +1626,7 @@ impl<'a> Frame<'a> {
         };
         if let Some(src) = &p.copy_from {
             // `"command": "copy"`: keeps a history buffer for the next frame (motionblur).
+            self.moves.set(true);
             let Some(src) = (if src == "previous" { Some(input) } else { fbo(fbos, src) }) else { return Err("copy source missing") };
             if std::ptr::eq(src, dst) || src.size != dst.size || src.format != dst.format {
                 return Err("incompatible copy source and target");
@@ -1724,6 +1741,8 @@ impl<'a> Frame<'a> {
                 let shown = nominal.map(|_| [(w as f32 / s).round() as u32, (h as f32 / s).round() as u32].map(|n| n.max(1)));
                 if f.unique {
                     // A unique target belongs to one layer and effect for the life of the renderer.
+                    // What it keeps is read by the next frame.
+                    self.moves.set(true);
                     let key = (q.id, chain.index, f.name.clone());
                     let stale = self.effect_targets.get(&key).is_none_or(|t| t.size != (size[0], size[1]) || t.format != format);
                     if stale {
@@ -2073,6 +2092,42 @@ impl<'a> Renderer<'a> {
     /// A shader of the wallpaper reads the cursor (seen once drawn).
     pub fn reads_pointer(&self) -> bool {
         self.frame.reads_pointer.get()
+    }
+
+    /// The last frame drawn reads the time or keeps a picture for the next one: drawn
+    /// again from the same layers, it may give another picture.
+    pub fn moves_by_itself(&self) -> bool {
+        self.frame.moves.get()
+    }
+
+    /// The last frame drawn reads the sound spectrum.
+    pub fn reads_audio(&self) -> bool {
+        self.frame.reads_audio.get()
+    }
+
+    /// Everything the picture of `layers` drawn at `size` and shown at `shown` depends on, as
+    /// one number; `None` when it changes by itself (time, history, particles…). Two frames
+    /// with the same key give the same pixels: the second needs not be drawn nor presented.
+    /// Read after `set_pointer` and `set_audio`, with the flags of the frame drawn last.
+    pub fn still_key(&self, layers: &Layers, size: (u32, u32), shown: (u32, u32)) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        if self.moves_by_itself() {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        crate::still::layers_key(layers)?.hash(&mut h);
+        (size, shown).hash(&mut h);
+        format!("{:?}{:?}", self.framing, self.layout).hash(&mut h);
+        // Always: besides `g_PointerPosition`, the pointer reaches the shaders as
+        // `g_ParallaxPosition`. A still picture is drawn again only while the pointer moves.
+        self.frame.pointer.iter().chain(&self.frame.pointer_last).for_each(|v| v.to_bits().hash(&mut h));
+        if self.reads_audio() {
+            for (name, values) in &self.frame.audio {
+                name.hash(&mut h);
+                values.iter().for_each(|v| v.to_bits().hash(&mut h));
+            }
+        }
+        Some(h.finish())
     }
 
     pub fn take_gpu_ms(&mut self) -> Option<f64> {

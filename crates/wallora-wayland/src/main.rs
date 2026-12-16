@@ -69,6 +69,8 @@ struct Screen {
     folder: PathBuf,
     /// The part of the picture the screen shows.
     frame: Frame,
+    /// The keys of its last frames: a picture that would not change is not drawn again.
+    still: wallora_render::still::Stillness,
 }
 
 /// One wallpaper folder: what the screens that show it share.
@@ -153,6 +155,8 @@ struct State {
     start: Instant,
     last: Instant,
     frames: u32,
+    /// Images presented since `counted_since`: fewer than the frames while nothing moves.
+    presents: u32,
     /// The "first frame on screen" marker: printed once, when a window has really presented
     /// an image.
     frame: wallora_desktop::marker::Frame,
@@ -571,6 +575,12 @@ impl State {
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, gpu.max_texture);
+            let surface = (config.width, config.height);
+            // The same picture as the frames before: the surface keeps showing it.
+            let key = wallora_render::still::and(s.renderer.still_key(layers, (tw, th), surface), format!("{:?}", config.format));
+            if s.still.skip(key, warming_up || s.stale, begin) {
+                continue;
+            }
             if let Some(sample) = s.renderer.take_gpu_ms() {
                 *gpu_ms.get_or_insert(0.0) += sample;
             }
@@ -579,6 +589,7 @@ impl State {
                 wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 _ => {
                     s.surface.configure(gpu.device(), config);
+                    s.still.forget();
                     continue;
                 }
             };
@@ -586,10 +597,10 @@ impl State {
             s.renderer.present(&view, config.format, (config.width, config.height));
             gpu.queue().present(frame);
             s.stale = false;
-            let surface = (config.width, config.height);
             let pixels = self.output_state.info(&s.output).and_then(|output| ScreenInfo::from_wayland(&output)).map_or(surface, |output| output.pixels);
             outputs.extend(RenderTarget::screen(&s.renderer, surface, pixels));
             self.frame.presented();
+            self.presents += 1;
         }
         if self.frame.due() {
             // Launchers wait for this line before stopping the previous wallpaper: it is
@@ -609,8 +620,10 @@ impl State {
         self.frames += 1;
         self.frame_ms += cpu_ms;
         if self.counted_since.elapsed() >= Duration::from_secs(10) {
-            println!("{:.0} fps, {:.1} ms per frame of work", self.frames as f64 / self.counted_since.elapsed().as_secs_f64(), self.frame_ms / self.frames.max(1) as f64);
+            let secs = self.counted_since.elapsed().as_secs_f64();
+            println!("{:.0} fps, {:.1} ms per frame of work, {:.0} images/s presented", self.frames as f64 / secs, self.frame_ms / self.frames.max(1) as f64, self.presents as f64 / secs);
             self.frames = 0;
+            self.presents = 0;
             self.frame_ms = 0.0;
             self.counted_since = Instant::now();
         }
@@ -943,6 +956,7 @@ pub fn main() {
         start: now,
         last: now,
         frames: 0,
+        presents: 0,
         frame: wallora_desktop::marker::Frame::new(),
         counted_since: now,
         playback: None,

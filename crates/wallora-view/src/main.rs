@@ -103,6 +103,8 @@ struct Win {
     /// Frames drawn since the window was given its wallpaper: the picture of the whole scene is
     /// saved for the framing window once it has settled.
     drawn_here: u32,
+    /// The keys of its last frames: a picture that would not change is not drawn again.
+    still: wallora_render::still::Stillness,
 }
 
 /// Keep a window across moves. Only fall back to position without a named output.
@@ -122,6 +124,9 @@ struct Live {
     start: Instant,
     last: Instant,
     frames: u32,
+    /// Images presented since `counted_since` (all screens): fewer than the frames while the
+    /// picture does not move.
+    presents: u32,
     counted_since: Instant,
     frame_ms: f64,
     /// WALLORA_PROFILE: milliseconds spent per stage since the last report (scripts, layers,
@@ -424,7 +429,7 @@ fn make_win(
     println!("window {}×{} at {:?}, present {:?} (offered: {:?})", config.width, config.height, window.outer_position().ok(), present_mode, caps.present_modes);
     let mut renderer = Renderer::new(gpu, Some(assets));
     renderer.enable_timing();
-    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, framed_portrait: false, stale: true, drawn_here: 0 })
+    Ok(Win { window, place_again: None, surface, config, renderer, native: None, gnome: None, connector, key, playing: 0, frame: Frame::CENTRED, framed_portrait: false, stale: true, drawn_here: 0, still: Default::default() })
 }
 
 /// A window for a screen that appeared: the window itself, its surface and what draws
@@ -649,6 +654,7 @@ impl App {
             start: now,
             last: now,
             frames: 0,
+            presents: 0,
             counted_since: now,
             frame_ms: 0.0,
             profile: [0.0; 5],
@@ -946,6 +952,20 @@ impl App {
             let scale = (ww / layers.width.max(1) as f32).max(wh / layers.height.max(1) as f32) * self.settings.render_scale;
             let tw = ((layers.width as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
             let th = ((layers.height as f32 * scale).round() as u32).clamp(1, l.gpu.max_texture);
+            let surface = (w.config.width, w.config.height);
+            let pixels = if self.desktop { w.gnome.as_ref().map(|screen| screen.native).or(w.native).unwrap_or(surface) } else { surface };
+            // The part of the picture is cut with the proportions of what is seen. Under GNOME
+            // the extension stretches the window over its whole screen, and mutter may keep that
+            // window at the work area's size (2560×1400 on a 2560×1440 screen, the panel taken
+            // off): cut for the window, the copy showed the picture's sides squeezed into bars.
+            let shown = seen_size(self.gnome_ext, surface, Some(pixels));
+            // The same picture as the frames before: the window keeps showing it (the first
+            // frames, a resize and the scene's picture for the framing window are drawn).
+            let key = wallora_render::still::and(w.renderer.still_key(layers, (tw, th), shown), (surface, pixels, format!("{:?}", w.config.format)));
+            let force = warming_up || was_stale || l.hidden || w.drawn_here <= SCENE_SETTLED;
+            if w.still.skip(key, force, begin) {
+                continue;
+            }
             let t0 = begin.elapsed();
             if let Some(sample) = w.renderer.take_gpu_ms() {
                 *gpu_ms.get_or_insert(0.0) += sample;
@@ -988,17 +1008,11 @@ impl App {
                 wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 _ => {
                     w.surface.configure(l.gpu.device(), &w.config);
+                    w.still.forget();
                     continue;
                 }
             };
             let view = frame.texture.create_view(&Default::default());
-            let surface = (w.config.width, w.config.height);
-            let pixels = if self.desktop { w.gnome.as_ref().map(|screen| screen.native).or(w.native).unwrap_or(surface) } else { surface };
-            // The part of the picture is cut with the proportions of what is seen. Under GNOME
-            // the extension stretches the window over its whole screen, and mutter may keep that
-            // window at the work area's size (2560×1400 on a 2560×1440 screen, the panel taken
-            // off): cut for the window, the copy showed the picture's sides squeezed into bars.
-            let shown = seen_size(self.gnome_ext, surface, Some(pixels));
             w.renderer.present(&view, w.config.format, shown);
             w.window.pre_present_notify();
             l.gpu.queue().present(frame);
@@ -1006,6 +1020,7 @@ impl App {
             l.profile[3] += (begin.elapsed() - t_present).as_secs_f64() * 1000.0;
             outputs.extend(RenderTarget::screen(&w.renderer, shown, pixels));
             l.frame.presented();
+            l.presents += 1;
         }
         if l.hidden && l.wins.iter().all(|w| w.drawn_here > 0) {
             // Every window has an image: shown now, and the line below comes with the next
@@ -1067,7 +1082,7 @@ impl App {
         l.frames += 1;
         if l.counted_since.elapsed() >= Duration::from_secs(2) {
             let secs = l.counted_since.elapsed().as_secs_f64();
-            println!("{:.0} fps, {:.1} ms per frame of work", l.frames as f64 / secs, l.frame_ms / l.frames as f64);
+            println!("{:.0} fps, {:.1} ms per frame of work, {:.0} images/s presented", l.frames as f64 / secs, l.frame_ms / l.frames as f64, l.presents as f64 / secs);
             if profiling() {
                 let n = l.frames.max(1) as f64;
                 let [s, y, r, p, g] = l.profile.map(|v| v / n);
@@ -1075,6 +1090,7 @@ impl App {
             }
             l.profile = [0.0; 5];
             l.frames = 0;
+            l.presents = 0;
             l.frame_ms = 0.0;
             l.counted_since = Instant::now();
         }
