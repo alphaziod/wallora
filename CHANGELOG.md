@@ -4,6 +4,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Fixed
+- Steam login said « steamcmd kept no session » and asked for the password again when steamcmd had kept its session in `Steam/` instead of `.steam/` (a first login on a fresh install). Log out now erases that session too, and its folder is closed to other accounts.
+
 ## [0.20a] - 2026-12-16
 
 ### Added

@@ -269,7 +269,7 @@ fn account() -> String {
 /// steamcmd's logs: `content_log.txt` gives the size of each download, `workshop_log.txt` says
 /// which wallpaper each download is.
 fn log(name: &str) -> PathBuf {
-    workshop::steamcmd_home().join(".steam/logs").join(name)
+    workshop::steamcmd_root(&workshop::steamcmd_home()).join("logs").join(name)
 }
 
 fn log_ends() -> (u64, u64) {
