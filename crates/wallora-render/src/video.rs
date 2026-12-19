@@ -99,19 +99,30 @@ fn h264_is_slow() -> bool {
     })
 }
 
+/// The picture size the screens need from a `video`: it still covers each of them, never larger
+/// than it is. None: its own size (no screen known, or one as large as the video).
+fn fit(video: (u32, u32), screens: &[(u32, u32)]) -> Option<(u32, u32)> {
+    let (w, h) = (video.0.max(1) as f64, video.1.max(1) as f64);
+    let scale = screens.iter().map(|s| (s.0 as f64 / w).max(s.1 as f64 / h)).fold(0.0, f64::max);
+    let even = |x: f64| ((x / 2.0).ceil() as u32 * 2).max(2);
+    (scale > 0.0 && scale < 1.0).then(|| (even(w * scale), even(h * scale))).filter(|s| s.0 < video.0 && s.1 < video.1)
+}
+
 /// Where the VP9 copy of `path` is kept: another name as soon as the file changes.
-fn vp9_path(path: &Path) -> Option<PathBuf> {
+fn vp9_path(path: &Path, size: Option<(u32, u32)>) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
-    let key = format!("{}|{}|{}.{}", path.display(), m.len(), m.mtime(), m.mtime_nsec());
+    let size = size.map(|(w, h)| format!("|{w}x{h}")).unwrap_or_default();
+    let key = format!("{}|{}|{}.{}{size}", path.display(), m.len(), m.mtime(), m.mtime_nsec());
     Some(cache_dir().join(format!("{:016x}-vp9.mp4", hash(key.as_bytes()))))
 }
 
 /// Copies `path` to `copy` in VP9, in the background: lowest priority, half the processor.
 /// One copy at a time, whatever the number of players; a copy cut short leaves no `copy`.
-fn convert(path: PathBuf, copy: PathBuf) -> mpsc::Receiver<PathBuf> {
+/// The receiver is disconnected when the copy could not be made.
+fn convert(path: PathBuf, copy: PathBuf, size: Option<(u32, u32)>) -> mpsc::Receiver<PathBuf> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || match convert_now(&path, &copy) {
+    std::thread::spawn(move || match convert_now(&path, &copy, size) {
         Ok(()) => {
             println!("video copied to VP9: lighter to play from now on");
             let _ = tx.send(copy);
@@ -121,7 +132,7 @@ fn convert(path: PathBuf, copy: PathBuf) -> mpsc::Receiver<PathBuf> {
     rx
 }
 
-fn convert_now(path: &Path, copy: &Path) -> Result<(), String> {
+fn convert_now(path: &Path, copy: &Path, size: Option<(u32, u32)>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let text = |e: std::io::Error| e.to_string();
     let dir = copy.parent().ok_or("no cache folder")?;
@@ -137,6 +148,7 @@ fn convert_now(path: &Path, copy: &Path) -> Result<(), String> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)).min(16).to_string();
     let mut ffmpeg = Command::new("ffmpeg");
     ffmpeg.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(path)
+        .args(size.map(|(w, h)| ["-vf".to_string(), format!("scale={w}:{h}")]).into_iter().flatten())
         .args(["-map", "0:v:0", "-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "7"])
         .args(["-row-mt", "1", "-tile-columns", "2", "-g", "120", "-threads", &threads, "-f", "mp4"])
         .arg(&part).stdout(Stdio::null());
@@ -155,6 +167,56 @@ fn convert_now(path: &Path, copy: &Path) -> Result<(), String> {
     }
     std::fs::rename(&part, copy).map_err(text)
 }
+
+/// What the screens show while a video wallpaper is converted: its first picture, darkened, and
+/// a few words in French and in English. It does not move: the player draws it once.
+fn notice(path: &Path, size: (u32, u32), screens: &[(u32, u32)]) -> Vec<u8> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"]).arg(path)
+        .args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stderr(Stdio::null())
+        .output();
+    let mut rgba = out.map(|o| o.stdout).unwrap_or_default();
+    rgba.resize(w * h * 4, 0);
+    for p in rgba.as_chunks_mut::<4>().0 {
+        *p = [p[0] / 4, p[1] / 4, p[2] / 4, 255];
+    }
+    // The part every screen shows (a vertical one shows a strip of the video): the words fit in it.
+    let (mut seen_w, mut seen_h) = (w as f32, h as f32);
+    for s in screens.iter().filter(|s| s.0 > 0 && s.1 > 0) {
+        let cover = (s.0 as f32 / w as f32).max(s.1 as f32 / h as f32);
+        (seen_w, seen_h) = (seen_w.min(s.0 as f32 / cover), seen_h.min(s.1 as f32 / cover));
+    }
+    let Some(font) = crate::text::load_font(None, "systemfont_sans-serif") else { return rgba };
+    let (tw, th, text) = crate::text::render(&font, &crate::text::Layout {
+        text: NOTICE,
+        points: seen_w.min(seen_h) / 24.0 / crate::text::PIXELS_PER_POINT,
+        size: [0.0, 0.0],
+        padding: 0.0,
+        halign: crate::text::Align::Center,
+        valign: crate::text::Align::Center,
+        shadow: None,
+        fit: true,
+        max_width: Some(seen_w * 0.85),
+        max_rows: None,
+        ellipsis: false,
+    });
+    let (tw, th) = (tw as usize, th as usize);
+    let (left, top) = (w as i64 / 2 - tw as i64 / 2, h as i64 / 2 - th as i64 / 2);
+    for (i, t) in text.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (left + (i % tw) as i64, top + (i / tw) as i64);
+        if (0..w as i64).contains(&x) && (0..h as i64).contains(&y) {
+            let at = (y as usize * w + x as usize) * 4;
+            for c in &mut rgba[at..at + 3] {
+                *c += ((255 - *c) as u32 * t[3] as u32 / 255) as u8;
+            }
+        }
+    }
+    rgba
+}
+
+const NOTICE: &str = "Conversion du fond en cours…\nIl s'affichera tout seul dès qu'il sera prêt.\n\nConverting the wallpaper…\nIt will appear by itself when it is ready.";
 
 /// A video decoded continuously by one `ffmpeg` process (looping), for live playback.
 pub struct Stream {
@@ -176,6 +238,11 @@ pub struct Stream {
     /// The VP9 copy to make when this video plays, then the one being made.
     copy: Option<PathBuf>,
     copying: Option<mpsc::Receiver<PathBuf>>,
+    /// The size of that copy, when the screens need less than the video's own.
+    copy_size: Option<(u32, u32)>,
+    /// A video wallpaper whose copy is not ready: a still notice is shown (these are the
+    /// screens it is written for), and the original is not decoded for nothing.
+    waiting: Option<Vec<(u32, u32)>>,
 }
 
 /// A pixel format name as ffmpeg writes them (`yuv420p`, `yuv420p10le`, `nv12`…).
@@ -198,16 +265,29 @@ fn decode_args(pix_fmt: Option<&str>) -> (Vec<String>, Vec<String>) {
 }
 
 impl Stream {
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    /// A video held in memory (a scene's texture). `light`: its VP9 copy is played, once made.
+    pub fn from_bytes(bytes: &[u8], light: bool) -> Result<Self, String> {
         let v = Video::from_bytes(bytes)?;
-        Self::open(v.path)
+        if light { Self::lighter(v.path, None) } else { Self::open(v.path) }
     }
 
-    /// The video, or its VP9 copy when there is one.
+    /// The video as it is.
     pub fn open(path: PathBuf) -> Result<Self, String> {
+        Self::probe(path).map(|(stream, _)| stream)
+    }
+
+    /// A video wallpaper for these screens: where ffmpeg is slow with it, its VP9 copy at the
+    /// size they need, after a still notice the first time.
+    pub fn for_screens(path: PathBuf, screens: &[(u32, u32)]) -> Result<Self, String> {
+        Self::lighter(path, Some(screens))
+    }
+
+    fn lighter(path: PathBuf, screens: Option<&[(u32, u32)]>) -> Result<Self, String> {
         let (mut stream, codec) = Self::probe(path)?;
         if codec == "h264" && h264_is_slow() {
-            stream.copy = vp9_path(&stream.path);
+            stream.copy_size = screens.and_then(|s| fit(stream.size(), s));
+            stream.copy = vp9_path(&stream.path, stream.copy_size);
+            stream.waiting = screens.filter(|_| stream.copy.is_some()).map(<[_]>::to_vec);
             if let Some(copy) = stream.copy.as_ref().filter(|c| c.is_file())
                 && let Ok((light, _)) = Self::probe(copy.clone())
             {
@@ -246,7 +326,7 @@ impl Stream {
             // 3000×1800 video at 120 fps) only fills the pipe.
             .min(MAX_FPS);
         let codec = field("codec_name").unwrap_or_default().to_string();
-        Ok((Self { path, width, height, fps, pix_fmt, format, frames: None, child: None, shown: None, base: 0, copy: None, copying: None }, codec))
+        Ok((Self { path, width, height, fps, pix_fmt, format, frames: None, child: None, shown: None, base: 0, copy: None, copying: None, copy_size: None, waiting: None }, codec))
     }
 
     /// Picture size in pixels.
@@ -258,7 +338,7 @@ impl Stream {
         self.stop();
         if let Some(copy) = self.copy.take() {
             println!("{}", wallora_desktop::failure::CONVERTING);
-            self.copying = Some(convert(self.path.clone(), copy));
+            self.copying = Some(convert(self.path.clone(), copy, None));
         }
         let child = Command::new("ffmpeg")
             .args(["-v", "error", "-nostdin"])
@@ -317,11 +397,47 @@ impl Stream {
         }
     }
 
+    /// Whether the notice is on screen instead of the video.
+    pub fn converting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// While the copy is made: the notice, once. Then the copy plays from its start, or the
+    /// original when the copy could not be made.
+    fn wait(&mut self, time: f64) -> Option<(u32, u32, Vec<u8>, u32)> {
+        if let Some(copy) = self.copy.take() {
+            println!("{}", wallora_desktop::failure::CONVERTING);
+            let (w, h) = self.copy_size.unwrap_or((self.width, self.height));
+            let picture = notice(&self.path, (w, h), self.waiting.as_deref().unwrap_or_default());
+            self.copying = Some(convert(self.path.clone(), copy, self.copy_size));
+            return Some((w, h, picture, 0));
+        }
+        let made = match self.copying.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Err(mpsc::TryRecvError::Empty)) => return None,
+            Some(Ok(copy)) => Self::probe(copy).ok(),
+            _ => None,
+        };
+        self.waiting = None;
+        self.copying = None;
+        if let Some((light, _)) = made {
+            // Version 0.23a made its copies at the video's own size.
+            if self.copy_size.is_some() && let Some(old) = vp9_path(&self.path, None) {
+                let _ = std::fs::remove_file(old);
+            }
+            *self = light;
+        }
+        self.base = (time.max(0.0) * self.fps).floor() as u64;
+        None
+    }
+
     /// The frame for `time` seconds if it differs from the last one returned. Never waits for the
     /// decoder: when it is behind, the newest frame ready is shown (or none yet), so a video
     /// slower to decode than real time slows itself, not the whole scene.
     /// The last value is the frame's `Image::format`.
     pub fn frame_at(&mut self, time: f64) -> Option<(u32, u32, Vec<u8>, u32)> {
+        if self.waiting.is_some() {
+            return self.wait(time);
+        }
         self.take_copy(time);
         let mut want = (time.max(0.0) * self.fps).floor() as u64;
         if want < self.base {
@@ -367,6 +483,17 @@ mod tests {
         assert!(!wants_vp9(&full, encoders));
         assert!(!wants_vp9(suse, ""), "nothing to make the copy with");
         assert!(!wants_vp9("", encoders), "no ffmpeg at all");
+    }
+
+    #[test]
+    fn the_copy_covers_every_screen_and_is_never_larger_than_the_video() {
+        let uhd = (3840, 2160);
+        assert_eq!(fit(uhd, &[(1920, 1080), (1920, 1080)]), Some((1920, 1080)));
+        assert_eq!(fit(uhd, &[(1920, 1080), (2560, 1440)]), Some((2560, 1440)), "the largest screen");
+        assert_eq!(fit(uhd, &[(1080, 1920)]), Some((3414, 1920)), "a vertical screen is covered in height");
+        assert_eq!(fit(uhd, &[uhd]), None);
+        assert_eq!(fit((1280, 720), &[(1920, 1080)]), None);
+        assert_eq!(fit(uhd, &[]), None, "no screen known");
     }
 
     #[test]

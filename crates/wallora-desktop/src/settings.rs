@@ -107,6 +107,9 @@ pub struct Settings {
     pub sound_volume: f32,
     /// Wallora's own: the sound the wallpapers themselves carry is silenced (key `soundmuted`).
     pub sound_muted: bool,
+    /// Wallora's own: videos ffmpeg can only decode slowly are converted once (key
+    /// `convertvideos`). Nothing is converted where ffmpeg has its H.264 decoder.
+    pub convert_videos: bool,
     /// Wallora's own: the screen (from 1) games open on, for games whose screen cannot be
     /// seen (Wayland games through GameMode, xwayland-satellite). None: GNOME's main screen,
     /// else every screen. Key `gamescreen`.
@@ -149,6 +152,7 @@ impl Settings {
             // Nothing changes for the wallpapers' sound until the user sets one of the two.
             sound_volume: 1.0,
             sound_muted: false,
+            convert_videos: true,
             game_screen: None,
             apprules: Vec::new(),
         }
@@ -208,6 +212,9 @@ impl Settings {
         }
         if let Some(muted) = v["soundmuted"].as_bool() {
             s.sound_muted = muted;
+        }
+        if let Some(convert) = v["convertvideos"].as_bool() {
+            s.convert_videos = convert;
         }
         if let Some(n) = v["gamescreen"].as_u64().filter(|&n| n >= 1) {
             s.game_screen = Some(n as usize - 1);
@@ -275,6 +282,12 @@ mod tests {
         assert_eq!(Settings::from_json(&g).game_screen, Some(1));
         let a: Value = serde_json::from_str(r#"{"apprules":[{"executable":"osu!","condition":"running","action":"pause"},{"executable":"x","condition":"bad","action":"pause"}]}"#).unwrap();
         assert_eq!(Settings::from_json(&a).apprules, [AppRule { executable: "osu!".into(), condition: Condition::Running, action: Action::Pause }]);
+    }
+
+    #[test]
+    fn slow_videos_are_converted_unless_switched_off() {
+        assert!(Settings::from_json(&serde_json::json!({"preset": "high"})).convert_videos);
+        assert!(!Settings::from_json(&serde_json::json!({"convertvideos": false})).convert_videos);
     }
 
     #[test]

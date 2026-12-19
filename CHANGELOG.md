@@ -4,6 +4,13 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Added
+- Settings: « Convert videos that are too heavy », on by default. It only concerns computers whose ffmpeg has no H.264 decoder (openSUSE, Fedora's ffmpeg-free).
+
+### Changed
+- While such a video wallpaper is converted, a still notice in French and English is shown instead of the video, which no longer plays slowly on the processor meanwhile. The wallpaper and its sound start when it is ready.
+- The converted video has the size the screens need: a 4K video on 1080p screens takes less than half the work.
+
 ### Fixed
 - Update failed with « No such file or directory » when Wallora's own program had been replaced (a new build, a package update) while the app was open.
 - Images cut into a mesh without bones in an old format (`MDLV0013`) were reported as an unreadable model and drawn as a plain picture.

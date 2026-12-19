@@ -319,17 +319,23 @@ impl State {
         // started with stays: it is the default of the screens that have no setup.
         let started_key = self.started_key.clone();
         let shown = self.shown.clone();
-        // The sound follows the wallpapers the screens show: opened for the ones that came on a
-        // screen, stopped for the ones that left. A sound that cannot be opened is said once and
-        // left out; the screens keep what they show.
-        for (folder, wallpaper) in &self.wallpapers {
-            if shown.contains(folder) {
-                self.sounds.follow(folder, &wallpaper.base, &wallpaper.user);
-            } else {
-                self.sounds.forget(folder);
-            }
+        // The sound of the ones that left stops (`follow_sounds` opens the others').
+        for folder in self.wallpapers.keys().filter(|folder| !shown.contains(*folder)) {
+            self.sounds.forget(folder);
         }
         self.wallpapers.retain(|folder, _| shown.contains(folder) || *folder == started_key);
+    }
+
+    /// Opens the sounds of the wallpapers the screens show; a video being converted starts
+    /// its own with the picture. A sound that cannot be opened is said once and left out.
+    fn follow_sounds(&mut self) {
+        for (folder, wallpaper) in self.wallpapers.iter().filter(|(folder, _)| self.shown.contains(*folder)) {
+            if wallpaper.cache.converting() {
+                self.sounds.forget(folder);
+            } else {
+                self.sounds.follow(folder, &wallpaper.base, &wallpaper.user);
+            }
+        }
     }
 
     /// The pointer, in the coordinates of the scene of the wallpaper under it: the wallpapers
@@ -351,6 +357,7 @@ impl State {
     /// screens that show it.
     fn build_layers(&mut self, time: f32, dt: f32, spectrum: Option<&wallora_audio::Bands>, pointers: &BTreeMap<PathBuf, Option<[f32; 2]>>) -> Vec<(PathBuf, Scene, Layers)> {
         let mut built = Vec::new();
+        let pixels: Option<Vec<_>> = self.settings.convert_videos.then(|| self.screens.iter().map(|s| self.pixel_size(s)).collect());
         for (folder, wallpaper) in self.wallpapers.iter_mut() {
             // No screen shows this wallpaper: nothing is built for it.
             if !self.shown.contains(folder) {
@@ -359,6 +366,7 @@ impl State {
             let mut scene = wallpaper.base.clone();
             scene.animate(&wallpaper.user, time as f64);
             wallpaper.cache.pointer = pointers.get(folder).copied().flatten();
+            wallpaper.cache.screens.clone_from(&pixels);
             if let Some(h) = wallpaper.host.as_mut() {
                 if let Some(b) = spectrum {
                     let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
@@ -562,6 +570,7 @@ impl State {
         // The scene and the layers of every wallpaper shown: one set for the screens that
         // show it.
         let built = self.build_layers(time, dt, spectrum.as_ref(), &pointers);
+        self.follow_sounds();
         let mut outputs = Vec::new();
         let mut gpu_ms = None;
         let (playback, connectors) = (&self.playback, &self.connectors);

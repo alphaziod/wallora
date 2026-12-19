@@ -376,8 +376,14 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
     let renderer_now = c.get("renderer").and_then(Value::as_str).unwrap_or("vulkan");
     let renderer_labels: Vec<String> = RENDERERS.iter().map(|r| tr(r.1)).collect();
     let renderer = combo(&tr("Moteur de rendu"), &tr("Vulkan par défaut (repli sur OpenGL s'il manque). OpenGL : pour une carte ou un pilote où Vulkan pose problème."), &renderer_labels, RENDERERS.iter().position(|r| r.0 == renderer_now).unwrap_or(0));
+    let convert = adw::SwitchRow::builder()
+        .title(tr("Convertir les vidéos trop lourdes"))
+        .subtitle(tr("Une seule fois par vidéo, et seulement si ton ffmpeg ne sait pas lire le H.264 avec la carte graphique"))
+        .active(c.get("convertvideos").and_then(Value::as_bool).unwrap_or(true))
+        .build();
     quality.add(&render_scale);
     quality.add(&half);
+    quality.add(&convert);
     quality.add(&renderer);
     {
         let (cfg, changed) = (cfg.clone(), changed.clone());
@@ -398,6 +404,13 @@ pub fn open(parent: &impl IsA<gtk::Widget>, on_change: impl Fn(Changed) + 'stati
         let (cfg, changed) = (cfg.clone(), changed.clone());
         half.connect_active_notify(move |row| {
             cfg.borrow_mut().insert("resolution".into(), if row.is_active() { "half" } else { "full" }.into());
+            changed.set(true);
+        });
+    }
+    {
+        let (cfg, changed) = (cfg.clone(), changed.clone());
+        convert.connect_active_notify(move |row| {
+            cfg.borrow_mut().insert("convertvideos".into(), row.is_active().into());
             changed.set(true);
         });
     }

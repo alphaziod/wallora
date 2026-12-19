@@ -901,6 +901,8 @@ impl App {
         shown.sort_unstable();
         shown.dedup();
         let mut built: Vec<(usize, Scene, Layers, Duration, Duration)> = Vec::with_capacity(shown.len());
+        let pixels: Option<Vec<_>> = self.settings.convert_videos.then(|| l.wins.iter().map(|w| w.gnome.as_ref().map(|s| s.native).or(w.native).unwrap_or((w.config.width, w.config.height))).collect());
+        let mut converted = false;
         for index in shown {
             let t_scene = begin.elapsed();
             let Playing { wp: own, cache, host } = &mut l.playing[index];
@@ -909,6 +911,8 @@ impl App {
             scene.animate(&wallpaper.user, time as f64);
             let pointer = pointers[index];
             cache.pointer = pointer;
+            cache.screens.clone_from(&pixels);
+            let converting = cache.converting();
             if let Some(h) = host.as_mut() {
                 if let Some(b) = &spectrum {
                     let spectra: Vec<_> = wallora_audio::Bands::RESOLUTIONS.iter().map(|&r| (r, b.left(r), b.right(r))).collect();
@@ -929,9 +933,21 @@ impl App {
             let t_script = begin.elapsed();
             let layers = Layers::build_with(&scene, wallpaper.assets, &wallpaper.user, time, cache);
             let t_layers = begin.elapsed();
+            // A video being converted starts its sound with the picture. A sound that cannot
+            // be opened is said once and left out.
+            if cache.converting() {
+                self.sounds.forget(&wallpaper.dir);
+            } else {
+                converted |= converting;
+                self.sounds.follow(&wallpaper.dir, &wallpaper.base, &wallpaper.user);
+            }
             l.profile[0] += (t_script.saturating_sub(t_scene)).as_secs_f64() * 1000.0;
             l.profile[1] += (t_layers - t_script).as_secs_f64() * 1000.0;
             built.push((index, scene, layers, t_script, t_layers));
+        }
+        if converted {
+            // GNOME's still showed the notice.
+            l.picture_again();
         }
         let mut outputs = Vec::new();
         let mut gpu_ms = None;
@@ -1537,15 +1553,11 @@ impl App {
         for w in l.wins.iter_mut() {
             w.playing = remap.get(w.playing).copied().unwrap_or(0);
         }
-        // The sound follows the wallpapers the screens show: opened for the ones that are on a
-        // screen, stopped for the ones that are not. A sound that cannot be opened is said once
-        // and left out; the screens keep what they show.
+        // The sound of the wallpapers no screen shows stops (`draw` opens the others').
         let shown: BTreeSet<PathBuf> = l.wins.iter().map(|w| l.playing[w.playing].wallpaper(wp).dir.clone()).collect();
         for playing in l.playing.iter() {
             let wallpaper = playing.wallpaper(wp);
-            if shown.contains(&wallpaper.dir) {
-                sounds.follow(&wallpaper.dir, &wallpaper.base, &wallpaper.user);
-            } else {
+            if !shown.contains(&wallpaper.dir) {
                 sounds.forget(&wallpaper.dir);
             }
         }

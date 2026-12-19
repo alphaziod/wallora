@@ -692,6 +692,9 @@ pub struct Cache {
     /// Live playback: videos are streamed instead of decoded at one time.
     pub live: bool,
     videos: HashMap<usize, crate::video::Stream>,
+    /// The pixels of the screens, when videos ffmpeg is slow with may be converted for them.
+    /// None: every video plays as it is.
+    pub screens: Option<Vec<(u32, u32)>>,
     web: Option<(usize, crate::web::Stream)>,
     pub(crate) runs: HashMap<(i64, usize), crate::particles::Run>,
     texts: HashMap<String, usize>,
@@ -715,6 +718,11 @@ impl Cache {
         let mut cache = Self::default();
         cache.live = true;
         cache
+    }
+
+    /// Whether a notice is shown while a video wallpaper is converted: its sound waits too.
+    pub fn converting(&self) -> bool {
+        self.videos.values().any(crate::video::Stream::converting)
     }
 
     /// Keeps a decoded picture, if the wallpaper's memory budget allows it (None when it
@@ -876,7 +884,11 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
     {
         // A video file (video wallpapers): streamed when live, one frame otherwise.
         if cache.live {
-            match crate::video::Stream::open(path.into()) {
+            let opened = match &cache.screens {
+                Some(screens) => crate::video::Stream::for_screens(path.into(), screens),
+                None => crate::video::Stream::open(path.into()),
+            };
+            match opened {
                 Ok(mut st) => {
                     let first = st.frame_at(time as f64);
                     let Some(i) = cache.push(match first {
@@ -912,7 +924,7 @@ pub(crate) fn load(cache: &mut Cache, assets: &Assets, name: &str, time: f32) ->
                 let stream = Texture::parse(&b)
                     .ok()
                     .and_then(|t| t.images.first()?.first()?.data().ok().map(|d| d.into_owned()))
-                    .and_then(|d| crate::video::Stream::from_bytes(&d).ok());
+                    .and_then(|d| crate::video::Stream::from_bytes(&d, cache.screens.is_some()).ok());
                 match stream {
                     Some(mut st) => {
                         let first = st.frame_at(time as f64);
