@@ -201,9 +201,14 @@ puis recharge la configuration. Sous Hyprland, copie le bloc correspondant à `h
 ou `hyprland.conf`. Sous Plasma, colle chaque commande séparément dans **Configuration du
 système › Clavier › Raccourcis** et associe les touches indiquées.
 
-Carte graphique utilisée pour ces tests : **AMD Radeon RX 9060 XT** (Mesa RADV pour Vulkan,
-radeonsi pour OpenGL). Les autres cartes et pilotes (Intel, NVIDIA) n'ont pas encore été testés :
-les retours sont les bienvenus.
+Cartes graphiques testées :
+
+| Carte | Pilote | Testée avec |
+| --- | --- | --- |
+| **AMD Radeon RX 9060 XT** | Mesa (RADV pour Vulkan, radeonsi pour OpenGL) | les trois bureaux ci-dessus |
+| **NVIDIA GeForce GTX 1070** (portable) | NVIDIA 580, Vulkan | niri sur openSUSE Tumbleweed, deux écrans 1080p : scènes et vidéos, décodées par la carte |
+
+OpenGL sur NVIDIA et les cartes Intel n'ont pas encore été testés : les retours sont les bienvenus.
 
 Wallora dessine avec wgpu, en Vulkan par défaut et en OpenGL en secours ou au choix
 (Réglages → Lecture → Qualité → Moteur de rendu). Un rendu CUDA pourrait être ajouté si

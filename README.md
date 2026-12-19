@@ -196,9 +196,14 @@ In **Shortcuts**, choose your keys. Copy the Sway lines into `~/.config/sway/con
 or copy the Hyprland block matching your `hyprland.lua` or `hyprland.conf`. On Plasma, paste
 each command separately into **System Settings › Keyboard › Shortcuts** and assign its keys.
 
-Graphics card used for these tests: **AMD Radeon RX 9060 XT** (Mesa RADV for Vulkan, radeonsi
-for OpenGL). Other cards and drivers (Intel, NVIDIA) have not been tested yet: reports are
-welcome.
+Graphics cards tested:
+
+| Card | Driver | Tested with |
+| --- | --- | --- |
+| **AMD Radeon RX 9060 XT** | Mesa (RADV for Vulkan, radeonsi for OpenGL) | the three desktops above |
+| **NVIDIA GeForce GTX 1070** (laptop) | NVIDIA 580, Vulkan | niri on openSUSE Tumbleweed, two 1080p screens: scenes and videos, decoded by the card |
+
+OpenGL on NVIDIA and Intel cards have not been tested yet: reports are welcome.
 
 Wallora draws through wgpu, with Vulkan by default and OpenGL as a fallback or by choice
 (Settings → Playback → Quality → Renderer). A CUDA renderer could be added if someone writes it
