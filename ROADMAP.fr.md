@@ -9,7 +9,7 @@ Steam, et tout ce qui est partagé vit sur GitHub.
 ## Déjà sorti
 
 Ce que chaque version a apporté est dans le [journal des changements](CHANGELOG.md) (en
-anglais). Tout ce qui était prévu jusqu'à la 0.23a est publié ; ce qui est fait depuis attend dans la section « Unreleased » du journal.
+anglais). Tout ce qui était prévu jusqu'à la 0.24a est publié ; ce qui est fait depuis attend dans la section « Unreleased » du journal.
 
 ## Ensuite
 

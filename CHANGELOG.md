@@ -4,6 +4,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.24a] - 2026-12-19
+
 ### Added
 - Settings: « Convert videos that are too heavy », on by default. It only concerns computers whose ffmpeg has no H.264 decoder (openSUSE, Fedora's ffmpeg-free).
 
