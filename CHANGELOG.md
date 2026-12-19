@@ -6,6 +6,7 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ### Fixed
 - Update failed with « No such file or directory » when Wallora's own program had been replaced (a new build, a package update) while the app was open.
+- Images cut into a mesh without bones in an old format (`MDLV0013`) were reported as an unreadable model and drawn as a plain picture.
 
 ## [0.23a] - 2026-12-19
 

@@ -7,6 +7,8 @@
 use crate::reader::Reader;
 use crate::{Error, Result};
 
+/// Position and uv only.
+const MODEL_FLAT: u32 = 0x0000_0009;
 const MODEL_STATIC: u32 = 0x0000_000F;
 const MODEL_PUPPET: u32 = 0x0180_0009;
 
@@ -19,7 +21,7 @@ pub enum VertexFormat {
     Skinned,
     /// 84 bytes: like `Skinned` with a morph slot stored after the position.
     SkinnedMorph,
-    /// 20 bytes (MDLV0016): position, uv.
+    /// 20 bytes (MDLV0013 and MDLV0016): position, uv.
     Flat,
     /// 52 bytes (MDLV0013 and MDLV0016): position, 4 bone indices, 4 weights, uv.
     FlatSkinned,
@@ -28,7 +30,7 @@ pub enum VertexFormat {
 impl VertexFormat {
     fn from_flags(flags: u32) -> Option<Self> {
         match flags {
-            0x0000_0009 => Some(Self::Flat),
+            MODEL_FLAT => Some(Self::Flat),
             0x0180_0009 => Some(Self::FlatSkinned),
             0x0000_000F => Some(Self::Static),
             0x0180_000F => Some(Self::Skinned),
@@ -199,12 +201,12 @@ impl Model {
         }
         let flags = r.u32()?;
         let puppet = match flags {
-            // MDLV0016 static models carry their vertex flags (position + uv) here.
-            MODEL_STATIC | 0x0000_0009 => false,
+            // MDLV0013 and MDLV0016 static models carry their vertex flags (position + uv) here.
+            MODEL_STATIC | MODEL_FLAT => false,
             MODEL_PUPPET => true,
             _ => return Err(Error::Unsupported { what: "model flags", value: format!("{flags:#010x}") }),
         };
-        ensure(version != 13 || puppet, "unknown MDLV0013 layout")?;
+        ensure(version != 13 || puppet || flags == MODEL_FLAT, "unknown MDLV0013 layout")?;
         let groups = r.u32()?;
         let count = r.u32()?;
         ensure(groups == 1 && count > 0, "unexpected mesh header")?;
@@ -316,7 +318,11 @@ fn mesh(r: &mut Reader, version: u32, puppet: bool) -> Result<Mesh> {
     // The bounds drive the shadow box and the normal matrix: a NaN there poisons the 3D pass.
     ensure(bounds.iter().all(|x| x.is_finite()), "non-finite bounds")?;
     // MDLV0013 stores the vertex flags only once in the model header.
-    let vflags = if version == 13 { MODEL_PUPPET } else { r.u32()? };
+    let vflags = match (version, puppet) {
+        (13, true) => MODEL_PUPPET,
+        (13, false) => MODEL_FLAT,
+        _ => r.u32()?,
+    };
     let format = VertexFormat::from_flags(vflags)
         .ok_or_else(|| Error::Unsupported { what: "vertex flags", value: format!("{vflags:#010x}") })?;
     ensure(
@@ -846,6 +852,26 @@ mod tests {
         words(data, &[end as u32]);
         data.extend(body);
         at
+    }
+
+    /// An image cut into a mesh without bones, as in « Racing Miku 2022 » (2776382512).
+    #[test]
+    fn a_legacy_mesh_without_bones_is_read() {
+        let mut data = b"MDLV0013\0".to_vec();
+        words(&mut data, &[MODEL_FLAT, 1, 1]);
+        data.extend(b"materials/test.json\0");
+        words(&mut data, &[0, 20]);
+        words(&mut data, &[2f32.to_bits(), 0, 0, 0, 1f32.to_bits()]);
+        words(&mut data, &[6]);
+        data.extend([0; 6]);
+        assert!(Model::parse(&data).is_err(), "the final zero is missing");
+        data.push(0);
+        let m = Model::parse(&data).unwrap();
+        assert!(!m.is_puppet());
+        assert_eq!(m.meshes[0].format, VertexFormat::Flat);
+        assert_eq!((m.meshes[0].vertices[0].position, m.meshes[0].vertices[0].uv), ([2.0, 0.0, 0.0], [0.0, 1.0]));
+        data[9..13].copy_from_slice(&MODEL_STATIC.to_le_bytes());
+        assert!(Model::parse(&data).is_err(), "no other layout is known");
     }
 
     #[test]
