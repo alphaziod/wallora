@@ -225,6 +225,7 @@ fn main() -> glib::ExitCode {
         // second instance (development, its own folders) leaves the desktop's entry alone.
         if std::env::var_os("WALLORA_NON_UNIQUE").is_none() {
             autostart::refresh();
+            update_install::ensure_icon();
             if x11_hotkeys::available() && wallora_desktop::gnome::shell_pid().is_none() {
                 let config = hotkeys::Config::load();
                 if config.bindings.iter().any(|b| !b.accel.is_empty()) && let Err(e) = x11_hotkeys::sync(&config) {

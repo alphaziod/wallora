@@ -11,6 +11,40 @@ pub fn destination() -> PathBuf {
     launch::data_base().join("wallora/app").join(ASSET)
 }
 
+const ICONS: [(&str, &[u8]); 2] = [
+    ("48x48", include_bytes!("../../../data/icons/hicolor/48x48/apps/io.github.wallora.Wallora.png")),
+    ("256x256", include_bytes!("../../../data/icons/hicolor/256x256/apps/io.github.wallora.Wallora.png")),
+];
+
+/// Gives the user's menu entry its icon when it has none. Done at start, not by the update:
+/// an update is run by the version before, and those up to 0.21a wrote the entry alone.
+pub fn ensure_icon() {
+    if let Err(e) = ensure_icon_in(&launch::data_base()) {
+        problem!("menu icon: {e}");
+    }
+}
+
+fn ensure_icon_in(data: &Path) -> io::Result<()> {
+    if !data.join("applications/io.github.wallora.Wallora.desktop").try_exists()? {
+        return Ok(());
+    }
+    let theme = data.join("icons/hicolor");
+    let mut changes = vec![];
+    for (size, png) in ICONS {
+        let icon = theme.join(size).join("apps/io.github.wallora.Wallora.png");
+        if !icon.try_exists()? {
+            changes.push(Change::bytes(&icon, png)?);
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    publish(changes)?;
+    // An icon cache older than the theme's folder is ignored: without this, the menu would
+    // trust a cache that does not list the new icon.
+    File::open(theme)?.set_modified(std::time::SystemTime::now())
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -57,9 +91,13 @@ impl Change {
     }
 
     fn text(target: &Path, text: &str) -> io::Result<Self> {
+        Self::bytes(target, text.as_bytes())
+    }
+
+    fn bytes(target: &Path, bytes: &[u8]) -> io::Result<Self> {
         let change = Self::new(target)?;
         let mut file = File::create_new(change.staged())?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         Ok(change)
     }
@@ -243,6 +281,21 @@ mod tests {
         tx.replace(&app, false, false, &data, None).unwrap();
         assert_eq!(fs::read(&app).unwrap(), b"next");
         assert_eq!(fs::read(previous_of(&app)).unwrap(), b"new");
+    }
+
+    #[test]
+    fn the_menu_entry_gets_its_icon_once_and_only_when_it_is_missing() {
+        let data = Scratch::new(&std::env::temp_dir()).unwrap();
+        let icon = data.0.join("icons/hicolor/256x256/apps/io.github.wallora.Wallora.png");
+        ensure_icon_in(&data.0).unwrap();
+        assert!(!icon.exists(), "no menu entry of the user's: nothing is added");
+        fs::create_dir(data.0.join("applications")).unwrap();
+        fs::write(data.0.join("applications/io.github.wallora.Wallora.desktop"), "").unwrap();
+        ensure_icon_in(&data.0).unwrap();
+        assert!(fs::read(&icon).unwrap().starts_with(b"\x89PNG"));
+        fs::write(&icon, "the user's own").unwrap();
+        ensure_icon_in(&data.0).unwrap();
+        assert_eq!(fs::read(&icon).unwrap(), b"the user's own");
     }
 
     #[test]

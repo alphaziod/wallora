@@ -4,6 +4,11 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.22a] - 2026-12-19
+
+### Fixed
+- After an update, Wallora's entry in the applications menu had no icon. Wallora now adds it at start when it is missing.
+
 ## [0.21a] - 2026-12-19
 
 ### Fixed
