@@ -4,6 +4,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.23a] - 2026-12-19
+
 ### Fixed
 - Video wallpapers took more than a processor core, and 4K ones played in slow motion, where ffmpeg comes without its H.264 decoder (openSUSE, Fedora's ffmpeg-free). Wallora now makes a VP9 copy of the video in the background the first time it plays, and uses it from then on.
 
