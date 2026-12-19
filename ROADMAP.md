@@ -9,7 +9,7 @@ your Steam client, and whatever is shared lives on GitHub.
 ## Already out
 
 What each version brought is in the [changelog](CHANGELOG.md). Everything planned up to
-0.20a is released; what is done since waits in the changelog's « Unreleased » section.
+0.21a is released; what is done since waits in the changelog's « Unreleased » section.
 
 ## Next
 

@@ -4,6 +4,8 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.21a] - 2026-12-19
+
 ### Fixed
 - With OpenGL chosen as the renderer, no wallpaper started on niri, Sway, Hyprland and KDE under Wayland: Wallora said no graphics card was found. That message now appears only when there really is none.
 - Steam login said « steamcmd kept no session » and asked for the password again when steamcmd had kept its session in `Steam/` instead of `.steam/` (a first login on a fresh install). Log out now erases that session too, and its folder is closed to other accounts.
