@@ -4,6 +4,9 @@ Changes awaiting release follow the [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Fixed
+- Update failed with « No such file or directory » when Wallora's own program had been replaced (a new build, a package update) while the app was open.
+
 ## [0.23a] - 2026-12-19
 
 ### Fixed

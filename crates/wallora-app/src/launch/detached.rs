@@ -54,7 +54,7 @@ pub(crate) fn spawn(unit: &str, command: &Command, log: &Path) -> Result<(), Str
     let launch = || -> io::Result<()> {
         let marker = Marker::new();
         let file = fs::OpenOptions::new().create(true).append(true).open(log)?;
-        let mut leader = Command::new(std::env::current_exe()?);
+        let mut leader = Command::new(crate::update_install::own_exe()?);
         let args = std::iter::once(command.get_program()).chain(command.get_args());
         #[cfg(not(test))]
         leader.arg("--supervise").arg(unit).args(args);

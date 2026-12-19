@@ -38,7 +38,7 @@ pub fn enabled() -> bool {
 /// The program the entry runs: the AppImage itself when the app runs from one (the path
 /// inside it changes at every start), else this program.
 pub(crate) fn program() -> Option<PathBuf> {
-    std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::current_exe().ok())
+    std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| crate::update_install::own_exe().ok())
 }
 
 /// The app's own folders, given to the entry: the desktop starts it with the session's

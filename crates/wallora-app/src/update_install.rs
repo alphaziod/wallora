@@ -164,7 +164,7 @@ impl Install {
         let startup = autostart::desktop_config_home().map(|d| d.join("autostart"));
         let source = match image {
             Some(path) => path,
-            None => std::env::current_exe()?,
+            None => own_exe()?,
         };
         let native = std::env::var_os("APPIMAGE").is_none();
         self.replace(&source, native, back, &data, startup.as_deref())
@@ -239,6 +239,19 @@ impl Install {
     }
 }
 
+/// The program's own file, also when a new build or package took its place while it ran: Linux
+/// then names the old one « … (deleted) », which no file has.
+pub(crate) fn own_exe() -> io::Result<PathBuf> {
+    std::env::current_exe().map(in_place)
+}
+
+fn in_place(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map(PathBuf::from) {
+        Some(new) if !exe.exists() && new.is_file() => new,
+        _ => exe,
+    }
+}
+
 fn is_image(path: &Path) -> io::Result<bool> {
     use std::io::Read;
     let mut header = [0; 11];
@@ -296,6 +309,17 @@ mod tests {
         fs::write(&icon, "the user's own").unwrap();
         ensure_icon_in(&data.0).unwrap();
         assert_eq!(fs::read(&icon).unwrap(), b"the user's own");
+    }
+
+    #[test]
+    fn a_program_replaced_while_it_runs_is_found_again() {
+        let temp = Scratch::new(&std::env::temp_dir()).unwrap();
+        let exe = temp.0.join("wallora-app");
+        let gone = temp.0.join("wallora-app (deleted)");
+        assert_eq!(in_place(gone.clone()), gone, "nothing took its place");
+        fs::write(&exe, "new").unwrap();
+        assert_eq!(in_place(gone), exe);
+        assert_eq!(in_place(exe.clone()), exe);
     }
 
     #[test]
