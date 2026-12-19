@@ -205,7 +205,13 @@ impl State {
                 return;
             }
         };
-        let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).unwrap_or_else(|e| wallora_desktop::failure::give_up(wallora_desktop::failure::NO_GPU, &e)))));
+        let gpu = *self.gpu.get_or_insert_with(|| Box::leak(Box::new(Gpu::with_instance(self.instance, Some(&surface)).unwrap_or_else(|e| {
+            if e.starts_with(wallora_render::gpu::NO_ADAPTER) {
+                wallora_desktop::failure::give_up(wallora_desktop::failure::NO_GPU, &e);
+            }
+            eprintln!("cannot open the graphics card: {e}");
+            std::process::exit(1)
+        }))));
         println!("screen added ({})", gpu.adapter_name);
         if gpu.software && self.screens.is_empty() {
             eprintln!("{} ({})", wallora_desktop::failure::SOFTWARE, gpu.adapter_name);
@@ -926,7 +932,9 @@ pub fn main() {
     };
     let (globals, event_queue) = registry_queue_init(&conn).expect("Wayland registry");
     let qh = event_queue.handle();
-    let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())));
+    // OpenGL (EGL) can only present on the Wayland connection it was opened with; without it, it
+    // reports no usable card. Vulkan ignores it.
+    let instance: &'static wgpu::Instance = Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(conn.backend())))));
     let now = Instant::now();
     let mut state = State {
         registry_state: RegistryState::new(&globals),
