@@ -619,7 +619,11 @@ fn apply_and(dir: &Path, lift_pause: bool) -> Result<String, String> {
     match &result {
         Ok(mode) => {
             crate::journal::info(format!("playing {name} ({mode}); player log: {}", log_path().display()));
-            if std::fs::read_to_string(log_path()).is_ok_and(|log| log.contains(wallora_desktop::failure::SOFTWARE)) {
+            let log = std::fs::read_to_string(log_path()).unwrap_or_default();
+            if log.contains(wallora_desktop::failure::CONVERTING) {
+                crate::journal::info(tr("Ton ffmpeg décode le H.264 sans la carte graphique : Wallora fait une copie VP9 de cette vidéo, plus légère. Le processeur travaille davantage en attendant ; la copie sert ensuite à chaque fois."));
+            }
+            if log.contains(wallora_desktop::failure::SOFTWARE) {
                 crate::journal::warn(tr("Le fond est dessiné par le processeur (aucun pilote graphique Vulkan ou OpenGL pour la carte) : il sera lent. Installe le pilote de ta carte, ou baisse la qualité dans Réglages."));
             }
         }

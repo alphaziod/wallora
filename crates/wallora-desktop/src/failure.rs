@@ -11,6 +11,8 @@ pub const NO_LAYER_SHELL: &str = "wallora-failure: no-layer-shell";
 /// Not a failure: the only device is a software renderer (llvmpipe, lavapipe). The wallpaper
 /// plays, slowly; the app says why.
 pub const SOFTWARE: &str = "wallora-notice: software-renderer";
+/// Not a failure: this ffmpeg decodes H.264 slowly, the video is being copied to VP9.
+pub const CONVERTING: &str = "wallora-notice: converting-video";
 /// The exit status of such a failure (`EX_CONFIG`): restarting would fail the same way.
 pub const EXIT: i32 = 78;
 

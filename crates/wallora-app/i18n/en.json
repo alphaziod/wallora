@@ -823,5 +823,6 @@
   "Trop de redémarrages en quatre minutes. Relance le fond pour réessayer.": "Too many restarts in four minutes. Apply the wallpaper again to retry.",
   "Wallora ne peut pas démarrer : la variable HOME ne donne pas un dossier personnel (chemin absolu).": "Wallora cannot start: the HOME variable does not give a home folder (an absolute path).",
   "Les fonds vidéo ont besoin de {0} : installe le paquet ffmpeg de ta distribution.": "Video wallpapers need {0}: install your distribution's ffmpeg package.",
+  "Ton ffmpeg décode le H.264 sans la carte graphique : Wallora fait une copie VP9 de cette vidéo, plus légère. Le processeur travaille davantage en attendant ; la copie sert ensuite à chaque fois.": "Your ffmpeg decodes H.264 without the graphics card: Wallora is making a lighter VP9 copy of this video. The processor works harder meanwhile; the copy is then used every time.",
   "Le fond est dessiné par le processeur (aucun pilote graphique Vulkan ou OpenGL pour la carte) : il sera lent. Installe le pilote de ta carte, ou baisse la qualité dans Réglages.": "The wallpaper is drawn by the processor (no Vulkan or OpenGL driver for the graphics card): it will be slow. Install your card's driver, or lower the quality in Settings."
 }
